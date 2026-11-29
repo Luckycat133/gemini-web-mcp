@@ -87,10 +87,10 @@ repository-development skill remain [AGPL-3.0-only](LICENSE).
 One-command, credential-free proof (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
 ```
 
-This installs into an isolated environment, starts `gemini-web-mcp`, verifies its eight-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. It forwards no Gemini Cookies and makes no Gemini request. The source is pinned to a reviewed 0.24.5 commit SHA.
+This installs into an isolated environment, starts `gemini-web-mcp`, verifies its eight-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. It forwards no Gemini Cookies and makes no Gemini request. The source is pinned to a reviewed 0.24.6 commit SHA.
 
 Desktop MCP client configuration for automatic Cookie discovery from an authorized, signed-in Chrome profile. The `all` extra includes browser access, image verification, and Task browser dependencies:
 
@@ -101,7 +101,7 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3",
         "gemini-web-mcp"
       ]
     }
@@ -114,7 +114,7 @@ For local development from source:
 ```bash
 git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
-git checkout --detach bc6a42839a068496cf1b1b0e82567282757a77b0
+git checkout --detach b468b855373f057f0ce286cd8a1515fede3ddbc3
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all,dev]"

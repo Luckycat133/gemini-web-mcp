@@ -11,7 +11,7 @@
 ## 1. 无账号预检
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
 ```
 
 `uvx` 会创建隔离环境并运行 `python -I -m src.onboarding`。该客户端启动真实
@@ -19,7 +19,7 @@ uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1
 `INVALID_ARGUMENT`。预检会移除 `GEMINI_PSID`、`GEMINI_PSIDTS` 和
 `GEMINI_PSIDCC`，并输出 `mode=offline`、`credentials_accessed=false`；它不会访问 Gemini。
 
-预检应输出 `profile=function`、`enabled_tools=8` 和 `text_tool=ask-gemini`。安装源已固定到 0.24.5 的 commit SHA。
+预检应输出 `profile=function`、`enabled_tools=8` 和 `text_tool=ask-gemini`。安装源已固定到 0.24.6 的 commit SHA。
 
 ## 2. 配置实时账号
 
@@ -49,7 +49,7 @@ export GEMINI_PSIDTS='your __Secure-1PSIDTS value'
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3",
         "gemini-web-mcp"
       ]
     }
@@ -81,7 +81,7 @@ export GEMINI_PSIDTS='your __Secure-1PSIDTS value'
 文本验证使用普通 Chat，并启用默认自动清理。命令必须显式允许账号访问：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 \
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 \
   python -I -m src.onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
@@ -92,7 +92,7 @@ uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1
 
 ```bash
 uvx \
-  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0' \
+  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3' \
   python -I -m src.onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \

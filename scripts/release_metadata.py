@@ -22,7 +22,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SKILL_ASSET_BASENAME = "gemini-web-mcp-skill"
 ASSIST_SKILL_ASSET_BASENAME = "gemini-assist-skill"
-CANONICAL_GIT_SOURCE = "git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0"
+CANONICAL_GIT_SOURCE = "git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3"
 PROJECT_LICENSE_EXPRESSION = "AGPL-3.0-only"
 PROJECT_LICENSE_FILENAME = "LICENSE"
 

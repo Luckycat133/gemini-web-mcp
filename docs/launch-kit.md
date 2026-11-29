@@ -17,12 +17,12 @@ Use this evergreen kit when announcing or redistributing Gemini Web MCP. Do not 
 Install in an isolated environment, start the real MCP stdio server, and call an auth-free text tool:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
 ```
 
-The source is pinned to a reviewed 0.24.5 commit SHA. The command checks `profile=function`, `enabled_tools=8` and `text_tool=ask-gemini` without forwarding Gemini Cookies or calling Gemini. Use a separate `python -I -m src.surfaces.account` entry for conversation and account management. [Source integration notes](source-update-integration.md)
+The source is pinned to a reviewed 0.24.6 commit SHA. The command checks `profile=function`, `enabled_tools=8` and `text_tool=ask-gemini` without forwarding Gemini Cookies or calling Gemini. Use a separate `python -I -m src.surfaces.account` entry for conversation and account management. [Source integration notes](source-update-integration.md)
 
-The Skill commands below track the maintained refactor branch. The runtime commands above pin the 0.24.5 implementation by commit SHA. Install the runtime Skill for agents that operate the server:
+The Skill commands below track the maintained refactor branch. The runtime commands above pin the 0.24.6 implementation by commit SHA. Install the runtime Skill for agents that operate the server:
 
 ```bash
 clawhub install gemini-web-mcp
@@ -51,7 +51,7 @@ For local development:
 ```bash
 git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
-git checkout --detach bc6a42839a068496cf1b1b0e82567282757a77b0
+git checkout --detach b468b855373f057f0ce286cd8a1515fede3ddbc3
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all,dev]"
@@ -88,7 +88,7 @@ I built Gemini Web MCP, an agent-first MCP Python SDK v2 gateway plus separate r
 The development source separates Chat, Task, media and research from explicit account administration. Structured media results distinguish expected routing from observed backend evidence and verify local artifacts independently from response prose.
 
 Credential-free MCP preflight:
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
 
 The project uses reverse-engineered Gemini Web behavior and carries explicit account/Terms-of-Service risk. PR checks stay offline; live behavior is only claimed when separately observed with an opted-in dedicated account.
 
