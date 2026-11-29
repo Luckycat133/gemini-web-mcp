@@ -143,7 +143,6 @@ async def _dispatch_task_input(
         "operation_id": operation_id, "worker_token": worker_token, "kind": "task_input",
         "request": {"prompt": request["prompt"], "model": record.requested_model or "flash",
                     "thinking_level": record.thinking_level or "standard",
-                    "timeout_seconds": request.get("timeout_seconds", 600),
                     "chat_context": [record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id]},
     }
     if choice_id is not None:

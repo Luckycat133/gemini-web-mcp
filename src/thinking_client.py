@@ -468,8 +468,10 @@ class ThinkingLevelGeminiClient(GeminiClient):
         # curl's per-request timeout=0 disables its streaming cutoff. The SDK
         # also reads client timeout attributes for its independent watchdog.
         # Scope that override to this generator task so other calls keep their limits.
+        if policy.purpose == "research" or kwargs.get("deep_research"):
+            kwargs["timeout"] = 0
         wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
-                      if kwargs.get("timeout") == 0 and policy.purpose == "query" else None)
+                      if kwargs.get("timeout") == 0 else None)
         try:
             async for response in super()._generate(*args, **kwargs):
                 reply_text = getattr(response, "text", "")

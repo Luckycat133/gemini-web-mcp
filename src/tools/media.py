@@ -2,7 +2,6 @@
 媒体生成 MCP 工具
 """
 
-import asyncio
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -28,7 +27,7 @@ from ..services.music_recovery import (
 )
 from ..services.media_generation import (
     MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, media_timeout_scope, media_timeout as _media_timeout, music_option_arguments,
+    generate_media_response, music_option_arguments,
     music_options_error, video_options_error,
 )
 from ..services.native_media_generation import native_media_enabled
@@ -97,7 +96,6 @@ class _MediaJob:
     files: list[str] | None
     safe_image_path: str | None
     input_artifacts: tuple[Artifact, ...]
-    timeout_seconds: int
 
 
 def _generation_prompt(job: _MediaJob) -> str:
@@ -347,7 +345,6 @@ def register_media_tools(mcp: MCPServer):
         model: str = "flash",
         thinking_level: str = "standard",
         image_path: Optional[str] = None,
-        timeout_seconds: Optional[int] = None,
         retain_chat: bool = False,
         delete_after_seconds: Optional[int] = None,
         output_dir: Optional[str] = None,
@@ -402,7 +399,7 @@ def register_media_tools(mcp: MCPServer):
         request = {
             "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
             "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
-            "timeout_seconds": timeout_seconds, "retain_chat": retain_chat,
+            "retain_chat": retain_chat,
             "delete_after_seconds": delete_after_seconds, "edit": False, "duration_seconds": duration_seconds,
             "aspect_ratio": aspect_ratio,
             "image_paths": image_paths, "source_operation_id": source_operation_id,
@@ -416,7 +413,6 @@ def register_media_tools(mcp: MCPServer):
                                else domain_failure_text(result), use_result_data=True)
 
         media_request = resolve_media_request(model, media_type, thinking_level)
-        effective_timeout = _media_timeout(media_type, timeout_seconds)
         job = _MediaJob(
             prompt=prompt,
             media_type=media_type,
@@ -433,7 +429,6 @@ def register_media_tools(mcp: MCPServer):
                 media_request["request_model"],
                 media_request["backend_label"],
             ),
-            timeout_seconds=effective_timeout,
         )
         logger.info(
             "正在生成 %s，requested_model=%s effective_model=%s backend=%s",
@@ -446,8 +441,7 @@ def register_media_tools(mcp: MCPServer):
         try:
             client = get_gemini_client()
             if native_media_enabled(client, media_type):
-                waited = await submit_and_wait_native_media(request, operation="gemini_generate_media",
-                                                            timeout_seconds=effective_timeout)
+                waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
                 inline_data = waited.data
                 summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
                            if inline_data and inline_data.operation_id else "")
@@ -456,33 +450,17 @@ def register_media_tools(mcp: MCPServer):
                 return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
             await initialize_client()
             await cleanup_due_remote_chats(client)
-            with media_timeout_scope(client, effective_timeout):
-                response = await asyncio.wait_for(
-                    generate_media_response(
-                        client,
-                        arguments=dict(prompt=_generation_prompt(job), files=job.files, model=job.request_model,
-                                       thinking_level=thinking_level, timeout=effective_timeout),
-                        schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                        retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                        source=f"gemini_generate_media:{job.media_type}",
-                        media_type=job.media_type,
-                        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-                        progress=progress,
-                        **music_option_arguments(music_duration, music_vocals),
-                    ),
-                    timeout=effective_timeout,
-                )
-        except asyncio.TimeoutError as error:
-            return _media_failure_response(
-                error,
-                job,
-                (
-                    f"后端: {job.backend_label}\n"
-                    f"❌ {job.media_type} 生成超时: {job.timeout_seconds}s 内没有收到完整结果。"
-                    "视频/音乐通常需要更长时间或会被 Gemini Web 上游排队；"
-                    "可增大 timeout_seconds 后重试。"
-                ),
-                progress,
+            response = await generate_media_response(
+                client,
+                arguments=dict(prompt=_generation_prompt(job), files=job.files, model=job.request_model,
+                               thinking_level=thinking_level),
+                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+                source=f"gemini_generate_media:{job.media_type}",
+                media_type=job.media_type,
+                duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
+                progress=progress,
+                **music_option_arguments(music_duration, music_vocals),
             )
         except Exception as e:
             return _media_failure_response(
@@ -499,11 +477,13 @@ def register_media_tools(mcp: MCPServer):
         try:
             outcome = await _build_media_outcome(client, response, job, output_dir, filename)
             content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
-            deferred = outcome.artifacts_data.state == ArtifactState.QUEUED and not retain_chat
+            deferred = not retain_chat and (
+                outcome.artifacts_data.state == ArtifactState.QUEUED or bool(outcome.save_outcome.failures)
+            )
             cleanup = await finalize_remote_chat_cleanup_from_response(
                 response,
-                retain_chat=retain_chat,
-                delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+                retain_chat=retain_chat or deferred,
+                delete_after_seconds=delete_after_seconds,
                 source=f"gemini_generate_media:{job.media_type}" + (":deferred" if deferred else ""),
             )
             result = replace(outcome.result, meta=replace(outcome.result.meta, details={**outcome.result.meta.details, "cleanup": cleanup}))
@@ -516,8 +496,8 @@ def register_media_tools(mcp: MCPServer):
                 try:
                     deferred = is_response_queued(response) and not retain_chat
                     schedule_remote_chat_cleanup_from_response(
-                        response, retain_chat=retain_chat,
-                        delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+                        response, retain_chat=True,
+                        delete_after_seconds=delete_after_seconds,
                         source=f"gemini_generate_media:{job.media_type}:interrupted" + (":deferred" if deferred else ""),
                     )
                 except Exception as cleanup_error:
@@ -528,7 +508,6 @@ def register_media_tools(mcp: MCPServer):
         prompt: str,
         model: str = "flash",
         thinking_level: str = "standard",
-        timeout_seconds: Optional[int] = None,
         retain_chat: bool = False,
         delete_after_seconds: Optional[int] = None,
         output_dir: Optional[str] = None,
@@ -550,7 +529,6 @@ def register_media_tools(mcp: MCPServer):
             media_type="music",
             model=model,
             thinking_level=thinking_level,
-            timeout_seconds=timeout_seconds,
             retain_chat=retain_chat,
             delete_after_seconds=delete_after_seconds,
             output_dir=output_dir,

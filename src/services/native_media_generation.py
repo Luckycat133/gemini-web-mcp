@@ -9,7 +9,6 @@ import inspect
 import os
 from pathlib import Path
 import re
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,7 +28,6 @@ from .model_policy import ModelPolicyError, ModelSelection, account_model_tier, 
 _CHAT_ID = re.compile(r"c_[a-f0-9]{16}")
 _MAX_MEDIA_BYTES = 100 * 1024 * 1024
 _HISTORY_POLL_SECONDS = 15.0
-_MIN_PRE_SUBMIT_RETRY_BROWSER_SECONDS = 60.0
 
 
 class NativeMediaGenerationError(RuntimeError):
@@ -171,9 +169,6 @@ async def generate_native_media_response(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
     ):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
-    timeout = float(arguments.get("timeout") or 600)
-    deadline = time.monotonic() + timeout
-    readback_budget = min(30.0, timeout / 5)
     if media_type not in {"music", "video"} or arguments.get("chat"):
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
     reference_image = None
@@ -266,10 +261,8 @@ async def generate_native_media_response(
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
     kind: Any = media_type
     for browser_attempt in range(2):
-        browser_timeout = (timeout - readback_budget - 2 if browser_attempt == 0
-                           else deadline - time.monotonic() - readback_budget - 2)
         browser = asyncio.create_task(run_native_media_browser(kind, arguments["prompt"], label, cookies,
-            timeout=max(0.1, browser_timeout), on_chat=on_chat, account_matches=account_matches, **options))
+            on_chat=on_chat, account_matches=account_matches, **options))
         try:
             while not browser.done() and not readback_rate_limited:
                 # DOM observation stays local and wakes this wait immediately when ready.
@@ -278,13 +271,13 @@ async def generate_native_media_response(
                 if browser.done() or not observed_chats or readback_rate_limited or not account_matches():
                     continue
                 chat_id = next(iter(observed_chats))
-                recovered = await readback(chat_id, min(5.0, max(0.1, deadline - time.monotonic())))
+                recovered = await readback(chat_id, 5.0)
                 if recovered is not None and account_matches():
                     observe(recovered)
                     items = getattr(recovered, "media" if media_type == "music" else "videos", ()) or ()
                     try:
                         terminal = bool(items) or await _verified_native_failure(client, recovered, chat_id, media_type,
-                            timeout=min(5.0, max(0.1, deadline - time.monotonic())))
+                            timeout=5.0)
                     except NativeMediaGenerationError:
                         readback_rate_limited = True
                         continue
@@ -301,9 +294,7 @@ async def generate_native_media_response(
         if not (browser_attempt == 0 and result.state == "unverified" and result.error_code == "TIMED_OUT"
                 and result.submitted is False and result.chat_id is None and not result.media
                 and result.stage not in {"send", "observe"} and not on_chat_seen and not observed_chats
-                and not readback_rate_limited and account_matches()
-                # Reserve a normal UI-action budget as well as the existing read-back margin.
-                and deadline - time.monotonic() - readback_budget - 2 >= _MIN_PRE_SUBMIT_RETRY_BROWSER_SECONDS):
+                and not readback_rate_limited and account_matches()):
             break
     if result.chat_id:
         await on_chat(result.chat_id)
@@ -315,7 +306,7 @@ async def generate_native_media_response(
             stage=result.stage,
             message=getattr(result, "error_message", None),
         )
-    response = await readback(result.chat_id, max(0.1, min(readback_budget, deadline - time.monotonic())))
+    response = await readback(result.chat_id, 30.0)
     if readback_rate_limited and account_matches():
         raise NativeMediaGenerationError("RATE_LIMITED", submitted=True, chat_id=result.chat_id, stage=result.stage)
     if response is None or not account_matches():

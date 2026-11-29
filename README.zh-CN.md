@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (v0.24.6 开发版)</h1>
+<h1 align="center">Gemini Web MCP Server (v0.24.7 开发版)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -39,7 +39,7 @@
 
 `ask-gemini` 支持纯文本、多模态 `inputs`（图片/文件/URL/文本）及基于 Notebook 来源的聊天；`run-task` 启动后台 Task（默认自动批准交互式确认卡片）。长耗时工具均支持通过 MCP `notifications/progress` 上报等待进度，并在等待超时后返回可恢复的 `operation_id`，通过 `get-operation` 无重复重发地查询状态与完整产物。`check-quota` 直接调用 `GET_USAGE_INFO` 返回 5 小时与每周额度剩余/总量、百分比与重置时间。
 
-`ask-gemini` 的普通聊天、混合输入和多轮会话默认等待 Gemini 返回。需要明确限制等待时长时，可传入 30–900 秒的 `timeout_seconds`。Notebook 后台任务默认 600 秒。超时会作为工具失败返回，并附带诊断 ID。
+`ask-gemini` 的普通聊天、混合输入和多轮会话等待 Gemini 回答，MCP 不设置生成时限。统一工具面的 Notebook 聊天、Task、Deep Research 和媒体生成默认立即返回 `operation_id`。`wait_seconds` 只控制这次查询等多久；重连后可用同一个 ID 继续调用 `get-operation`。
 
 默认 `gemini-web-cli` 提供历史、Notebook、Task、额度与清理等本地管理能力；兼容旧目录可通过 `GEMINI_TOOLS=... python -m src.server` 显式启动。详见 [Notebook、聊天与 Task 工作流](docs/notebook-task-workflows.md)和[网页版功能实测矩阵](docs/web-feature-coverage.md)。
 
@@ -184,7 +184,7 @@ GEMINI_TOOLS=account-full python -m src.server
 
 ---
 
-媒体生成与编辑统一按类型拆分为 `generate-image`（支持 `source_operation_id` 编辑续接与多参考图）、`generate-video` 和 `generate-music`；长耗时工具默认内联等待并返回 `notifications/progress` 进度心跳，超时后返回持久化 `operation_id` 供 `get-operation` 无重发检索。当前模型与后端证据边界见[模型指南](docs/models.md)。
+媒体生成与编辑统一按类型拆分为 `generate-image`（支持 `source_operation_id` 编辑续接与多参考图）、`generate-video` 和 `generate-music`；长耗时工具默认立即返回持久化 `operation_id`，用 `get-operation` 查询原操作。显式传入正数 `wait_seconds` 时，MCP 可在本次观察期间返回进度。当前模型与后端证据边界见[模型指南](docs/models.md)。
 
 ## 📦 环境变量
 

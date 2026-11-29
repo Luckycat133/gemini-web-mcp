@@ -17,7 +17,7 @@
   </qa_pair>
   <qa_pair>
     <question>How can a caller explicitly request the latest Omni video model and a 15-second video?</question>
-    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Hydrogen, accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and waits up to 300 seconds on the original operation by default (or 240s for generate-music, 120s for generate-image, or wait_seconds=0 for immediate handle). Paid gemini-omni-1.2-flash / GEMINI_API_KEY is disabled and rejected with INVALID_ARGUMENT. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
+    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Hydrogen, accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and returns the original operation handle immediately by default, as do generate-music and generate-image. A positive wait_seconds only observes that operation. Paid gemini-omni-1.2-flash / GEMINI_API_KEY is disabled and rejected with INVALID_ARGUMENT. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
   </qa_pair>
   <qa_pair>
     <question>May a timed-out Gemini Omni API video start be repeated automatically, or deleted before saving its MP4?</question>
@@ -189,7 +189,7 @@
   </qa_pair>
   <qa_pair>
     <question>What does a completed client background task with an ask-gemini TIMED_OUT result mean?</question>
-    <answer>The call ended without a verified answer. The unified tool exposes it as a protocol error and preserves the structured timeout and diagnostic ID. It does not replay the timed-out request. Ordinary chat waits for Gemini by default. Callers can set timeout_seconds from 30 to 900 to limit the wait explicitly.</answer>
+    <answer>The call ended without a verified answer. The unified tool exposes it as a protocol error and preserves the structured timeout and diagnostic ID. It does not replay the timed-out request. Ordinary chat waits for Gemini without a generation deadline. An upstream timeout can still result in a tool error.</answer>
   </qa_pair>
   <qa_pair>
     <question>What should the runtime do with a requested thinking level when quota fallback selects Flash-Lite?</question>

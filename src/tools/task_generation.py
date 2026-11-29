@@ -28,21 +28,21 @@ def register_lean_task_tool(mcp: MCPServer) -> None:
         operation_id: str | None = None,
         input_id: str | None = None,
         input_option_id: str | None = None,
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 240,
-        timeout_seconds: int = 600,
+        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:
-        """Start or reply to a Gemini Task and wait for completion with progress updates.
+        """Start or reply to a background Gemini Task and return its operation handle.
 
         Use `ask-gemini` for Q&A or multimodal file/URL analysis; use `run-task` for
-        multi-step background browser/app tasks. Waits up to 240s by default (`wait_seconds=0`
-        returns a handle immediately) and resumes via `get-operation`. For `input_required`,
+        multi-step background browser/app tasks. Use `get-operation` with the original
+        handle. Optional `wait_seconds` waits for updates while the Task continues.
+        For `input_required`,
         resend with original `operation_id`, `input_id`, `input_option_id`, and prompt.
         """
         result = await submit_task({
             "prompt": prompt, "model": model, "thinking_level": thinking_level,
-            "notebook_ids": notebook_ids, "timeout_seconds": timeout_seconds,
+            "notebook_ids": notebook_ids,
             "retain_chat": retain_chat, "delete_after_seconds": None,
             "input_id": input_id, "input_option_id": input_option_id,
         }, operation_id=operation_id)
@@ -69,7 +69,7 @@ def register_task_generation_tools(mcp: MCPServer) -> None:
     @domain_error_boundary("gemini_run_task", logger)
     async def gemini_run_task(
         prompt: str, model: str = "flash", thinking_level: str = "standard",
-        notebook_ids: list[str] | None = None, timeout_seconds: int = 600,
+        notebook_ids: list[str] | None = None,
         retain_chat: bool = False, delete_after_seconds: int | None = None,
         operation_id: str | None = None,
         input_id: str | None = None,
@@ -93,7 +93,7 @@ def register_task_generation_tools(mcp: MCPServer) -> None:
         """
         result = await submit_task({
             "prompt": prompt, "model": model, "thinking_level": thinking_level,
-            "notebook_ids": notebook_ids, "timeout_seconds": timeout_seconds,
+            "notebook_ids": notebook_ids,
             "retain_chat": retain_chat, "delete_after_seconds": delete_after_seconds,
             "input_id": input_id,
             "input_option_id": input_option_id,

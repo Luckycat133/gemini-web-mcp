@@ -279,7 +279,6 @@ async def run_native_research_browser(
     model_label: str,
     cookies: Mapping[str, str],
     *,
-    timeout: float,
     account_matches: Callable[[], bool],
     thinking_level: str = "standard",
     on_chat: Callable[[str], Awaitable[None]] | None = None,
@@ -287,7 +286,7 @@ async def run_native_research_browser(
 ) -> NativeResearchObservation:
     """Start Deep Research and click confirm in a real browser so BotGuard succeeds."""
     level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0) or "low"
-    if not query.strip() or not math.isfinite(timeout) or timeout <= 0:
+    if not query.strip():
         return NativeResearchObservation(error_code="INVALID_ARGUMENT")
     submitted = False
     confirm_clicked = False
@@ -298,7 +297,7 @@ async def run_native_research_browser(
         if account_matches() is not True:
             raise TaskApprovalBrowserUnavailable("The Deep Research account could not be verified.")
         script = files("src").joinpath("data/native_research_browser.js").read_text(encoding="utf-8")
-        async with asyncio.timeout(timeout), _open_browser(_chrome_executable(), stealth=True) as pipe:
+        async with _open_browser(_chrome_executable(), stealth=True) as pipe:
             composer = _ResearchComposer(pipe, script, model_label.strip(), level, account_matches)
             await composer.navigate(cookies)
             await composer.select_deep_research_tool()
@@ -312,11 +311,7 @@ async def run_native_research_browser(
             submitted = True
             await composer.click(send_point)
 
-            plan_wait_started = asyncio.get_running_loop().time()
-            plan_wait_limit = min(float(timeout), 60.0)
             while True:
-                if not confirm_clicked and asyncio.get_running_loop().time() - plan_wait_started > plan_wait_limit:
-                    raise TimeoutError
                 path = _gemini_path(await composer.url())
                 match = _CHAT_PATH.fullmatch(path or "")
                 if match:

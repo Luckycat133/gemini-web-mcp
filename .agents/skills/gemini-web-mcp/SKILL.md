@@ -4,7 +4,7 @@ description: "Use this skill when an agent should extend itself with Gemini Web:
 license: MIT-0
 compatibility: "Requires Python 3.11+ and a connected `gemini-web-mcp` server. The unified server exposes 8 verb-object tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`); `gemini-web-cli` handles account administration. Full compatibility catalogs (`function-full` / `account-full`) remain supported internally. Media completion requires verified artifacts. Live calls require Gemini Web account Cookies."
 metadata:
-  version: "0.24.6"
+  version: "0.24.7"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -48,11 +48,11 @@ Use this Skill to complete the user's task with Gemini, not to tour the Gemini t
 | User intent | Preferred route (`gemini-web-mcp`) | What success means |
 | --- | --- | --- |
 | Q&A, web search, multimodal inputs (images/files/URLs), multi-turn chat, or Notebook Q&A | `ask-gemini` (`model`: `hydrogen`/`neon`/`carbon`/`auto`; `thinking_level`: `low`/`medium`/`high`; optional `inputs` up to 16 paths/URLs/text, `start_session`/`session_id`, `notebook_ids`) | grounded answer (all `inputs` acknowledged in verified analysis) |
-| Delegate ongoing / multi-step / browser-app Task workflows | `run-task` (`wait_seconds=240` default, optional `notebook_ids`, `input_id`/`input_option_id`; auto-approves confirmation cards by default) | verified Task result or handle resumed via `get-operation` |
-| Deep Research & report derivatives | `run-research` (`query`, `wait_seconds=240` default; `report_action` on ready `operation_id`) | verified report or local webpage/infographic/quiz/flashcards/audio_overview/custom_app |
-| Generate new images or edit/transform existing images | `generate-image` (`aspect_ratio`, optional `image_paths` / `source_operation_id`, `wait_seconds=120`) | verified local image inspected via `read_file` |
-| Generate video | `generate-video` (`duration_seconds` `10`/`15`, `aspect_ratio` `16:9`/`9:16`, optional `10`s `image_path`, `wait_seconds=300`) | verified MP4 inspected via `ffprobe` |
-| Generate music or songs | `generate-music` (`duration` `short`/`standard`, `vocals`, `genre`, `wait_seconds=240`) | verified playable MP3/MP4 inspected via `ffprobe` |
+| Delegate ongoing / multi-step / browser-app Task workflows | `run-task` (`wait_seconds=0` default, optional `notebook_ids`, `input_id`/`input_option_id`; auto-approves confirmation cards by default) | verified Task result or handle resumed via `get-operation` |
+| Deep Research & report derivatives | `run-research` (`query`, `wait_seconds=0` default; `report_action` on ready `operation_id`) | verified report or local webpage/infographic/quiz/flashcards/audio_overview/custom_app |
+| Generate new images or edit/transform existing images | `generate-image` (`aspect_ratio`, optional `image_paths` / `source_operation_id`, `wait_seconds=0`) | verified local image inspected via `read_file` |
+| Generate video | `generate-video` (`duration_seconds` `10`/`15`, `aspect_ratio` `16:9`/`9:16`, optional `10`s `image_path`, `wait_seconds=0`) | verified MP4 inspected via `ffprobe` |
+| Generate music or songs | `generate-music` (`duration` `short`/`standard`, `vocals`, `genre`, `wait_seconds=0`) | verified playable MP3/MP4 inspected via `ffprobe` |
 | Check or fetch async results (`run-research`, `run-task`, `generate-image`, `generate-video`, `generate-music`) | `get-operation` (`operation_id`, `status_only` or `wait_seconds` `0..300`) | verified status, artifact, or report without duplicate work |
 | Inspect 5-hour & weekly compute quotas, remaining credits & reset times | `check-quota` | verified 5h/weekly remaining credits, % used, and reset timestamps |
 | Account history, Notebooks, Skills, Schedules, Cleanup | `gemini-web-cli` (zero MCP context tax) | requested data or verified read-back |
@@ -70,10 +70,10 @@ Connect unified `gemini-web-mcp` (8 verb-object tools) alongside companion `gemi
 
 When generating media, pass that file or URI to the next relevant tool rather than stopping at a file path, and verify every saved image (`read_file`) or audio/video (`ffprobe`). See [artifacts.md](references/artifacts.md).
 
-`generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` wait with MCP progress heartbeats by default; pass `wait_seconds=0` to return an `operation_id` immediately for parallel work. Recover timed-out operations via `get-operation(operation_id=...)` — never resubmit a running handle. Cancellation is not available. Task confirmation cards auto-approve by default across MCP and Web UI Tasks (`GEMINI_TASK_AUTO_APPROVE=false` opts out). See [operations.md](references/operations.md) and [workflows.md](references/workflows.md).
+`generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` return an `operation_id` immediately by default. Use positive `wait_seconds` for progress while observing or recover via `get-operation(operation_id=...)` with the same handle. Cancellation is not available. Task confirmation cards auto-approve by default across MCP and Web UI Tasks (`GEMINI_TASK_AUTO_APPROVE=false` opts out). See [operations.md](references/operations.md) and [workflows.md](references/workflows.md).
 
 - Transient transport blips and expired browser Cookies auto-recover before failing.
-- `ask-gemini` waits for Gemini by default on ordinary chats, mixed input, and session turns. Use `timeout_seconds` from 30 to 900 only to set a finite wait explicitly. A `TIMED_OUT` result means no complete answer was verified within the wait. Check the tool result even if the host says its background task ended.
+- `ask-gemini` waits for ordinary chat, mixed input, and session replies without a generation deadline. Notebook-backed Chat and other durable generators return a handle immediately by default. `wait_seconds` only controls how long a tool call observes that same operation.
 - On `RATE_LIMITED` or `UPSTREAM_LIMIT_EXCEEDED`, use `check-quota` to verify the 5-hour and weekly balances. Report which limit was actually observed. Honor `meta.details.retry_after_seconds` and its source. If the retry time is unknown, wait about 10 minutes or try during off-peak hours. Retry a confirmed failure at most once after waiting. For pending or unverified work, use `get-operation` with the original handle or recover the original chat session. `check-quota` retries initialization once after a known local browser-probe cooldown.
 
 The Skill supplies routing instructions; an MCP server must also be connected. See [tool_surface.md](references/tool_surface.md) and [recovery.md](references/recovery.md) for troubleshooting and compatibility profiles (`gemini-assist`, `function-full`, `account-full`).

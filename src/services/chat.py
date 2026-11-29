@@ -26,12 +26,10 @@ from ..infrastructure.account_identity import current_account_key
 from ..constants import DEFAULT_SESSION_MAX_AGE_SECONDS, is_generation_failure_reply
 from .artifacts import extract_response_artifacts
 from .cleanup_scope import observe_cleanup_frames
-from .client_timeouts import client_timeout_scope
 from .deadlines import await_before_deadline
 from .streams import StreamTextAccumulator
 from .model_policy import ModelSelection, model_policy_scope, model_selection_from_response
 
-CHAT_GENERATION_TIMEOUT_SECONDS = 300
 
 
 class CleanupStrategy(str, Enum):
@@ -73,7 +71,6 @@ class ChatRequest:
     cleanup_source: str = "gemini_chat"
     include_gem_argument: bool = True
     include_temporary_argument: bool = True
-    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,7 +101,6 @@ class SessionMessageRequest:
     fallback_empty_thinking_level: bool = False
     cleanup_strategy: CleanupStrategy = CleanupStrategy.SESSION
     cleanup_source: str = ""
-    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -133,13 +129,14 @@ class _FrameCleanup:
     """Keep a task-local durable fallback for every observed conversation."""
 
     def __init__(self, service: "ChatService", *, retain_chat: bool, delay: int | None, source: str, owner: str,
-                 reschedule_pending: bool = False):
+                 reschedule_pending: bool = False, hold_in_flight: bool = False):
         self.service = service
         self.retain_chat = retain_chat
         self.delay = delay
         self.source = source
         self.owner = owner
         self.reschedule_pending = reschedule_pending
+        self.hold_in_flight = hold_in_flight
         self.registered: set[str] = set()
         self.failed: set[str] = set()
 
@@ -148,8 +145,11 @@ class _FrameCleanup:
         if not cid or cid in self.registered:
             return
         try:
-            options: dict[str, Any] = {"retain_chat": self.retain_chat, "delete_after_seconds": self.delay,
-                                       "source": self.source}
+            options: dict[str, Any] = {
+                "retain_chat": self.retain_chat or self.hold_in_flight,
+                "delete_after_seconds": None if self.hold_in_flight else self.delay,
+                "source": self.source,
+            }
             if self.reschedule_pending:
                 options["reschedule_pending"] = True
             if self.service._dependencies.account_key_provider() != self.owner:
@@ -208,24 +208,19 @@ class ChatService:
         observer = _FrameCleanup(self, retain_chat=request.retain_chat,
                                  delay=(request.delete_after_seconds if request.retain_chat else
                                         max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=owner)
+                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
         factory = getattr(type(client), "create_cleanup_chat", None)
         chat = factory(client) if callable(factory) else None
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
-        clock = asyncio.get_running_loop().time
-        timeout_seconds = request_kwargs["timeout"]
-        deadline = clock() + timeout_seconds if timeout_seconds else None
         def late_response(done: Any) -> None:
             if not done.cancelled() and done.exception() is None:
                 observer.observe(done.result())
             observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
+        generation_cancelled = False
         try:
             for attempt in range(2):
-                remaining = deadline - clock() if deadline is not None else None
-                if remaining is not None and remaining <= 0:
-                    raise TimeoutError
                 if attempt > 0:
                     chat = factory(client) if callable(factory) else None
                     if chat is not None:
@@ -234,11 +229,16 @@ class ChatService:
                         request_kwargs.pop("chat", None)
                 try:
                     with observe_cleanup_frames(observer.observe):
-                        with client_timeout_scope(client, timeout_seconds), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
-                            response = await await_before_deadline(
-                                client.generate_content(**request_kwargs), timeout=remaining,
-                                on_late=late_response,
-                            )
+                        with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
+                            try:
+                                response = await await_before_deadline(
+                                    client.generate_content(**request_kwargs), timeout=None,
+                                    on_late=late_response,
+                                )
+                            except asyncio.CancelledError:
+                                current = asyncio.current_task()
+                                generation_cancelled = current is not None and current.cancelling() > 0
+                                raise
                         observer.observe(response)
                 except Exception as error:
                     if attempt == 0 and not observer.registered and not isinstance(error, TimeoutError):
@@ -253,14 +253,13 @@ class ChatService:
                     raise
                 if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None))
                         and not extract_response_artifacts(response)):
-                    if deadline is None or deadline - clock() >= 25:
-                        try:
-                            if self._dependencies.account_key_provider() == owner:
-                                await self._finalize_one_shot(response, request, expected_account=owner)
-                        except Exception:
-                            pass
-                        await asyncio.sleep(0.5)
-                        continue
+                    try:
+                        if self._dependencies.account_key_provider() == owner:
+                            await self._finalize_one_shot(response, request, expected_account=owner)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.5)
+                    continue
                 break
             if self._dependencies.account_key_provider() == owner:
                 scheduled = await self._finalize_one_shot(response, request, expected_account=owner)
@@ -276,7 +275,8 @@ class ChatService:
         finally:
             if chat is not None:
                 observer.observe(chat)
-            if not completed or observer.failed:
+            if not generation_cancelled and (
+                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
                 observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -322,15 +322,12 @@ class ChatService:
         known_responses: dict[str, Any] = {}
         observer = _FrameCleanup(self, retain_chat=request.retain_chat,
                                  delay=max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0),
-                                 source=request.cleanup_source, owner=owner)
+                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
         factory = getattr(type(client), "create_cleanup_chat", None)
         chat = factory(client) if callable(factory) else None
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
-        clock = asyncio.get_running_loop().time
-        timeout_seconds = request_kwargs["timeout"]
-        deadline = clock() + timeout_seconds if timeout_seconds else None
         async def collect_stream() -> None:
             async for response in client.generate_content_stream(**request_kwargs):
                 responses.append(response)
@@ -343,11 +340,9 @@ class ChatService:
         def late_stream(_done: Any) -> None:
             observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
 
+        generation_cancelled = False
         try:
             for attempt in range(2):
-                remaining = deadline - clock() if deadline is not None else None
-                if remaining is not None and remaining <= 0:
-                    raise TimeoutError
                 if attempt > 0:
                     responses.clear()
                     known_responses.clear()
@@ -359,9 +354,14 @@ class ChatService:
                         request_kwargs.pop("chat", None)
                 try:
                     with observe_cleanup_frames(observer.observe):
-                        with client_timeout_scope(client, timeout_seconds), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
-                            await await_before_deadline(collect_stream(), timeout=remaining,
-                                                        on_late=late_stream)
+                        with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
+                            try:
+                                await await_before_deadline(collect_stream(), timeout=None,
+                                                            on_late=late_stream)
+                            except asyncio.CancelledError:
+                                current = asyncio.current_task()
+                                generation_cancelled = current is not None and current.cancelling() > 0
+                                raise
                     break
                 except Exception as error:
                     if attempt == 0 and not observer.registered and not responses and not isinstance(error, TimeoutError):
@@ -403,7 +403,8 @@ class ChatService:
         finally:
             if chat is not None:
                 observer.observe(chat)
-            if not completed or observer.failed:
+            if not generation_cancelled and (
+                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
                 observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -511,7 +512,8 @@ class ChatService:
         policy, failure = self._apply_session_policy(request, state)
         if failure is not None:
             return failure
-        prepared_client = await self._prepare_client() if request.prepare_client else None
+        if request.prepare_client:
+            await self._prepare_client()
 
         if self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
@@ -528,13 +530,10 @@ class ChatService:
                     state.unverified_chat_ids.add(cid)
             observer.observe(value)
 
-        client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        timeout_seconds = request_kwargs["timeout"]
-        deadline = asyncio.get_running_loop().time() + timeout_seconds if timeout_seconds else None
         try:
             sent = await self._send_session_request(
                 self._dependencies.send_session_message, request.session_id, request_kwargs,
-                client=client, observe=observe_session, deadline=deadline,
+                observe=observe_session,
             )
         except BaseException as error:
             observe_session(state.session)
@@ -544,7 +543,7 @@ class ChatService:
                 self._protect_ambiguous_session_turn(state, prior_metadata)
                 if isinstance(error, asyncio.CancelledError):
                     raise
-                return await self._recover_session_pending(request, state, deadline=deadline)
+                return await self._recover_session_pending(request, state)
             raise
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -555,13 +554,13 @@ class ChatService:
         state = sent.session
         response = sent.response
         if not self._session_reply_matches_pending(state, response):
-            return await self._recover_session_pending(request, state, deadline=deadline)
+            return await self._recover_session_pending(request, state)
         if not self._session_reply_has_content(response):
             observe_session(response if self._response_chat_id(response) else state.session)
             self._protect_ambiguous_session_turn(state, prior_metadata)
             if observer.failed:
                 raise RuntimeError("Conversation cleanup could not be persisted.")
-            return await self._recover_session_pending(request, state, deadline=deadline)
+            return await self._recover_session_pending(request, state)
         completed_cid = self._response_chat_id(response)
         if completed_cid:
             state.unverified_chat_ids.discard(completed_cid)
@@ -607,7 +606,8 @@ class ChatService:
         policy, failure = self._apply_session_policy(request, state)
         if failure is not None:
             return failure
-        prepared_client = await self._prepare_client() if request.prepare_client else None
+        if request.prepare_client:
+            await self._prepare_client()
 
         if self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
@@ -624,13 +624,10 @@ class ChatService:
                     state.unverified_chat_ids.add(cid)
             observer.observe(value)
 
-        client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        timeout_seconds = request_kwargs["timeout"]
-        deadline = asyncio.get_running_loop().time() + timeout_seconds if timeout_seconds else None
         try:
             streamed = await self._send_session_request(
                 self._dependencies.send_session_message_stream, request.session_id, request_kwargs,
-                client=client, observe=observe_session, deadline=deadline,
+                observe=observe_session,
             )
         except BaseException as error:
             observe_session(state.session)
@@ -640,7 +637,7 @@ class ChatService:
                 self._protect_ambiguous_session_turn(state, prior_metadata)
                 if isinstance(error, asyncio.CancelledError):
                     raise
-                return await self._recover_session_pending(request, state, deadline=deadline)
+                return await self._recover_session_pending(request, state)
             raise
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -652,7 +649,7 @@ class ChatService:
         responses = tuple(streamed.response or ())
         final_response = responses[-1] if responses else None
         if not self._session_reply_matches_pending(state, final_response):
-            return await self._recover_session_pending(request, state, deadline=deadline)
+            return await self._recover_session_pending(request, state)
         matching_responses = tuple(response for response in responses if self._session_reply_matches_pending(state, response))
         collector = StreamTextAccumulator()
         for response in matching_responses:
@@ -662,7 +659,7 @@ class ChatService:
             self._protect_ambiguous_session_turn(state, prior_metadata)
             if observer.failed:
                 raise RuntimeError("Conversation cleanup could not be persisted.")
-            return await self._recover_session_pending(request, state, deadline=deadline)
+            return await self._recover_session_pending(request, state)
         completed_cid = self._response_chat_id(final_response)
         if completed_cid:
             state.unverified_chat_ids.discard(completed_cid)
@@ -686,20 +683,17 @@ class ChatService:
     @staticmethod
     async def _send_session_request(
         send: Callable[..., Awaitable[SessionOperationResult]], session_id: str, arguments: dict[str, Any],
-        *, client: Any, observe: Callable[[Any], None], deadline: float | None,
+        *, observe: Callable[[Any], None],
     ) -> SessionOperationResult:
         from ..thinking_client import strict_session_recovery_scope
 
         async def send_once() -> SessionOperationResult:
-            # Keep identity observation and the SDK lease with the send if
-            # its transport needs time to acknowledge cancellation.
-            with strict_session_recovery_scope(), observe_cleanup_frames(observe), model_policy_scope("query"), client_timeout_scope(
-                client, arguments["timeout"]
-            ):
+            # The transport may report identity while acknowledging cancellation.
+            with strict_session_recovery_scope(), observe_cleanup_frames(observe), model_policy_scope("query"):
                 return await send(session_id, **arguments)
 
         return cast(SessionOperationResult, await await_before_deadline(
-            send_once(), timeout=deadline - asyncio.get_running_loop().time() if deadline is not None else None,
+            send_once(), timeout=None,
         ))
 
     @staticmethod
@@ -769,7 +763,7 @@ class ChatService:
         )
 
     async def _recover_session_pending(
-        self, request: SessionMessageRequest, state: SessionData, *, deadline: float | None = None,
+        self, request: SessionMessageRequest, state: SessionData,
     ) -> DomainResult[ChatOperationData]:
         from gemini_webapi.types import Candidate, ModelOutput
         from .web_context_transport import fetch_workflow_turn
@@ -781,14 +775,10 @@ class ChatService:
         # exits, even if the caller already timed out.
         if not pending or not pending[1] or state._send_lock.locked():
             return self._session_pending_failure()
-        remaining = deadline - asyncio.get_running_loop().time() if deadline is not None else None
-        if remaining is not None and remaining <= 0:
-            return self._session_pending_failure()
         cid, rid, rcid = pending
         client = getattr(state.session, "geminiclient", None) or self._dependencies.client_provider()
         try:
-            read = fetch_workflow_turn(client, cid, rid, rcid)
-            result = await read if remaining is None else await await_before_deadline(read, timeout=remaining)
+            result = await fetch_workflow_turn(client, cid, rid, rcid)
         except Exception:
             return self._session_pending_failure()
         if self._dependencies.account_key_provider() != state.account_key:
@@ -852,7 +842,7 @@ class ChatService:
             "files": list(request.files) or None,
             "model": effective_model,
             "thinking_level": request.thinking_level,
-            "timeout": request.timeout_seconds if request.timeout_seconds is not None else CHAT_GENERATION_TIMEOUT_SECONDS,
+            "timeout": 0,
         }
         if request.include_gem_argument:
             request_kwargs["gem"] = request.gem_id
@@ -874,7 +864,7 @@ class ChatService:
             "prompt": request.message,
             "files": list(request.files) or None,
             "thinking_level": thinking_level,
-            "timeout": request.timeout_seconds if request.timeout_seconds is not None else CHAT_GENERATION_TIMEOUT_SECONDS,
+            "timeout": 0,
         }
         if request.include_temporary:
             request_kwargs["temporary"] = state.temporary if request.temporary is None else request.temporary

@@ -19,11 +19,11 @@ from src.tools import operations, task_generation
 HANDLE = "op_" + "a" * 32
 CASES = {
     "ask-gemini": ({"prompt": "synthetic"}, {"prompt": "synthetic", "inputs": ["input"] * 17}),
-    "generate-image": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "wait_seconds": 301}),
-    "generate-video": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "duration_seconds": "10"}),
-    "generate-music": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "genre": "unknown"}),
-    "run-research": ({"query": "synthetic", "wait_seconds": 0}, {"query": "synthetic", "wait_seconds": "0"}),
-    "run-task": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "retain_chat": "false"}),
+    "generate-image": ({"prompt": "synthetic"}, {"prompt": "synthetic", "wait_seconds": 301}),
+    "generate-video": ({"prompt": "synthetic"}, {"prompt": "synthetic", "duration_seconds": "10"}),
+    "generate-music": ({"prompt": "synthetic"}, {"prompt": "synthetic", "genre": "unknown"}),
+    "run-research": ({"query": "synthetic"}, {"query": "synthetic", "wait_seconds": "0"}),
+    "run-task": ({"prompt": "synthetic"}, {"prompt": "synthetic", "retain_chat": "false"}),
     "get-operation": ({"operation_id": HANDLE, "status_only": True}, {"operation_id": HANDLE, "wait_seconds": True}),
     "check-quota": ({}, {"fixture_unknown_field": "fixture-private-marker"}),
 }
@@ -63,6 +63,10 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
             for name, (valid, invalid) in CASES.items():
                 current = tools[name]
                 assert current.annotations is not None
+                properties = current.input_schema["properties"]
+                assert "timeout_seconds" not in properties
+                if name.startswith(("run-", "generate-")):
+                    assert properties["wait_seconds"]["default"] == 0
                 Draft202012Validator.check_schema(current.input_schema)
                 Draft202012Validator.check_schema(current.output_schema)
                 input_validator = Draft202012Validator(current.input_schema)
@@ -82,8 +86,6 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                     output_validator.validate({"result": [{"type": "text"}]})
                 assert domain_result_from_call(result)["ok"] is (name != "get-operation")
                 assert stubs[name].await_count == previous + 1
-                if name == "ask-gemini":
-                    assert stubs[name].await_args.args[0].timeout_seconds == 0
 
     asyncio.run(run())
 
@@ -92,15 +94,15 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
 def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, mode):
     generate = AsyncMock(side_effect=TimeoutError("synthetic private transport detail"))
     monkeypatch.setattr(assist._chat_service, "generate_stream", generate)
-    arguments = {"prompt": "synthetic", "model": "carbon", "thinking_level": "high", "timeout_seconds": 600}
+    arguments = {"prompt": "synthetic", "model": "carbon", "thinking_level": "high"}
 
     async def run():
         async with Client(function.mcp, mode=mode, cache=None) as client:
             tools = await client.list_tools()
             ask = next(tool for tool in tools.tools if tool.name == "ask-gemini")
-            for invalid in (29, 901, "600", True):
-                rejected = await client.call_tool("ask-gemini", {**arguments, "timeout_seconds": invalid})
-                assert rejected.is_error
+            assert "timeout_seconds" not in ask.input_schema["properties"]
+            rejected = await client.call_tool("ask-gemini", {**arguments, "timeout_seconds": 600})
+            assert rejected.is_error
             generate.assert_not_awaited()
             result = await client.call_tool("ask-gemini", arguments)
             Draft202012Validator(ask.output_schema).validate(result.structured_content)
@@ -113,7 +115,6 @@ def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, 
     assert payload["meta"]["operation_state"] == "timed_out"
     assert "synthetic private transport detail" not in str(result)
     generate.assert_awaited_once()
-    assert generate.await_args.args[0].timeout_seconds == 600
 
 
 @pytest.mark.parametrize(("kwargs", "route"), [
@@ -121,7 +122,7 @@ def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, 
     ({"start_session": True}, "session"),
     ({"notebook_ids": ["notebooks/synthetic"]}, "notebook"),
 ])
-def test_ask_gemini_passes_timeout_to_each_generation_route(monkeypatch, kwargs, route):
+def test_ask_gemini_dispatches_each_route_without_a_timeout_parameter(monkeypatch, kwargs, route):
     if route == "mixed":
         dispatch = AsyncMock(return_value=DomainResult.failure(DomainErrorCode.TIMED_OUT, "Fixture timed out."))
         monkeypatch.setattr(assist._understand_service, "understand", dispatch)
@@ -131,12 +132,14 @@ def test_ask_gemini_passes_timeout_to_each_generation_route(monkeypatch, kwargs,
 
     async def run():
         async with Client(function.mcp, mode="auto", cache=None) as client:
-            await client.call_tool("ask-gemini", {"prompt": "synthetic", "timeout_seconds": 700, **kwargs})
+            await client.call_tool("ask-gemini", {"prompt": "synthetic", **kwargs})
 
     asyncio.run(run())
     dispatch.assert_awaited_once()
-    actual = dispatch.await_args.args[0].timeout_seconds if route == "mixed" else dispatch.await_args.kwargs["timeout_seconds"]
-    assert actual == 700
+    if route == "mixed":
+        assert not hasattr(dispatch.await_args.args[0], "timeout_seconds")
+    else:
+        assert "timeout_seconds" not in dispatch.await_args.kwargs
 
 
 class ExpiredAuth(RuntimeError):

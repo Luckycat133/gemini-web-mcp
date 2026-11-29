@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.7] - 2026-11-29
+
+### Changed
+
+- Remove generation deadlines and public `timeout_seconds` options for Chat, file analysis, Task, Deep Research, and media. Old operation payloads keep their original handles.
+- Return operation handles immediately by default for Notebook Chat, Task, Deep Research, image, video, and music in the unified surface. Optional result waits only observe the original operation.
+
 ## [0.24.6] - 2026-11-29
 
 ### Fixed

@@ -29,7 +29,6 @@ from .chat import (
 )
 from .lifecycle import ConversationLifecycleService, LifecycleResetAllData
 from .research import (
-    DEFAULT_RESEARCH_TIMEOUT_SECONDS,
     RESEARCH_CLEANUP_SOURCE,
     ResearchRequest,
     ResearchService,
@@ -75,7 +74,6 @@ __all__ = [
     "detect_av_mime_type",
     "probe_playable_av_tracks",
     "DEFAULT_MAX_RESULTS",
-    "DEFAULT_RESEARCH_TIMEOUT_SECONDS",
     "extract_response_artifacts",
     "response_image_items",
     "GroundingState",

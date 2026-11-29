@@ -99,7 +99,7 @@ Golden catalogs and schemas are reviewed contracts. Do not regenerate them autom
 
 ### Notebook and Task
 
-- Function Ask with Notebook IDs preserves `execution_mode="chat"` without Task flags; Run Task explicitly uses `execution_mode="task"`. Default phase timeout is 600 seconds.
+- Function Ask with Notebook IDs preserves `execution_mode="chat"` without Task flags; Run Task explicitly uses `execution_mode="task"`. Neither generation has a phase deadline. Verify that a short result wait returns the existing handle while work continues.
 - Caller-supplied handles prevent duplicate starts after disconnect; status is metadata only, and result reads preserve the original CID/RID/candidate without regeneration or model changes.
 - Require exact completed-candidate evidence and, for Task, the same chat's completed goal metadata. A Task goal without a completed reply is not a saved answer.
 - Workers save and verify the full answer Artifact before cleanup even when the caller has not requested the result. Cover crash recovery before/after save, restart local retrieval, file size/hash validation and unread/unknown cleanup protection.

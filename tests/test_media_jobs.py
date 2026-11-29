@@ -1035,13 +1035,14 @@ def test_early_media_cid_is_preserved_without_wrong_account_cleanup(monkeypatch,
         assert record.worker_token == "replacement"
 
 
-def test_media_timeout_before_first_yield_keeps_observed_cid_and_guard(monkeypatch, tmp_path):
+def test_slow_media_generation_remains_running_and_keeps_observed_cid_and_guard(monkeypatch, tmp_path):
     import src.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
     from src.services.cleanup_scope import observe_upstream_identity
 
     store, handle, destination = _real_store_setup(tmp_path)
     scheduled = []
+    started, release = asyncio.Event(), asyncio.Event()
 
     class Client:
         timeout = 30
@@ -1051,11 +1052,14 @@ def test_media_timeout_before_first_yield_keeps_observed_cid_and_guard(monkeypat
             return SimpleNamespace(cid="", metadata=[])
         async def generate_content_stream(self, **kwargs):
             self.requests += 1
+            assert kwargs["timeout"] == 0
             chat = kwargs["chat"]
             chat.cid = "c_first_pending"
             chat.metadata = ["c_first_pending", "r_first_pending"]
             observe_upstream_identity(chat)
-            await asyncio.Event().wait()
+            started.set()
+            await release.wait()
+            raise TimeoutError("provider transport failed")
             yield  # pragma: no cover
 
     client = Client()
@@ -1065,11 +1069,20 @@ def test_media_timeout_before_first_yield_keeps_observed_cid_and_guard(monkeypat
         scheduled.append((response.cid, kwargs))
         return CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=response.cid)
     monkeypatch.setattr(wrapper, "schedule_remote_chat_cleanup_from_response", schedule)
-    monkeypatch.setattr(media_jobs, "media_timeout", lambda *_args: 0.01)
-    asyncio.run(media_jobs.execute_media_job(
-        {"media_type": "image", "prompt": "synthetic", "model": "flash", "output_dir": destination},
-        operation_id=handle, store=store, worker_token="first",
-    ))
+    async def run():
+        generation = asyncio.create_task(media_jobs.execute_media_job(
+            {"media_type": "image", "prompt": "synthetic", "model": "flash", "output_dir": destination,
+             "timeout_seconds": 0.01},
+            operation_id=handle, store=store, worker_token="first",
+        ))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.sleep(0.02)
+        active = store.get(handle)
+        assert not generation.done() and active.state == "running" and active.cleanup_protected
+        release.set()
+        await generation
+
+    asyncio.run(run())
     record = store.get(handle)
     assert record.state == "partial" and record.error_code == "TIMED_OUT" and record.cleanup_protected
     assert record.upstream_chat_id == "c_first_pending" and record.upstream_response_id == "r_first_pending"

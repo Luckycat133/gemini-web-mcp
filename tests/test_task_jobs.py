@@ -134,15 +134,22 @@ def _install_execute_doubles(monkeypatch, client, metadata=_metadata()):
     return schedule_calls
 
 
-def test_execute_one_dispatch_checkpoints_then_recovers_completed(store, monkeypatch):
+def test_execute_ignores_old_timeout_and_recovers_original_task(store, monkeypatch):
     handle = "op_" + "t" * 32
     store.create(handle, "gemini_run_task", requested_model="flash", thinking_level="standard")
     assert store.claim_worker(handle, "worker")
     client = TaskClient(_response())
+    original_generate = client.generate_content
+
+    async def generate_after_old_deadline(**kwargs):
+        await asyncio.sleep(0.01)
+        return await original_generate(**kwargs)
+
+    client.generate_content = generate_after_old_deadline
     schedule_calls = _install_execute_doubles(monkeypatch, client)
 
     asyncio.run(task_jobs.execute_task_job(
-        {"prompt": "private prompt", "timeout_seconds": 30},
+        {"prompt": "private prompt", "timeout_seconds": 0.001},
         operation_id=handle, store=store, worker_token="worker",
     ))
 
@@ -151,7 +158,7 @@ def test_execute_one_dispatch_checkpoints_then_recovers_completed(store, monkeyp
     assert call["prompt"] == "private prompt"
     assert call["model"] == "flash"
     assert call["thinking_level"] == "standard"
-    assert call["timeout"] == 30
+    assert call["timeout"] == 0
     assert "deep_research" not in call
     assert client.timeout == 30
     record = store.get(handle)
@@ -213,7 +220,7 @@ def test_execute_rejects_blank_prompt_before_initializing(store, monkeypatch):
     assert record.upstream_chat_id is None
 
 
-def test_execute_timeout_after_checkpoint_is_partial_and_not_replayed(store, monkeypatch):
+def test_execute_upstream_timeout_after_checkpoint_is_partial_and_not_replayed(store, monkeypatch):
     handle = "op_" + "o" * 32
     store.create(handle, "gemini_run_task", requested_model="flash", thinking_level="standard")
     assert store.claim_worker(handle, "worker")
@@ -228,7 +235,7 @@ def test_execute_timeout_after_checkpoint_is_partial_and_not_replayed(store, mon
     schedule_calls = _install_execute_doubles(monkeypatch, client)
 
     asyncio.run(task_jobs.execute_task_job(
-        {"prompt": "private prompt", "timeout_seconds": 5},
+        {"prompt": "private prompt"},
         operation_id=handle, store=store, worker_token="worker",
     ))
 
@@ -780,12 +787,13 @@ def _notebook_record(store, *, state="running"):
     return store.get(handle)
 
 
-def test_notebook_chat_dispatch_uses_chat_context_and_long_budget(store, monkeypatch):
+def test_notebook_chat_dispatch_has_no_generation_deadline(store, monkeypatch):
     record = _notebook_record(store)
     client = TaskClient(_response())
     client.task_generation_scope = lambda: (_ for _ in ()).throw(AssertionError("must stay in chat mode"))
     async def generation(**kwargs):
-        assert client.timeout == 600 and client.watchdog_timeout == 600
+        assert client.timeout == 30 and client.watchdog_timeout == 30
+        assert kwargs["timeout"] == 0
         client.calls.append(kwargs)
         observe_upstream_identity(client.response)
         return client.response
@@ -796,7 +804,7 @@ def test_notebook_chat_dispatch_uses_chat_context_and_long_budget(store, monkeyp
     turn = AsyncMock(return_value={"completed": True, "text": "source answer"})
     monkeypatch.setattr(task_jobs, "fetch_workflow_turn", turn)
     asyncio.run(task_jobs.execute_task_job(
-        {"prompt": "read sources", "notebook_ids": ["notebooks/id"], "timeout_seconds": 600},
+        {"prompt": "read sources", "notebook_ids": ["notebooks/id"]},
         operation_id=record.operation_id, store=store, worker_token="worker"))
     assert len(client.calls) == 1
     assert store.get(record.operation_id).state == "completed"

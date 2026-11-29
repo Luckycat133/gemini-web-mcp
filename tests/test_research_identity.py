@@ -128,14 +128,12 @@ def test_early_identity_followed_by_plan_claims_confirmation_once(tmp_path, monk
     client.start_deep_research.assert_awaited_once()
 
 
-@pytest.mark.parametrize("mode", ["cancel", "timeout", "account_change"])
+@pytest.mark.parametrize("mode", ["cancel", "account_change"])
 def test_early_identity_stays_protected_across_interruption(tmp_path, monkeypatch, mode):
     store = OperationStore(tmp_path / "interrupt.sqlite")
     monkeypatch.setattr(research, "OperationStore", lambda: store)
-    monkeypatch.setattr(research, "phase_timeout", lambda _: 0.01 if mode == "timeout" else 20)
     schedule = []
     seen = asyncio.Event()
-    release = asyncio.Event()
     chat = SimpleNamespace(cid="", rid="", rcid="", metadata=[])
 
     class Client:
@@ -147,14 +145,7 @@ def test_early_identity_stays_protected_across_interruption(tmp_path, monkeypatc
                 monkeypatch.setenv("GEMINI_PSID", "different-offline-account")
             observe_upstream_identity(SimpleNamespace(cid="c_early", metadata=["c_early", "r_early", "rc_early"]))
             seen.set()
-            try:
-                await release.wait()
-            except asyncio.CancelledError:
-                if mode != "timeout":
-                    raise
-                await release.wait()
-                observe_upstream_identity(SimpleNamespace(cid="c_early", metadata=["c_early", "r_early", "rc_early"]))
-            return SimpleNamespace(cid="c_early")
+            await asyncio.Event().wait()
 
         start_deep_research = AsyncMock(side_effect=AssertionError("must not confirm"))
         wait_for_deep_research = AsyncMock()
@@ -176,18 +167,9 @@ def test_early_identity_stays_protected_across_interruption(tmp_path, monkeypatc
             await task
         else:
             await seen.wait()
-            if mode == "cancel":
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            else:
-                result = await task
-                assert result.data.upstream_chat_id == "c_early"
-                before = store.get(handle)
-                release.set()
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
-                assert store.get(handle).state == before.state
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
         client.start_deep_research.assert_not_awaited()
 
     asyncio.run(run())
@@ -254,7 +236,7 @@ def test_recovery_does_not_confirm_a_different_turn(tmp_path, monkeypatch, metad
         client_provider=lambda: client, client_initializer=AsyncMock(), cleanup_due_remote_chats=AsyncMock(),
         schedule_chat_cleanup=lambda *_a, **_k: None, resolve_model=lambda model: model,
     ))
-    result = asyncio.run(service._resume_existing_plan(store, record, 20))
+    result = asyncio.run(service._resume_existing_plan(store, record))
     assert result.data.state.value == "partial"
     assert store.get(handle).phase == "plan_outcome_unverified"
     client.start_chat.assert_not_called()

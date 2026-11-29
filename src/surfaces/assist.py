@@ -46,7 +46,6 @@ from ..domain import DomainErrorCode, DomainResult, LongOperationData, Operation
 from ..services.search import response_evidence
 from ..services import (
     DEFAULT_MAX_RESULTS,
-    DEFAULT_RESEARCH_TIMEOUT_SECONDS,
     MAX_UNDERSTAND_INPUTS,
     ChatOperationData,
     ChatRequest,
@@ -249,7 +248,7 @@ async def gemini_ask(
 async def _ask_text(
     prompt: str, *, model: str, thinking_level: str, retain_chat: bool,
     context: str | None = None, delete_after_seconds: int | None = None,
-    gem_id: str | None = None, learning_mode: str | None = None, timeout_seconds: int | None = None,
+    gem_id: str | None = None, learning_mode: str | None = None,
 ) -> list[TextContent]:
     if not prompt.strip():
         return domain_text(
@@ -275,7 +274,6 @@ async def _ask_text(
             cleanup_source="gemini_ask",
             include_gem_argument=bool(cleaned_gem),
             include_temporary_argument=False,
-            timeout_seconds=timeout_seconds,
         )
     )
     return _render_ask_response(result, model)
@@ -444,7 +442,6 @@ async def gemini_research(
     query: str = "",
     model: str = "flash",
     thinking_level: str = "standard",
-    timeout_seconds: int = DEFAULT_RESEARCH_TIMEOUT_SECONDS,
     retain_chat: bool = False,
     delete_after_seconds: Optional[int] = None,
     operation_id: Optional[str] = None,
@@ -455,8 +452,7 @@ async def gemini_research(
     """Start AI Plus Deep Research for a durable report from multiple sources.
 
     Runs in background by default. Use action=status/result with the original
-    operation_id after reconnecting. background=false waits for startup. Timeout
-    bounds planning/startup (30s minimum, 120s start cap); the report runs longer.
+    operation_id after reconnecting. background=false waits for startup.
     Optionally supply op_ plus 32 random lowercase hex digits before starting.
     For seven days the same database reuses that handle and its saved settings.
     Recovery confirms the original plan at most once. Without an observed chat
@@ -489,7 +485,6 @@ async def gemini_research(
             query=query,
             model=model,
             thinking_level=thinking_level,
-            timeout_seconds=timeout_seconds,
             retain_chat=retain_chat,
             delete_after_seconds=delete_after_seconds,
             operation_id=operation_id,
@@ -513,30 +508,16 @@ async def gemini_research(
 
 async def _ask_notebook(
     message: str, *, model: str, thinking_level: str, notebook_ids: list[str],
-    timeout_seconds: int, retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
-    wait_seconds: int = 0, ctx: Context | None = None,
+    retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
 ) -> list[TextContent]:
     from ..services.background import submit_notebook_chat
 
     result = await submit_notebook_chat({
         "prompt": message, "model": model, "thinking_level": thinking_level,
-        "notebook_ids": notebook_ids, "timeout_seconds": timeout_seconds,
+        "notebook_ids": notebook_ids,
         "retain_chat": retain_chat, "delete_after_seconds": delete_after_seconds,
     }, operation_id=operation_id)
     handle = result.data.operation_id if result.ok and result.data else None
-    if result.ok and handle and wait_seconds > 0:
-        from ..tools.operations import _present, _service
-
-        service = _service()
-        store = getattr(service, "store", None)
-        if store is not None and store.get(handle) is not None:
-            progress_cb = make_progress_callback(ctx)
-            waited = await (
-                service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
-                if progress_cb is not None
-                else service.get_result(handle, wait_seconds=wait_seconds)
-            )
-            return _present(waited, include_text=True)
     text = f"Notebook chat accepted. Operation handle: {handle}" if result.ok and handle else domain_failure_text(result)
     return domain_text(result, text, use_result_data=True)
 
@@ -550,7 +531,7 @@ async def _ask_session(
     message: str, *, session_id: str | None, model: str, thinking_level: str,
     retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
     gem_id: str | None = None, learning_mode: str | None = None,
-    files: tuple[str, ...] = (), timeout_seconds: int | None = None,
+    files: tuple[str, ...] = (),
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -567,7 +548,7 @@ async def _ask_session(
     try:
         result = await _chat_service.send_session_stream(SessionMessageRequest(
             session_id=session_id, message=message, recover_only=recover_only,
-            files=files, timeout_seconds=timeout_seconds,
+            files=files,
             learning_mode=learning_mode if created else None,
             retain_chat=None if created else retain_chat,
             delete_after_seconds=None if created else delete_after_seconds,
@@ -746,7 +727,6 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         start_session: bool = False,
         session_id: str | None = None,
         retain_chat: bool | None = None,
-        timeout_seconds: Annotated[int, Field(ge=30, le=900)] | None = None,
         ctx: Context | None = None,
     ) -> list[TextContent]:
         """Chat, analyze images/files/URLs, run multi-turn sessions, or query Notebooks.
@@ -755,7 +735,6 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
         use `session_id` on follow-ups. Chat waits for Gemini by default.
-        Set `timeout_seconds` to 30–900s to cap the wait explicitly.
         Notebook background work defaults to 600s. Chats auto-clean unless `retain_chat=true`.
         """
         cleaned_inputs = inputs or None
@@ -806,7 +785,6 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 delete_after_seconds=None,
                 recover_only=False,
                 files=tuple(session_files),
-                timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -820,7 +798,6 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     thinking_level=resolved_thinking,
                     cleanup_source="gemini_understand",
                     retain_chat=bool(retain_chat),
-                    timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
                 )
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
@@ -832,19 +809,15 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 model=resolved_model,
                 thinking_level=resolved_thinking,
                 notebook_ids=notebook_ids,
-                timeout_seconds=timeout_seconds if timeout_seconds is not None else 600,
                 retain_chat=bool(retain_chat),
                 delete_after_seconds=None,
                 operation_id=None,
-                wait_seconds=240,
-                ctx=ctx,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
 
         response = await _ask_text(
             prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
-            timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
         return response
@@ -861,15 +834,14 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             "list_actions", "webpage", "infographic", "quiz", "flashcards", "audio_overview", "custom_app",
         ] | None = None,
         output_dir: str = "generated_media/research_artifacts",
-        timeout_seconds: int = DEFAULT_RESEARCH_TIMEOUT_SECONDS,
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 240,
+        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:
         """Start Deep Research and wait for the report (or derive artifacts from operation_id).
 
-        Pass `query` to run Deep Research (waits up to 240s with progress updates;
-        `wait_seconds=0` returns handle immediately; resume via `get-operation`).
+        Pass `query` to start Deep Research and get its operation handle.
+        Use `wait_seconds` to observe this operation or resume via `get-operation`.
         Pass `operation_id` + `report_action` (with blank query) to list or create derivatives.
         """
         if report_action is not None:
@@ -887,7 +859,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         if output_dir != "generated_media/research_artifacts":
             return _reject_ask("output_dir only applies when report_action is set.")
         started = await gemini_research(
-            query, model, thinking_level, timeout_seconds, retain_chat, None, operation_id,
+            query, model, thinking_level, retain_chat, None, operation_id,
         )
         if wait_seconds > 0 and started:
             meta = getattr(started[0], "meta", None)
@@ -917,7 +889,7 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
         @domain_error_boundary("gemini_ask", logger)
         async def ask_with_notebooks(
             prompt: str, context: str | None = None, model: str = "flash", thinking_level: str = "standard",
-            notebook_ids: list[str] | None = None, timeout_seconds: int = 600,
+            notebook_ids: list[str] | None = None,
             retain_chat: bool = False, delete_after_seconds: int | None = None,
             operation_id: str | None = None,
         ) -> list[TextContent]:
@@ -932,7 +904,7 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
             if notebook_ids:
                 return await _ask_notebook(
                     _compose_ask_message(prompt, context), model=model, thinking_level=thinking_level,
-                    notebook_ids=notebook_ids, timeout_seconds=timeout_seconds, retain_chat=retain_chat,
+                    notebook_ids=notebook_ids, retain_chat=retain_chat,
                     delete_after_seconds=delete_after_seconds, operation_id=operation_id,
                 )
             if operation_id is not None:

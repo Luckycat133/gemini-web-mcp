@@ -34,7 +34,6 @@ from ..infrastructure.operation_store import RETENTION_SECONDS
 from ..services.artifacts import response_chat_id
 from ..services.cleanup_scope import observe_cleanup_frames
 from ..services.deadlines import await_before_deadline
-from ..services.client_timeouts import client_timeout_scope
 from ..services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
 from ..services.notebooklm import resolve_notebook_context
 from ..services.web_context_transport import fetch_task_metadata, fetch_workflow_turn, refresh_task_schedule_guard
@@ -51,7 +50,6 @@ TASK_READBACK_TIMEOUT_SECONDS = 60.0
 TASK_IN_PROGRESS_CLEANUP_SECONDS = 1800
 TASK_ANSWER_MAX_CHARS = 4000
 TASK_COMPLETED_STATUS = 3
-TASK_DEFAULT_TIMEOUT_SECONDS = 600
 # A native setup card was observed while this goal status was 8. The status
 # itself remains unknown; only an exact, independently read card is classified.
 _TASK_SETUP_OBSERVED_STATUS = 8
@@ -233,9 +231,6 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
         return
     previous_turn = ((raw_context[1], raw_context[2])
                      if isinstance(raw_context, list) and len(raw_context) == 3 else None)
-    timeout = request.get("timeout_seconds", TASK_DEFAULT_TIMEOUT_SECONDS)
-    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
-        timeout = TASK_DEFAULT_TIMEOUT_SECONDS
     if not isinstance(notebook_ids, (list, tuple)):
         _task_input_rejected(store, operation_id, worker_token)
         return
@@ -325,23 +320,8 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
             except Exception:
                 pass
 
-    def on_late(future: asyncio.Future[Any]) -> None:
-        # A reply that arrives after the deadline is still a lost reply for this
-        # dispatch: preserve its opaque IDs without treating it as completed.
-        def preserve_late(done: asyncio.Future[Any]) -> None:
-            try:
-                late_response = done.result()
-            except BaseException:
-                return
-            try:
-                _checkpoint_task(store, operation_id, worker_token, late_response, previous_turn)
-            except Exception:
-                pass
-
-        future.add_done_callback(preserve_late)
-
     arguments: dict[str, Any] = {
-        "prompt": prompt, "model": model, "thinking_level": thinking_level, "timeout": int(timeout),
+        "prompt": prompt, "model": model, "thinking_level": thinking_level, "timeout": 0,
     }
     chat_factory = getattr(client, "create_cleanup_chat", None)
     chat_context = request.get("chat_context")
@@ -373,11 +353,8 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
             _optional_scope(client, "notebook_scope", resolved_notebooks),
             model_policy_scope("notebook_chat" if notebook_chat else "task", allow_fallback=False),
             observe_cleanup_frames(observe),
-            client_timeout_scope(client, int(timeout)),
         ):
-            response = await await_before_deadline(
-                client.generate_content(**arguments), timeout=float(timeout), on_late=on_late,
-            )
+            response = await client.generate_content(**arguments)
     except _LostTaskLease:
         return
     except asyncio.CancelledError:

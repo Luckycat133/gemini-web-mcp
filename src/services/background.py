@@ -277,17 +277,15 @@ async def submit_task(request: dict[str, Any], *, operation_id: str | None = Non
     identifiers = request.get("notebook_ids")
     if identifiers is None:
         identifiers = []
-    timeout = request.get("timeout_seconds", 600)
     level = request.get("thinking_level", "standard")
     operation = "gemini_notebook_chat" if notebook_chat else "gemini_run_task"
     if (not isinstance(handle, str) or not _handle_valid(handle) or not isinstance(prompt, str) or not prompt.strip()
             or not isinstance(level, str) or resolve_thinking_level_id(level) is None
             or not isinstance(request.get("model", "flash"), str) or not request.get("model", "flash").strip()
-            or type(timeout) is not int or not 30 <= timeout <= 3600
             or not isinstance(identifiers, (list, tuple)) or len(identifiers) > 10
             or any(not isinstance(value, str) or not value.strip() or len(value) > 256 for value in identifiers)
             or len(set(identifiers)) != len(identifiers)):
-        return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Invalid Task prompt, model, context or timeout.")
+        return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Invalid Task prompt, model, or context.")
     if notebook_chat and not identifiers:
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Notebook context IDs are required.")
     if request.get("input_option_id") is not None and request.get("input_id") is None:
@@ -313,7 +311,9 @@ async def submit_task(request: dict[str, Any], *, operation_id: str | None = Non
             if store.clock() - record.created_at >= RETENTION_SECONDS and not record.cleanup_protected:
                 return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "The operation handle has expired.")
             return _accepted(record)
-        return await _dispatch(store, record, "notebook_chat" if notebook_chat else "task", request)
+        payload = {**request}
+        payload.pop("timeout_seconds", None)
+        return await _dispatch(store, record, "notebook_chat" if notebook_chat else "task", payload)
     except Exception:
         return DomainResult.failure(DomainErrorCode.INTERNAL_ERROR, "Unable to persist the Task operation.",
                                     verification_status="operation_not_persisted")

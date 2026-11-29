@@ -754,7 +754,7 @@ def test_start_deep_research_with_recovery_happy_path():
     client = SimpleNamespace(start_deep_research=AsyncMock(return_value=expected))
     plan = SimpleNamespace()
     chat = SimpleNamespace(cid="c1")
-    result = _run(_start_deep_research_with_recovery(client, plan, chat, timeout=30))
+    result = _run(_start_deep_research_with_recovery(client, plan, chat))
     assert result is expected
 
 
@@ -767,7 +767,7 @@ def test_start_deep_research_with_recovery_timeout_falls_back_to_fetch_latest():
     )
     plan = SimpleNamespace()
     chat = SimpleNamespace(cid="c-late")
-    result = _run(_start_deep_research_with_recovery(client, plan, chat, timeout=1))
+    result = _run(_start_deep_research_with_recovery(client, plan, chat))
     assert result is latest
     client.fetch_latest_chat_response.assert_awaited_once_with("c-late")
 
@@ -781,7 +781,7 @@ def test_start_deep_research_with_recovery_timeout_falls_back_to_plan_cid():
     )
     plan = SimpleNamespace(cid="plan-cid")
     chat = SimpleNamespace(cid="")  # 空 cid → 回退 plan.cid
-    result = _run(_start_deep_research_with_recovery(client, plan, chat, timeout=1))
+    result = _run(_start_deep_research_with_recovery(client, plan, chat))
     assert result is latest
     client.fetch_latest_chat_response.assert_awaited_once_with("plan-cid")
 
@@ -794,7 +794,7 @@ def test_start_deep_research_with_recovery_timeout_returns_empty_namespace_when_
     )
     plan = SimpleNamespace()
     chat = SimpleNamespace(cid="c1")
-    result = _run(_start_deep_research_with_recovery(client, plan, chat, timeout=1))
+    result = _run(_start_deep_research_with_recovery(client, plan, chat))
     assert result.text == ""
     assert result.timeout_during_start is True
 
@@ -807,7 +807,7 @@ def test_start_deep_research_with_recovery_timeout_returns_empty_when_fetch_retu
     )
     plan = SimpleNamespace(cid="p-cid")
     chat = SimpleNamespace(cid="")  # 空 → plan.cid
-    result = _run(_start_deep_research_with_recovery(client, plan, chat, timeout=1))
+    result = _run(_start_deep_research_with_recovery(client, plan, chat))
     assert result.text == ""
     assert result.timeout_during_start is True
 
@@ -860,68 +860,37 @@ def test_wait_for_deep_research_by_chat_returns_ready_document():
     client = SimpleNamespace(fetch_latest_chat_response=AsyncMock(return_value=output))
 
     result = _run(_wait_for_deep_research_by_chat(
-        client, plan, chat, start_output, poll_interval=0, timeout=1,
+        client, plan, chat, start_output, poll_interval=0,
     ))
     assert result.done is True
     assert result.final_output is output
     assert client.fetch_latest_chat_response.await_args.kwargs["limit"] == 100
 
 
-def test_wait_for_deep_research_by_chat_ignores_changed_plain_text_and_never_sends_followup(monkeypatch):
+def test_wait_for_deep_research_by_chat_ignores_incomplete_replies_and_never_sends_followup(monkeypatch):
     plan = SimpleNamespace()
     chat = SimpleNamespace(cid="c1", send_message=AsyncMock())
     start_output = SimpleNamespace(text="starting")
-    client = SimpleNamespace(fetch_latest_chat_response=AsyncMock(
-        return_value=SimpleNamespace(text="Here is a different answer"),
-    ))
+    ready = SimpleNamespace(deep_research_document=SimpleNamespace(ready=True, content="Report"))
+    client = SimpleNamespace(fetch_latest_chat_response=AsyncMock(side_effect=[
+        SimpleNamespace(text="Here is a different answer"),
+        SimpleNamespace(deep_research_document=SimpleNamespace(ready=False, content="Not ready")),
+        SimpleNamespace(deep_research_document=SimpleNamespace(ready=True, content="")),
+        ready,
+    ]))
     monkeypatch.setattr(research_tools, "_request_completed_research_report", AsyncMock())
-    result = _run(_wait_for_deep_research_by_chat(
-        client, plan, chat, start_output, poll_interval=0, timeout=0.001,
-    ))
-    assert result.done is False
-    assert result.final_output is None
+    result = _run(_wait_for_deep_research_by_chat(client, plan, chat, start_output, poll_interval=0))
+    assert result.done and result.final_output is ready and result.poll_count == 4
     chat.send_message.assert_not_awaited()
     research_tools._request_completed_research_report.assert_not_awaited()
 
 
-def test_wait_for_deep_research_by_chat_rejects_empty_or_unready_document():
-    for document in (SimpleNamespace(ready=False, content="Not ready"),
-                     SimpleNamespace(ready=True, content="")):
-        client = SimpleNamespace(fetch_latest_chat_response=AsyncMock(
-            return_value=SimpleNamespace(text="finished", deep_research_document=document),
-        ))
-        result = _run(_wait_for_deep_research_by_chat(
-            client, SimpleNamespace(), SimpleNamespace(cid="c1"), SimpleNamespace(text="starting"),
-            poll_interval=0, timeout=0.001,
-        ))
-        assert result.done is False
-        assert result.final_output is None
-
-
-def test_wait_for_deep_research_by_chat_returns_running_status_on_timeout(monkeypatch):
-    """无 cid → 跳过 if 块，循环空转至 timeout → 返回 done=False（lines 455-472）。"""
-    plan = SimpleNamespace()
-    chat = SimpleNamespace(cid="")  # 无 cid → 跳过 if 块
-    start_output = SimpleNamespace(text="start")
-    client = SimpleNamespace()  # 无 fetch_latest_chat_response
-
-    # No-op sleep 避免真实等待
-    async def _no_sleep(_):
-        return None
-    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-
+def test_wait_for_deep_research_by_chat_returns_without_observable_identity():
     result = _run(_wait_for_deep_research_by_chat(
-        client, plan, chat, start_output, poll_interval=0, timeout=0.001,
+        SimpleNamespace(), SimpleNamespace(), SimpleNamespace(cid=""),
+        SimpleNamespace(text="start"), poll_interval=0,
     ))
-    assert result.done is False
-    assert result.final_output is None
-    assert "research_id was not present" in result.statuses[0].notes[0]
-    assert result.statuses[0].state == "unknown"
-
-
-# ---------------------------------------------------------------------------
-# H3. _render_audio_overview with sources（覆盖 line 956 source 列表渲染）
-# ---------------------------------------------------------------------------
+    assert not result.done and result.final_output is None and result.poll_count == 0
 
 
 def test_render_audio_overview_renders_source_trail_when_sources_present():
@@ -1312,11 +1281,10 @@ def test_deep_research_uses_wait_for_deep_research_by_chat_when_plan_lacks_resea
     )
     wait_by_chat_calls = []
 
-    async def fake_wait_by_chat(*, client, plan, chat, start_output, poll_interval, timeout):
+    async def fake_wait_by_chat(*, client, plan, chat, start_output, poll_interval):
         wait_by_chat_calls.append({
             "client": client, "plan": plan, "chat": chat,
             "start_output": start_output, "poll_interval": poll_interval,
-            "timeout": timeout,
         })
         return expected_result
 
@@ -1325,14 +1293,13 @@ def test_deep_research_uses_wait_for_deep_research_by_chat_when_plan_lacks_resea
     mcp = _make_mcp()
     result = asyncio.run(_call_tool(
         mcp, "gemini_deep_research",
-        query="q", timeout_seconds=30, poll_interval_seconds=5,
+        query="q", poll_interval_seconds=5,
     ))
 
     # _wait_for_deep_research_by_chat 被调用
     assert len(wait_by_chat_calls) == 1
     assert wait_by_chat_calls[0]["client"] is client
     assert wait_by_chat_calls[0]["poll_interval"] == 5
-    assert wait_by_chat_calls[0]["timeout"] == 30
     # wait_for_deep_research 未被调用
     assert client.wait_for_deep_research_called is False
     # 返回文本含 _format_deep_research_result 处理后的内容

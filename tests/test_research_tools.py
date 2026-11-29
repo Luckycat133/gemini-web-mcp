@@ -224,7 +224,7 @@ def test_deep_research_calls_cleanup_due_remote_chats_with_client(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="quantum computing", timeout_seconds=5)
+                                query="quantum computing")
 
     asyncio.run(run())
     assert captured_cleanup == [client]
@@ -239,7 +239,7 @@ def test_deep_research_default_thinking_level_is_standard(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)  # 不传 thinking_level
+                                query="x")  # 不传 thinking_level
 
     asyncio.run(run())
     assert client.captured_generate_kwargs["thinking_level"] == "standard"
@@ -250,8 +250,8 @@ def test_research_request_default_and_explicit_level_are_preserved():
     assert research_service.ResearchRequest(query="test", thinking_level="extended").thinking_level == "extended"
 
 
-def test_deep_research_default_timeout_is_600(monkeypatch):
-    """默认 timeout_seconds=600。"""
+def test_deep_research_fallback_has_no_generation_timeout(monkeypatch):
+    """The fallback submits via the research policy without a generation deadline."""
     client = _FakeFallbackResearchClient()
     _patch_research_env(monkeypatch, client)
 
@@ -261,7 +261,7 @@ def test_deep_research_default_timeout_is_600(monkeypatch):
         return await _call_tool(mcp, "gemini_deep_research", query="x")  # 不传 timeout
 
     asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 600
+    assert "timeout" not in client.captured_generate_kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +278,7 @@ def test_fallback_passes_deep_research_true_to_generate_content(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)
+                                query="x")
 
     asyncio.run(run())
     assert client.captured_generate_kwargs["deep_research"] is True
@@ -293,25 +293,10 @@ def test_fallback_passes_resolved_model_name(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", model="flash", timeout_seconds=5)
+                                query="x", model="flash")
 
     asyncio.run(run())
     assert client.captured_generate_kwargs["model"] == "gemini-3-flash"
-
-
-def test_fallback_passes_timeout_seconds_unchanged(monkeypatch):
-    """fallback 路径 timeout 用原始 timeout_seconds（不走 _phase_timeout 的 max(30, ...) 底线）。"""
-    client = _FakeFallbackResearchClient()
-    _patch_research_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)  # 小于 30 底线
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 5
 
 
 def test_fallback_prompt_contains_model_metadata(monkeypatch):
@@ -323,8 +308,7 @@ def test_fallback_prompt_contains_model_metadata(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="climate impacts", model="flash",
-                                timeout_seconds=5)
+                                query="climate impacts", model="flash")
 
     asyncio.run(run())
     prompt = client.captured_generate_prompt
@@ -343,7 +327,7 @@ def test_fallback_schedule_source_is_gemini_deep_research_fallback(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)
+                                query="x")
 
     asyncio.run(run())
     assert schedule_calls[0]["source"] == "gemini_deep_research:fallback"
@@ -359,7 +343,7 @@ def test_fallback_schedule_receives_response_object(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)
+                                query="x")
 
     asyncio.run(run())
     assert schedule_calls[0]["response"] is client.last_response
@@ -375,7 +359,7 @@ def test_fallback_forwards_retain_chat_and_delete_after_seconds(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5,
+                                query="x",
                                 retain_chat=True, delete_after_seconds=300)
 
     asyncio.run(run())
@@ -394,7 +378,7 @@ def test_fallback_default_retain_chat_false_delete_none(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)  # 默认值
+                                query="x")  # 默认值
 
     content = asyncio.run(run())
     assert schedule_calls[0]["retain_chat"] is False
@@ -413,7 +397,7 @@ def test_fallback_returns_plan_heading_with_query(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="machine learning", timeout_seconds=5)
+                                query="machine learning")
 
     result = asyncio.run(run())
     text = result[0].text
@@ -429,7 +413,7 @@ def test_fallback_returns_model_metadata_lines(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", model="flash", timeout_seconds=5)
+                                query="x", model="flash")
 
     result = asyncio.run(run())
     text = result[0].text
@@ -447,7 +431,7 @@ def test_fallback_returns_warning_about_missing_polling_api(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)
+                                query="x")
 
     result = asyncio.run(run())
     assert "⚠️ 当前 gemini-webapi 客户端没有暴露完整研究轮询 API" in result[0].text
@@ -462,7 +446,7 @@ def test_fallback_includes_response_text_in_output(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=5)
+                                query="x")
 
     result = asyncio.run(run())
     assert "unique report content xyz" in result[0].text
@@ -483,7 +467,7 @@ def test_native_path_taken_when_client_has_three_methods(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     asyncio.run(run())
     # native 路径调 schedule_remote_chat_cleanup（非 _from_response），source 无 :fallback
@@ -500,7 +484,7 @@ def test_native_calls_start_chat_with_research_model(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", model="flash", timeout_seconds=30)
+                                query="x", model="flash")
 
     asyncio.run(run())
     assert client.captured_start_chat_model == "gemini-3-flash"
@@ -515,8 +499,7 @@ def test_native_create_plan_receives_query_with_model_metadata(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="renewable energy", model="flash",
-                                timeout_seconds=30)
+                                query="renewable energy", model="flash")
 
     asyncio.run(run())
     assert "renewable energy" in client.captured_plan_query
@@ -532,7 +515,7 @@ def test_native_start_deep_research_receives_plan_and_chat(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     asyncio.run(run())
     # plan 是 create_deep_research_plan 的返回值（含 research_id）
@@ -549,13 +532,13 @@ def test_native_wait_for_deep_research_called_when_research_id_present(monkeypat
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=45,
+                                query="x",
                                 poll_interval_seconds=7)
 
     asyncio.run(run())
     assert client.captured_wait_plan is not None
     assert client.captured_wait_poll == 7
-    assert client.captured_wait_timeout == 45
+    assert client.captured_wait_timeout == float("inf")
 
 
 def test_native_poll_interval_clamped_to_min_3(monkeypatch):
@@ -567,7 +550,7 @@ def test_native_poll_interval_clamped_to_min_3(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30,
+                                query="x",
                                 poll_interval_seconds=1)
 
     asyncio.run(run())
@@ -589,7 +572,7 @@ def test_native_schedule_cid_from_plan_when_chat_cid_cleared(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     asyncio.run(run())
     assert schedule_calls[0]["cid"] == "c_plan_xyz"
@@ -605,7 +588,7 @@ def test_native_schedule_forwards_retain_and_delete(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30,
+                                query="x",
                                 retain_chat=True, delete_after_seconds=600)
 
     asyncio.run(run())
@@ -622,7 +605,7 @@ def test_native_returns_report_heading_when_done(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="deep query", timeout_seconds=30)
+                                query="deep query")
 
     result = asyncio.run(run())
     text = result[0].text
@@ -682,7 +665,7 @@ def test_native_includes_research_id_and_title_in_status(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     result = asyncio.run(run())
     text = result[0].text
@@ -699,7 +682,7 @@ def test_native_includes_model_note_in_status(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", model="flash", timeout_seconds=30)
+                                query="x", model="flash")
 
     result = asyncio.run(run())
     assert "- 实际研究传输:" in result[0].text
@@ -769,7 +752,7 @@ def test_thinking_scope_called_for_non_default_transport(monkeypatch):
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
                                 query="x", model="gemini-3-pro",  # 非标准 alias
-                                thinking_level="extended", timeout_seconds=30)
+                                thinking_level="extended")
 
     asyncio.run(run())
     assert client.scope_called is True
@@ -787,7 +770,7 @@ def test_thinking_scope_applied_to_named_default_flash(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", model="flash", timeout_seconds=30)
+                                query="x", model="flash")
 
     asyncio.run(run())
     assert client.scope_called is True
@@ -798,8 +781,8 @@ def test_thinking_scope_applied_to_named_default_flash(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_timeout_returns_timeout_error_with_seconds(monkeypatch):
-    """asyncio.TimeoutError → 返回 '❌ Deep Research 超时（{N}秒）' + 'AI Plus 订阅'。"""
+def test_transport_timeout_reports_connection_error(monkeypatch):
+    """A timeout raised by the transport is reported as a connection error."""
     client = _FakeFallbackResearchClient(raise_exc=asyncio.TimeoutError())
     _patch_research_env(monkeypatch, client)
 
@@ -807,12 +790,11 @@ def test_timeout_returns_timeout_error_with_seconds(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=42)
+                                query="x")
 
     result = asyncio.run(run())
     text = result[0].text
-    assert "❌ Deep Research 超时（42秒）" in text
-    assert "AI Plus 订阅" in text
+    assert "Deep Research 连接等待超时" in text
 
 
 def test_generic_exception_returns_error_with_message(monkeypatch):
@@ -824,7 +806,7 @@ def test_generic_exception_returns_error_with_message(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     result = asyncio.run(run())
     text = result[0].text
@@ -843,7 +825,7 @@ def test_exception_skips_schedule_cleanup(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     asyncio.run(run())
     assert schedule_calls == []
@@ -858,10 +840,10 @@ def test_native_wait_timeout_returns_timeout_error(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     result = asyncio.run(run())
-    assert "❌ Deep Research 超时（30秒）" in result[0].text
+    assert "Deep Research 连接等待超时" in result[0].text
 
 
 def test_native_wait_generic_exception_returns_error(monkeypatch):
@@ -873,7 +855,7 @@ def test_native_wait_generic_exception_returns_error(monkeypatch):
 
     async def run():
         return await _call_tool(mcp, "gemini_deep_research",
-                                query="x", timeout_seconds=30)
+                                query="x")
 
     result = asyncio.run(run())
     assert "❌ Deep Research 失败（RuntimeError）" in result[0].text
@@ -900,7 +882,7 @@ def test_native_completed_result_exposes_completed_operation_and_ids(monkeypatch
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_deep_research", query="x", timeout_seconds=30)
+        return await _call_tool(mcp, "gemini_deep_research", query="x")
 
     payload = _domain_payload(asyncio.run(run())[0])
     assert payload["ok"] is True
@@ -957,7 +939,7 @@ def test_fallback_reply_is_accepted_without_claiming_research_running(monkeypatc
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_deep_research", query="x", timeout_seconds=5)
+        return await _call_tool(mcp, "gemini_deep_research", query="x")
 
     payload = _domain_payload(asyncio.run(run())[0])
     assert payload["ok"] is True
@@ -978,7 +960,6 @@ def test_native_can_return_running_without_waiting_for_completion(monkeypatch):
             mcp,
             "gemini_deep_research",
             query="x",
-            timeout_seconds=30,
             wait_for_completion=False,
         )
 
@@ -1009,7 +990,6 @@ def test_native_refuses_to_confirm_when_plan_has_no_chat_id(monkeypatch):
         mcp,
         "gemini_deep_research",
         query="x",
-        timeout_seconds=30,
         wait_for_completion=False,
     ))[0]
 
@@ -1038,20 +1018,18 @@ def test_native_plan_timeout_preserves_observed_chat_under_guard(monkeypatch):
 
 
 def test_native_non_waiting_start_timeout_without_readback_is_typed(monkeypatch):
-    class _HangingStartClient(_FakeNativeResearchClient):
+    class _TransportTimeoutStartClient(_FakeNativeResearchClient):
         async def start_deep_research(self, plan, chat=None):
-            await asyncio.Event().wait()
+            raise asyncio.TimeoutError
 
-    client = _HangingStartClient()
+    client = _TransportTimeoutStartClient()
     _patch_research_env(monkeypatch, client)
-    monkeypatch.setattr(research_service, "phase_timeout", lambda timeout_seconds: 0.05)
     mcp = _make_mcp()
 
     content = asyncio.run(_call_tool(
         mcp,
         "gemini_deep_research",
         query="x",
-        timeout_seconds=1,
         wait_for_completion=False,
     ))[0]
 
@@ -1091,7 +1069,6 @@ def test_native_non_waiting_call_preserves_observed_queued_state(monkeypatch):
             mcp,
             "gemini_deep_research",
             query="x",
-            timeout_seconds=30,
             wait_for_completion=False,
         )
 
@@ -1101,7 +1078,7 @@ def test_native_non_waiting_call_preserves_observed_queued_state(monkeypatch):
     assert payload["data"]["latest_upstream_state"] == "queued"
 
 
-def test_native_incomplete_wait_is_timed_out_and_keeps_continuation_ids(monkeypatch):
+def test_native_incomplete_wait_is_partial_and_keeps_continuation_ids(monkeypatch):
     client = _FakeNativeResearchClient(
         research_id="r_timeout",
         plan_cid="c_timeout",
@@ -1112,13 +1089,12 @@ def test_native_incomplete_wait_is_timed_out_and_keeps_continuation_ids(monkeypa
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_deep_research", query="x", timeout_seconds=30)
+        return await _call_tool(mcp, "gemini_deep_research", query="x")
 
     payload = _domain_payload(asyncio.run(run())[0])
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "TIMED_OUT"
-    assert payload["meta"]["operation_state"] == "timed_out"
-    assert payload["data"]["state"] == "timed_out"
+    assert payload["ok"] is True
+    assert payload["meta"]["operation_state"] == "partial"
+    assert payload["data"]["state"] == "partial"
     assert payload["data"]["latest_upstream_state"] == "running"
     assert payload["data"]["upstream_operation_id"] == "r_timeout"
     assert payload["data"]["upstream_chat_id"] == "c_timeout"
@@ -1136,7 +1112,7 @@ def test_native_wait_exception_timeout_keeps_ids_and_schedules_cleanup(monkeypat
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_deep_research", query="x", timeout_seconds=30)
+        return await _call_tool(mcp, "gemini_deep_research", query="x")
 
     payload = _domain_payload(asyncio.run(run())[0])
     assert payload["meta"]["operation_state"] == "timed_out"
@@ -1146,7 +1122,7 @@ def test_native_wait_exception_timeout_keeps_ids_and_schedules_cleanup(monkeypat
 
 
 def test_deadline_ignores_a_completion_returned_after_cancellation() -> None:
-    from src.tools.research import _await_before_deadline
+    from src.services.deadlines import await_before_deadline as _await_before_deadline
 
     async def late_completion():
         try:
@@ -1163,7 +1139,7 @@ def test_deadline_ignores_a_completion_returned_after_cancellation() -> None:
 
 
 def test_deadline_propagates_caller_cancellation_and_cancels_child() -> None:
-    from src.tools.research import _await_before_deadline
+    from src.services.deadlines import await_before_deadline as _await_before_deadline
 
     started = asyncio.Event()
     child_cancelled = asyncio.Event()

@@ -75,7 +75,7 @@ from .services import (
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
     MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, media_timeout, media_timeout_scope, music_option_arguments, music_options_error,
+    generate_media_response, music_option_arguments, music_options_error,
     video_options_error,
 )
 from .services.native_media_generation import native_media_enabled
@@ -1202,7 +1202,7 @@ async def create(
         request = {
             "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
             "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
-            "timeout_seconds": None, "retain_chat": retain_chat,
+            "retain_chat": retain_chat,
             "delete_after_seconds": delete_after_seconds, "edit": False, "duration_seconds": duration_seconds,
             "aspect_ratio": aspect_ratio,
             "image_paths": image_paths, "source_operation_id": source_operation_id,
@@ -1217,7 +1217,7 @@ async def create(
 
         client = get_gemini_client()
         if native_media_enabled(client, media_type):
-            waited = await submit_and_wait_native_media(request, operation="create", timeout_seconds=media_timeout(media_type))
+            waited = await submit_and_wait_native_media(request, operation="create")
             inline_data = waited.data
             summary = (f"Media operation {inline_data.operation_id}: {inline_data.state.value}."
                        if inline_data and inline_data.operation_id else "")
@@ -1236,20 +1236,17 @@ async def create(
         files = [safe_image_path] if safe_image_path else None
         input_artifacts = _skill_input_artifacts(safe_image_path, requested_model, request_model, effective_backend)
 
-        effective_timeout = media_timeout(media_type)
-        with media_timeout_scope(client, effective_timeout):
-            response = await asyncio.wait_for(generate_media_response(
-                client,
-                arguments=dict(prompt=media_prompt, files=files, model=request_model, thinking_level=thinking_level,
-                               timeout=effective_timeout),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source=f"skill_create:{media_type}",
-                media_type=media_type,
-                duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-                progress=progress,
-                **music_option_arguments(music_duration, music_vocals),
-            ), timeout=effective_timeout)
+        response = await generate_media_response(
+            client,
+            arguments=dict(prompt=media_prompt, files=files, model=request_model, thinking_level=thinking_level),
+            schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+            retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+            source=f"skill_create:{media_type}",
+            media_type=media_type,
+            duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
+            progress=progress,
+            **music_option_arguments(music_duration, music_vocals),
+        )
         input_artifacts = _skill_input_artifacts(
             safe_image_path,
             requested_model,
@@ -1297,10 +1294,10 @@ async def create(
         content = append_artifact_block(content, data.artifacts)
         if saved_media.lines:
             content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
-        deferred = data.state == ArtifactState.QUEUED and not retain_chat
+        deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
         cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat,
-            delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+            response, retain_chat=retain_chat or deferred,
+            delete_after_seconds=delete_after_seconds,
             source=f"skill_create:{media_type}" + (":deferred" if deferred else ""),
         )
         result = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
@@ -1336,8 +1333,8 @@ async def create(
             try:
                 deferred = is_response_queued(response) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+                    response, retain_chat=True,
+                    delete_after_seconds=delete_after_seconds,
                     source=f"skill_create:{media_type}:interrupted" + (":deferred" if deferred else ""),
                 )
             except Exception:
@@ -1392,7 +1389,7 @@ async def edit(
             submission = await submit_media({
                 "prompt": prompt, "media_type": "image", "model": model, "thinking_level": thinking_level,
                 "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
-                "timeout_seconds": None, "retain_chat": retain_chat,
+                "retain_chat": retain_chat,
                 "delete_after_seconds": delete_after_seconds, "edit": True,
             }, operation="edit", operation_id=operation_id)
             return domain_text(submission, "Media edit submitted." if submission.ok else "Media edit submission failed.",
@@ -1413,17 +1410,15 @@ async def edit(
             effective_backend,
         )
 
-        effective_timeout = media_timeout("image")
-        with media_timeout_scope(client, effective_timeout):
-            response = await asyncio.wait_for(generate_media_response(
-                client,
-                arguments=dict(prompt=f"Edit this image: {prompt}", files=[safe_image_path], model=request_model,
-                               thinking_level=thinking_level, timeout=effective_timeout),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source="skill_edit",
-                progress=progress,
-            ), timeout=effective_timeout)
+        response = await generate_media_response(
+            client,
+            arguments=dict(prompt=f"Edit this image: {prompt}", files=[safe_image_path], model=request_model,
+                           thinking_level=thinking_level),
+            schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+            retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+            source="skill_edit",
+            progress=progress,
+        )
         input_artifacts = _skill_input_artifacts(
             safe_image_path or image_path,
             requested_model,
@@ -1455,10 +1450,10 @@ async def edit(
         content = append_artifact_block(content, data.artifacts)
         if saved_media.lines:
             content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
-        deferred = data.state == ArtifactState.QUEUED and not retain_chat
+        deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
         cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat,
-            delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+            response, retain_chat=retain_chat or deferred,
+            delete_after_seconds=delete_after_seconds,
             source="skill_edit" + (":deferred" if deferred else ""),
         )
         result = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
@@ -1494,8 +1489,8 @@ async def edit(
             try:
                 deferred = is_response_queued(response) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
+                    response, retain_chat=True,
+                    delete_after_seconds=delete_after_seconds,
                     source="skill_edit:interrupted" + (":deferred" if deferred else ""),
                 )
             except Exception:

@@ -61,7 +61,7 @@ gemini_get_operation_status(operation_id=<原操作句柄>)
 gemini_get_operation_result(operation_id=<原操作句柄>)
 ```
 
-带 Notebook 的聊天与 Task 均默认 `timeout_seconds=600`，可以在提交时明确调整。提交连接关闭后，后台工作继续；查询状态不会再次提交生成。`operation_id` 只能恢复原操作，不能作为重新发送相同提示的理由。
+带 Notebook 的聊天与 Task 提交后返回操作句柄，生成不设本地时限。提交连接关闭后，后台工作继续；查询状态不会再次提交生成。`operation_id` 只能恢复原操作，不能作为重新发送相同提示的理由。
 
 `gemini_ask` 不带 Notebook 时保持普通返回方式；仅其功能面版本接受这些 Notebook 参数。五工具 assist 与 compact 兼容入口不因此获得新的 Notebook／Task 参数。
 

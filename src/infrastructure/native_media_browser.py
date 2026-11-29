@@ -513,8 +513,7 @@ async def _observe_generation(composer: _Composer, attempt: _Attempt, baseline: 
             if attempt.chat_id is None:
                 attempt.chat_id = identity
                 if on_chat is not None:
-                    async with asyncio.timeout(_CDP_TIMEOUT):
-                        await on_chat(identity)
+                    await on_chat(identity)
                     composer.require_account()
             elif attempt.chat_id != identity:
                 raise TaskApprovalBrowserUnavailable("The native media conversation changed.")
@@ -551,7 +550,7 @@ async def _observe_generation(composer: _Composer, attempt: _Attempt, baseline: 
 
 
 async def run_native_media_browser(kind: Literal["music", "video"], prompt: str, model_label: str,
-                                   cookies: Mapping[str, str], *, timeout: float,
+                                   cookies: Mapping[str, str], *,
                                    on_chat: Callable[[str], Awaitable[None]] | None = None,
                                    account_matches: Callable[[], bool], duration_seconds: int | None = None,
                                    aspect_ratio: str | None = None, thinking_level: str = "standard",
@@ -572,7 +571,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             return attempt.result(error_code="INVALID_ARGUMENT")
     level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0)
     if (kind not in ("music", "video") or not prompt.strip() or not model_label.strip()
-            or not math.isfinite(timeout) or timeout <= 0 or level is None
+            or level is None
             or (kind != "video" and (duration_seconds is not None or aspect_ratio is not None))
             or (kind != "music" and (music_duration is not None or music_vocals is not None or music_genre is not None))
             or music_duration not in (None, "short", "standard")
@@ -587,7 +586,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
         script = files("src").joinpath("data/native_media_browser.js").read_text(encoding="utf-8")
         attempt.stage = "open_composer"
         open_kwargs = {"stealth": True} if "stealth" in inspect.signature(_open_browser).parameters else {}
-        async with asyncio.timeout(timeout), _open_browser(_chrome_executable(), **open_kwargs) as pipe:
+        async with _open_browser(_chrome_executable(), **open_kwargs) as pipe:
             uploaded_reference_token: str | None = None
             composer = _Composer(pipe, script, kind, model_label, account_matches, duration_seconds=duration_seconds,
                                  aspect_ratio=aspect_ratio, thinking_level=level,

@@ -1333,7 +1333,7 @@ def test_compact_creation_rejects_blank_prompt_and_edit_path_before_client(monke
         assert result[0].meta["domain_result"]["error"]["code"] == "INVALID_ARGUMENT"
 
 
-def test_compact_creation_defers_unfinished_chat_cleanup(monkeypatch):
+def test_compact_creation_retains_unfinished_chat_until_result_is_available(monkeypatch):
     from contextlib import nullcontext
 
     response = _ns(text="queued", images=[], videos=[], media=[], status="processing", metadata=["c_pending"])
@@ -1351,7 +1351,7 @@ def test_compact_creation_defers_unfinished_chat_cleanup(monkeypatch):
     result = _run(skill_server.create(background=False, prompt="a short video", type="video"))
 
     assert result[0].meta["domain_result"]["data"]["state"] == "queued"
-    assert scheduled == [{"retain_chat": False, "delete_after_seconds": 1800, "source": "skill_create:video:deferred"}]
+    assert scheduled == [{"retain_chat": True, "delete_after_seconds": None, "source": "skill_create:video:deferred"}]
 
 
 def test_compact_creation_respects_explicit_retention(monkeypatch):
@@ -1363,7 +1363,7 @@ def test_compact_creation_respects_explicit_retention(monkeypatch):
     assert kwargs == {"retain_chat": True, "delete_after_seconds": None, "source": "skill_create:image"}
 
 
-def test_compact_music_uses_and_restores_primary_timeout_settings(monkeypatch):
+def test_compact_music_disables_generation_deadline_without_mutating_shared_client(monkeypatch):
     captured = {}
     client = SimpleNamespace(timeout=30.0, watchdog_timeout=90.0)
 
@@ -1376,9 +1376,9 @@ def test_compact_music_uses_and_restores_primary_timeout_settings(monkeypatch):
     client.generate_content = generate_content
     _patch_client_seams(monkeypatch, client)
     _run(skill_server.create(background=False, prompt="piano", type="music"))
-    assert captured["timeout"] == 600
-    assert captured["client_timeout"] == 600
-    assert captured["watchdog"] == 600
+    assert captured["timeout"] == 0
+    assert captured["client_timeout"] == 30.0
+    assert captured["watchdog"] == 90.0
     assert captured["prompt"] == "Create music/audio using Gemini's music generation capability. Prompt: piano"
     assert client.timeout == 30.0
     assert client.watchdog_timeout == 90.0

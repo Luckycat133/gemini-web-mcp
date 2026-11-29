@@ -2,7 +2,7 @@
 
 Image, video, music and Deep Research start in the background by default. Function `task` and `ask` with `notebook_ids` always return a background handle. Notebook-backed Ask remains ordinary chat (`execution_mode="chat"`); `task` explicitly uses `execution_mode="task"`. Save the returned `operation_id`. A queued or running operation is not a completed Artifact or report.
 
-Use `get-operation(operation_id=..., status_only=true)` for read-only status and `get-operation(operation_id=..., wait_seconds=...)` for verified results (on compatibility `--full` servers: `gemini_get_operation_status` / `gemini_get_operation_result`). `generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` wait with MCP progress heartbeats by default; pass `wait_seconds=0` for an immediate handle. Set `GEMINI_OPERATION_DB_PATH` to the same operation database across clients that recover the same operations.
+Use `get-operation(operation_id=..., status_only=true)` for read-only status and `get-operation(operation_id=..., wait_seconds=...)` for verified results (on compatibility `--full` servers: `gemini_get_operation_status` / `gemini_get_operation_result`). `generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` return an immediate handle by default. Positive `wait_seconds` observes that operation with MCP progress. Set `GEMINI_OPERATION_DB_PATH` to the same operation database across clients that recover the same operations.
 
 For recovery after a lost first response, provide a freshly generated `op_` plus 32 random lowercase hexadecimal characters as `operation_id`. Reuse only that handle to inspect the original work; do not resubmit the prompt or change its model or retention policy. If no upstream identity was observed, the handle can prevent a duplicate without guaranteeing recovery. Never reuse a pruned or expired handle.
 
@@ -12,7 +12,7 @@ An unresolved operation stays protected from automatic remote-chat deletion. Req
 
 Research workers save and verify the full ready nonempty Markdown report before cleanup, including after a submitter disconnects. Result previews are bounded to 4,000 characters. Use the verified Artifact for the full text. Restarted reads rehash the original saved file without repeating research. For report derivatives after cleanup, use the `function-full` tools `gemini_list_research_report_actions` or `gemini_create_from_research_report` with the original `operation_id`. This path reads only the verified local report. A missing or corrupt cache remains partial.
 
-`timeout_seconds=600` is the default for Task and Notebook-backed Chat phases. A timeout or lost connection does not authorize a second start, a different model, changed retention, or a mode switch. Preserve unknown states and the original handle.
+Task and Notebook-backed Chat have no generation deadline. On disconnection or an elapsed observation wait, preserve the original handle and recover the same operation.
 
 For Task `input_required`, read the original card using `get-operation`. Auto-approval is **enabled by default** across both MCP-started and Web-created Tasks for supported interactive confirmation cards (set `GEMINI_TASK_AUTO_APPROVE=false` or `GEMINI_TASK_WEB_APPROVALS=false` to disable). Exact Google Tasks deletion approvals can also be constrained via rule configuration. Continue using the same operation handle. Status reads are read-only.
 

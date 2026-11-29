@@ -68,7 +68,7 @@ def test_web_task_browser_approval_is_verified_once_across_watchers_without_owne
     asyncio.run(run.scan(client, store))
     asyncio.run(approvals.WebTaskApprovalWatcher().scan(client, OperationStore(store.path)))
     client.generate_content.assert_awaited_once_with(
-        prompt="synthetic-once", model="hydrogen", chat=["c_fixture", "r_fixture", "rc_fixture"],
+        prompt="synthetic-once", model="hydrogen", chat=["c_fixture", "r_fixture", "rc_fixture"], timeout=0,
     )
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]

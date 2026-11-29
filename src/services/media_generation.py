@@ -10,7 +10,6 @@ from typing import Any, Callable, Literal, TypedDict
 from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
 from .artifacts import response_chat_id
-from .client_timeouts import client_timeout_scope
 from .cleanup_scope import observe_cleanup_frames
 from .model_policy import model_policy_scope
 
@@ -59,12 +58,6 @@ def compose_media_prompt(media_type: str, prompt: str) -> str:
     return stripped if stripped.startswith(prefix) else prefix + stripped
 
 
-def media_timeout(media_type: str, timeout_seconds: int | None = None) -> int:
-    if timeout_seconds and timeout_seconds > 0:
-        return timeout_seconds
-    return 180 if media_type == "image" else 600
-
-
 def video_options_error(
     *, media_type: str, model: str | None, thinking_level: str, duration_seconds: int | None,
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
@@ -105,8 +98,6 @@ def music_options_error(
         return f"music_genre must be one of {', '.join(MUSIC_GENRES)}."
     return None
 
-
-media_timeout_scope = client_timeout_scope
 
 class VideoModeUnavailable(RuntimeError):
     code = "MODEL_UNAVAILABLE"
@@ -264,9 +255,10 @@ async def generate_media_response(
             seen_cids.add(cid)
         if cid and cid not in observed:
             try:
+                protected_inline = checkpoint is None
                 registration = schedule_cleanup(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(delete_after_seconds if retain_chat else
+                    response, retain_chat=retain_chat or protected_inline,
+                    delete_after_seconds=(delete_after_seconds if retain_chat or protected_inline else
                                           max(IN_PROGRESS_CLEANUP_SECONDS, delete_after_seconds or 0)),
                     source=f"{source}:in_progress",
                 )
@@ -290,7 +282,7 @@ async def generate_media_response(
 
     from .native_media_generation import NativeMediaGenerationError, generate_native_media_response, native_media_enabled
 
-    arguments = dict(arguments)
+    arguments = {**arguments, "timeout": 0}
     transport = arguments.pop("web_media_transport", None)
     if music_options_error(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,

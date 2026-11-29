@@ -592,7 +592,7 @@ def test_primary_and_compact_preserve_video_seen_only_in_earlier_stream_frame(mo
         artifact = result["data"]["artifacts"][0]
         assert artifact["kind"] == "video" and artifact["uri"] == url
     assert calls[0]["prompt"] == calls[1]["prompt"]
-    assert calls[0]["timeout"] == calls[1]["timeout"] == 600
+    assert calls[0]["timeout"] == calls[1]["timeout"] == 0
 
 
 def test_music_local_evidence_supersedes_wrong_remote_url_extension():

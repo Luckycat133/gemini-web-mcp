@@ -93,7 +93,7 @@ def test_runtime_skill_is_task_first_and_artifact_aware() -> None:
         "gemini-web-cli",
         "Do **not** call",
         "pass that file or URI to the next relevant tool",
-        "wait with MCP progress heartbeats by default",
+        "return an `operation_id` immediately by default",
         "Cancellation is not available",
         "The Skill supplies routing instructions; an MCP server must also be connected",
         "operation_id",

@@ -39,9 +39,9 @@
 
 功能面 `gemini_ask` 可以选择 `inputs`、`notebook_ids` 或续聊。附件最多 16 项，按 `id` 和 `kind` 标识，用对应的 `text`、`path` 或 `url` 提供内容。需要续聊时首轮传 `start_session=true`，后续用返回的 `session_id` 并继承原模型和思考等级。上轮未核验时仅传 `session_id` 和 `recover_only=true` 读回原轮次。会话句柄在原进程内有效。
 
-提供 `notebook_ids` 时启动后台普通 Chat，返回 `execution_mode="chat"` 与持久操作句柄。这条路径支持调用方提供 `operation_id` 和自定义 `timeout_seconds`，默认超时 600 秒。完整回答先保存并校验本地产物，再按默认策略清理自有线程。
+提供 `notebook_ids` 时启动后台普通 Chat，返回 `execution_mode="chat"` 与持久操作句柄。这条路径支持调用方提供 `operation_id` ，无需设置生成时限。完整回答先保存并校验本地产物，再按默认策略清理自有线程。
 
-`gemini_run_task(prompt, model="flash", thinking_level="standard", notebook_ids=None, timeout_seconds=600, retain_chat=false, delete_after_seconds=None, operation_id=None)` 明确启动后台 Task，返回 `execution_mode="task"`。使用 `gemini_get_operation_status/result` 读取同一操作，不能通过重发提示查询进度。该工具可按用户提示执行应用修改，注解为 destructive；Task 完成不替代应用侧修改的独立核验。见 [Notebook 与 Task 工作流](notebook-task-workflows.md)。
+`gemini_run_task(prompt, model="flash", thinking_level="standard", notebook_ids=None, retain_chat=false, delete_after_seconds=None, operation_id=None)` 明确启动后台 Task，返回 `execution_mode="task"`。使用 `gemini_get_operation_status/result` 读取同一操作，不能通过重发提示查询进度。该工具可按用户提示执行应用修改，注解为 destructive；Task 完成不替代应用侧修改的独立核验。见 [Notebook 与 Task 工作流](notebook-task-workflows.md)。
 
 功能面的 `gemini_create_media(kind="video")` 默认省略 `model`，选择发现的 Hydrogen 并进入 Gemini 网页的「创建视频」模式。网页路径支持 10／15 秒及横／竖画幅。只有明确选择 API 模型 ID 时才使用单独计费的 Developer API 路径。见[视频生成参数与示例](#gemini_generate_video)。
 
@@ -497,7 +497,6 @@ Gemini Web 的 Google Drive 选择器。
 **关键参数：**
 - `model`: str - MCP 别名或运行时模型名
 - `thinking_level`: str - `standard` / `extended` (默认: `standard`)
-- `timeout_seconds`: int - 等待最终报告的时间上限（默认: `600`）
 - `poll_interval_seconds`: int - 轮询间隔，最小 3 秒
 - `background`: bool - 默认 `true`；`false` 使用同步等待路径
 - `wait_for_completion`: bool - `true` 明确等待最终报告，覆盖默认后台模式；传入 `operation_id` 时应使用后台查询流程

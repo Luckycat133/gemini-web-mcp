@@ -70,12 +70,8 @@
 3. 使用 `gemini_send_message` 发送后续消息
 4. 使用 `gemini_reset_session` 重置会话
 
-### Q: Deep Research 总是超时怎么办？
-**A:**
-1. 增加超时时间：`timeout_seconds: 1200`（20分钟）
-2. 检查网络连接
-3. 使用更快的模型
-4. 尝试缩小研究主题范围
+### Q: Deep Research 还没有出报告怎么办？
+**A:** 用原 `operation_id` 调用 `get-operation`。如果短查询先结束，研究仍可继续。下次用同一个句柄查报告。
 
 ### Q: 文件上传支持哪些格式？
 **A:** 支持多种格式：
