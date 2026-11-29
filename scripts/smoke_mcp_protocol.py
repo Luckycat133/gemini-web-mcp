@@ -135,6 +135,8 @@ async def _handshake(
             else:
                 raise RuntimeError(f"{command} exposes no auth-free static representative tool")
             representative = await client.call_tool(representative_name, representative_arguments)
+            if expected_tools == FUNCTION_TOOLS and any(tool.output_schema is not None for tool in listed.tools):
+                raise RuntimeError(f"{command} exposed a duplicate structured result on the unified tool surface")
             if expected_tools in (FUNCTION_TOOLS, ACCOUNT_TOOLS):
                 if any(tool.input_schema.get("additionalProperties") is not False for tool in listed.tools):
                     raise RuntimeError(f"{command} did not publish closed input schemas")

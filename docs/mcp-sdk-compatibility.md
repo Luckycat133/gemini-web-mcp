@@ -29,11 +29,10 @@ supported when the host negotiates either of these protocol paths:
 | Current clients | `server/discover` (`Client(mode="auto")`) | `2026-07-28` | Both stdio entrypoints list tools and call a representative local tool |
 | Compatibility clients | `initialize` (`Client(mode="legacy")`) | `2025-11-25` | Both stdio entrypoints list tools and call a representative local tool |
 
-The server advertises an `outputSchema` for every tool. SDK v2 returns a complete
-`CallToolResult` with `resultType`, the existing text content, and validated
-`structuredContent`. The compatibility `_stream` tool names still collect Gemini
-Web upstream chunks into one MCP tool result; they do not claim incremental MCP
-delivery.
+The unified server returns a complete `CallToolResult` with one text block. Its
+`_meta.domain_result` contains typed status and evidence. Compatibility profiles
+advertise an `outputSchema` with validated `structuredContent`. Compatibility
+`_stream` tools collect upstream chunks into one MCP tool result.
 
 ## Maintainer contract
 

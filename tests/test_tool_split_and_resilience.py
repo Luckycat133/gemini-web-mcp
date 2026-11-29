@@ -455,8 +455,12 @@ def test_check_quota_tool_formats_exact_5h_and_weekly_credits_and_reset_times(mo
     assert "ULTRA" in text
     assert "46,135 / 48,000 credits remaining" in text
     assert "891,892 / 967,680 credits remaining" in text
-    assert "4% used" in text
-    assert "7.8% used" in text
+    assert "resets:" in text
+    assert "% used" not in text
+    assert res.structured_content is None
+    windows = res.content[0].meta["domain_result"]["data"]
+    assert windows["current_5h"]["usage_percentage"] == 4
+    assert windows["weekly"]["usage_percentage"] == 7.8
 
 
 def test_task_auto_approval_defaults_on_and_honors_explicit_opt_out(monkeypatch):

@@ -202,7 +202,8 @@ def test_worker_passes_web_controls_to_generation_without_replacing_references(m
     assert generate.await_args.kwargs["arguments"]["model"] == settings["request_model"]
 
 
-def test_inline_wait_reads_the_original_media_handle_without_resubmitting(monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+def test_inline_wait_reads_the_original_media_handle_without_resubmitting(monkeypatch, compact):
     from src.surfaces import function
     from src.tools import operations
 
@@ -217,10 +218,11 @@ def test_inline_wait_reads_the_original_media_handle_without_resubmitting(monkey
     monkeypatch.setattr(operations, "_service", lambda: service)
     present = Mock(return_value=[])
     monkeypatch.setattr(operations, "_present", present)
-    asyncio.run(function.gemini_generate_video(prompt="synthetic", wait_seconds=35))
+    generate = function.generate_video if compact else function.gemini_generate_video
+    asyncio.run(generate(prompt="synthetic", wait_seconds=35))
     submit.assert_awaited_once()
     get_result.assert_awaited_once_with(handle, wait_seconds=35)
-    present.assert_called_once_with(waited, include_text=False)
+    present.assert_called_once_with(waited, include_text=False, compact=compact)
 
 
 def test_result_wait_does_not_read_remote_while_original_worker_is_active(monkeypatch, tmp_path):

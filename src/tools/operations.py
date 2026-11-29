@@ -9,7 +9,7 @@ from ..adapters import Context, domain_error_boundary, domain_failure_text, doma
 from ..adapters.artifacts import omit_saved_preview
 from ..adapters.mcp_sdk import MCPServer, TextContent
 from ..client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
-from ..domain import DomainErrorCode, DomainResult
+from ..domain import CleanupState, DomainErrorCode, DomainResult, OperationState
 from ..domain.operations import OperationReadData
 from ..infrastructure.operation_store import OperationStore
 from ..services.operations import MAX_RESULT_WAIT_SECONDS, OperationService
@@ -23,11 +23,77 @@ def _service() -> OperationService:
     return OperationService(OperationStore(), get_gemini_client, initialize_client, finalize_remote_chat_cleanup)
 
 
-def _present(result: DomainResult[OperationReadData], *, include_text: bool = True) -> list[TextContent]:
+def _present_compact(
+    result: DomainResult[OperationReadData],
+    data: OperationReadData,
+    *,
+    preview_omitted: bool,
+) -> list[TextContent]:
+    """Expose continuation instructions and large output once in the text block."""
+    lines = [f"Operation {data.operation_id}: {data.state.value}."]
+    if not result.ok:
+        lines.insert(0, domain_failure_text(result))
+    shown_preview = None
+    if data.setup_required or data.needs_attention:
+        app = f" ({data.setup_app_name})" if data.setup_app_name else ""
+        action = ("Connect or decline in Gemini" if data.setup_required
+                  else "Check the previously observed app setup card in Gemini")
+        link = f": {data.setup_url}" if data.setup_url else "."
+        lines.append(f"{action}{app}{link}")
+    elif data.input_required:
+        lines.append("Task input required.")
+        if data.input_prompt:
+            lines.append(data.input_prompt)
+        if data.input_id:
+            lines.append(f"input_id: {data.input_id}")
+        for option in data.input_options:
+            option_id = option.get("input_option_id")
+            label = option.get("label") or option.get("choice_label") or "Option"
+            field = f" (input_option_id: {option_id})" if option_id else ""
+            lines.append(f"{label}{field}: {option.get('prompt', '')}")
+        if data.input_url:
+            lines.append(f"Open in Gemini: {data.input_url}")
+    elif shown_preview := data.task_response or data.answer or data.report:
+        lines.append(f"\n{shown_preview}")
+    elif preview_omitted:
+        lines.append("Full text in the verified local artifact.")
+    elif data.report_available and not data.artifacts:
+        lines.append("Report available. Call get-operation without status_only to retrieve it.")
+    elif data.artifact_state is not None and not data.artifacts:
+        lines.append(f"Artifact state: {data.artifact_state.value}.")
+    if result.ok and data.error_code == DomainErrorCode.RATE_LIMITED.value:
+        delay = result.meta.details.get("retry_after_seconds")
+        retry = f"Retry after {delay}s." if type(delay) is int and delay > 0 else "Check again later."
+        lines.append(f"Read-back rate limited. {retry} Use the same operation ID.")
+    if data.verification_status == "wait_elapsed":
+        lines.append("Observation window elapsed. Use the same operation ID to check again."
+                     if data.continuation_possible else "Observation window elapsed.")
+    elif data.state is OperationState.PARTIAL and not data.continuation_possible and not result.warnings and not (
+        data.input_required or data.needs_attention or data.setup_required or data.artifacts
+    ):
+        lines.append("Progress could not be verified.")
+    if data.artifacts and data.cleanup is not None and data.cleanup.state in {
+        CleanupState.PENDING, CleanupState.FAILED, CleanupState.INVALID_ID,
+    } and not any(warning.code.startswith("cleanup_") for warning in result.warnings):
+        lines.append("Cleanup unverified.")
+    lines.extend(warning.message for warning in result.warnings if warning.code != "task_setup_requires_native_ui")
+    payload = result.to_dict()["data"]
+    for key in ("report", "answer", "task_response"):
+        if payload.get(key) == shown_preview:
+            payload.pop(key, None)
+    content = domain_text(result, "\n".join(lines), data=payload)
+    return append_artifact_block(content, data.artifacts, compact=True)
+
+
+def _present(
+    result: DomainResult[OperationReadData], *, include_text: bool = True, compact: bool = False,
+) -> list[TextContent]:
     result, preview_omitted = (result, False) if include_text else omit_saved_preview(result)
     data = result.data
     if data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
+    if compact:
+        return _present_compact(result, data, preview_omitted=preview_omitted)
     task_operation = data.operation in {"gemini_run_task", "gemini_notebook_chat"}
     if not result.ok and not task_operation:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
@@ -128,7 +194,7 @@ def register_operation_tools(mcp: MCPServer) -> None:
 
 
 def register_lean_operation_tool(mcp: MCPServer) -> None:
-    @mcp.tool(name="get-operation", annotations=DESTRUCTIVE_REMOTE)
+    @mcp.tool(name="get-operation", annotations=DESTRUCTIVE_REMOTE, structured_output=False)
     @domain_error_boundary("get-operation", logger)
     async def get_operation(
         operation_id: str,
@@ -147,9 +213,9 @@ def register_lean_operation_tool(mcp: MCPServer) -> None:
                 DomainErrorCode.INVALID_ARGUMENT,
                 "status_only=true cannot be combined with wait_seconds > 0.",
             )
-            return _present(invalid)
+            return _present(invalid, compact=True)
         if status_only:
-            return _present(await _service().get_status(operation_id))
+            return _present(await _service().get_status(operation_id), compact=True)
         if wait_seconds:
             progress_cb = make_progress_callback(ctx)
             service = _service()
@@ -158,5 +224,5 @@ def register_lean_operation_tool(mcp: MCPServer) -> None:
                 if progress_cb is not None
                 else service.get_result(operation_id, wait_seconds=wait_seconds)
             )
-            return _present(result, include_text=include_text)
-        return _present(await _service().get_result(operation_id), include_text=include_text)
+            return _present(result, include_text=include_text, compact=True)
+        return _present(await _service().get_result(operation_id), include_text=include_text, compact=True)

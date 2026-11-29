@@ -140,9 +140,9 @@ def test_tool_list_and_schema_golden_matches_v2_baseline():
     actual = build_snapshot()
 
     assert actual == expected
-    for tools in actual["surfaces"].values():
+    for profile, tools in actual["surfaces"].items():
         assert tools
-        assert all((tool["output_schema_sha256"] is None) == (tool["name"] == "ask-gemini") for tool in tools)
+        assert all((tool["output_schema_sha256"] is None) == (profile == "function") for tool in tools)
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

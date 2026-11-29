@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (v0.24.8 开发版)</h1>
+<h1 align="center">Gemini Web MCP Server (v0.24.9 开发版)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -27,7 +27,7 @@
 
 本服务器通过专用 `MCPServer` 适配层，把 discovery、版本协商、JSON-RPC 帧、旧式 `initialize` 握手、结果校验和结构化协议错误委托给官方 `mcp` Python SDK v2。仓库不自建协议栈；`error_handler.py` 里的 `NO_COOKIE` / `INVALID_COOKIE` / `SESSION_NOT_FOUND` 等是工具结果中的应用层错误，不是 JSON-RPC 协议错误。
 
-当前运行时支持范围是 `mcp>=2,<3` 与 `mcp-types>=2,<3`。CI 同时覆盖协议 `2026-07-28` 的 `server/discover` 客户端，以及通过 `2025-11-25` initialize 路径接入的兼容客户端。每个工具都声明 `outputSchema`，返回经过校验的 `structuredContent`，并保留现有文本。SDK v1 的维护截止日期和完整客户端兼容边界见 [兼容政策](docs/mcp-sdk-compatibility.md)。
+当前运行时支持范围是 `mcp>=2,<3` 与 `mcp-types>=2,<3`。CI 同时覆盖协议 `2026-07-28` 的 `server/discover` 客户端，以及通过 `2025-11-25` initialize 路径接入的兼容客户端。统一工具只返回一个文本块，类型化证据保存在 `_meta.domain_result`。兼容目录继续声明 `outputSchema`，并返回经过校验的 `structuredContent`。SDK v1 的维护截止日期和完整客户端兼容边界见 [兼容政策](docs/mcp-sdk-compatibility.md)。
 
 ---
 
@@ -41,7 +41,7 @@
 
 `ask-gemini` 的普通聊天、混合输入和多轮会话等待 Gemini 回答，MCP 不设置生成时限。统一工具面的 Notebook 聊天、Task、Deep Research 和媒体生成默认立即返回 `operation_id`。`wait_seconds` 只控制这次查询等多久；重连后可用同一个 ID 继续调用 `get-operation`。
 
-`ask-gemini` 只返回一份正文。结构化状态、来源和会话信息存放在该文本块的 `_meta.domain_result`。
+统一工具只返回一份正文。后台任务先给操作 ID 和状态，查询结果直接提供需要的文件路径、产物 ID 或确认卡字段。机器可从 `_meta.domain_result` 读取类型化证据。
 
 默认 `gemini-web-cli` 提供历史、Notebook、Task、额度与清理等本地管理能力；兼容旧目录可通过 `GEMINI_TOOLS=... python -m src.server` 显式启动。详见 [Notebook、聊天与 Task 工作流](docs/notebook-task-workflows.md)和[网页版功能实测矩阵](docs/web-feature-coverage.md)。
 

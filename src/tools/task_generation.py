@@ -18,7 +18,7 @@ _THINKING = Literal["low", "medium", "high"]
 
 
 def register_lean_task_tool(mcp: MCPServer) -> None:
-    @mcp.tool(name="run-task", annotations=DESTRUCTIVE_REMOTE)
+    @mcp.tool(name="run-task", annotations=DESTRUCTIVE_REMOTE, structured_output=False)
     @domain_error_boundary("run-task", logger)
     async def run_task(
         prompt: str,
@@ -59,8 +59,13 @@ def register_lean_task_tool(mcp: MCPServer) -> None:
                     if progress_cb is not None
                     else service.get_result(handle, wait_seconds=wait_seconds)
                 )
-                return _present(waited, include_text=True)
-        text = f"Task accepted. Operation handle: {handle}" if result.ok else domain_failure_text(result)
+                return _present(waited, compact=True)
+        if result.ok and result.data is not None and handle:
+            text = f"Operation {handle}: {result.data.state.value}."
+        else:
+            text = domain_failure_text(result)
+            if handle:
+                text += f"\nOperation {handle}"
         return domain_text(result, text, use_result_data=True)
 
 

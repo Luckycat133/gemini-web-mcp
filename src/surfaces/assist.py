@@ -457,6 +457,17 @@ def _render_research_start(data: LongOperationData) -> list[TextContent]:
     return [TextContent(type="text", text="\n".join(sections))]
 
 
+async def _start_research(request: ResearchRequest, *, background: bool) -> DomainResult[LongOperationData]:
+    if not request.query.strip():
+        return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query must not be blank.",
+                                    verification_status="input_rejected")
+    if background:
+        from ..services.background import submit_research
+
+        return await submit_research(request)
+    return await _research_service.start(request)
+
+
 @mcp.tool(annotations=DESTRUCTIVE_REMOTE)
 @domain_error_boundary("gemini_research", logger)
 async def gemini_research(
@@ -502,22 +513,10 @@ async def gemini_research(
             text += "\nFull report in verified local artifact."
         content = domain_text(result, text, use_result_data=True)
         return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
-    request = ResearchRequest(
-            query=query,
-            model=model,
-            thinking_level=thinking_level,
-            retain_chat=retain_chat,
-            delete_after_seconds=delete_after_seconds,
-            operation_id=operation_id,
-        )
-    if not query.strip():
-        result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query must not be blank.",
-                                      verification_status="input_rejected")
-    elif background:
-        from ..services.background import submit_research
-        result = await submit_research(request)
-    else:
-        result = await _research_service.start(request)
+    result = await _start_research(ResearchRequest(
+        query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, operation_id=operation_id,
+    ), background=background)
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
     return attach_domain_result(
@@ -602,8 +601,6 @@ async def _handle_research_report_action(
     from ..tools.research import (
         _create_research_report_artifact,
         _fetch_deep_research_immersive_report,
-        _format_research_report_actions,
-        _format_research_report_artifact,
         _research_artifact_kind,
         _research_report_actions_payload,
     )
@@ -621,7 +618,7 @@ async def _handle_research_report_action(
             unavailable,
             domain_failure_text(unavailable)
             if not unavailable.ok
-            else "No verified local report is available yet; fetch the completed operation result first.",
+            else f"Report unavailable. Use get-operation with operation_id={operation_id}.",
             use_result_data=True,
         )
     if not source.account_matches():
@@ -635,7 +632,9 @@ async def _handle_research_report_action(
         if source.operation_id:
             payload.update(operation_id=source.operation_id, report_source="verified_local_artifact")
         result = DomainResult.success(payload, verification_status="research_artifact_verified")
-        return domain_text(result, _format_research_report_actions(payload), use_result_data=True)
+        actions = ", ".join(f"`{action['type']}`" for action in payload["actions"])
+        return domain_text(result, f"Local report actions for operation_id={operation_id}: {actions}.",
+                           use_result_data=True)
     chat_id = source.chat_id
     try:
         artifact = _create_research_report_artifact(
@@ -699,11 +698,10 @@ async def _handle_research_report_action(
     )
     save_failures = ("post_write_verification",) if typed_artifact.state == ArtifactState.FAILED else ()
     artifact_domain_result = artifact_result(data, save_failures=save_failures)
-    text = _format_research_report_artifact(artifact)
-    if typed_artifact.state == ArtifactState.FAILED:
-        text = f"Research report artifact could not be verified.\n\n{text}"
-    content = append_artifact_block([TextContent(type="text", text=text)], data.artifacts)
-    return attach_domain_result(content, artifact_domain_result, use_result_data=True)
+    text = (f"Saved research {report_action} from operation_id={operation_id}."
+            if artifact_domain_result.ok else domain_failure_text(artifact_domain_result))
+    content = domain_text(artifact_domain_result, text, use_result_data=True)
+    return append_artifact_block(content, data.artifacts, compact=True)
 
 
 _LEAN_MODEL = Literal["hydrogen", "neon", "carbon", "auto"]
@@ -846,7 +844,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
 
     from ..services.operations import MAX_RESULT_WAIT_SECONDS
 
-    @server.tool(name="run-research", annotations=DESTRUCTIVE_REMOTE)
+    @server.tool(name="run-research", annotations=DESTRUCTIVE_REMOTE, structured_output=False)
     async def run_research(
         query: str = "",
         model: _LEAN_MODEL = "hydrogen",
@@ -880,27 +878,32 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             )
         if output_dir != "generated_media/research_artifacts":
             return _reject_ask("output_dir only applies when report_action is set.")
-        started = await gemini_research(
-            query, model, thinking_level, retain_chat, None, operation_id,
-        )
-        if wait_seconds > 0 and started:
-            meta = getattr(started[0], "meta", None)
-            domain_res = meta.get("domain_result") if isinstance(meta, dict) else None
-            handle = (domain_res.get("data") or {}).get("operation_id") if isinstance(domain_res, dict) else None
-            if isinstance(handle, str) and handle:
-                from ..tools.operations import _present, _service
+        started = await _start_research(ResearchRequest(
+            query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+            operation_id=operation_id,
+        ), background=True)
+        data = started.data
+        handle = data.operation_id if data is not None else None
+        if not started.ok or data is None:
+            text = domain_failure_text(started)
+            if handle and data is not None:
+                text += f"\nOperation {handle}: {data.state.value}."
+            return domain_text(started, text, use_result_data=True)
+        if wait_seconds > 0 and handle:
+            from ..tools.operations import _present, _service
 
-                service = _service()
-                store = getattr(service, "store", None)
-                if store is not None and store.get(handle) is not None:
-                    progress_cb = make_progress_callback(ctx)
-                    waited = await (
-                        service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
-                        if progress_cb is not None
-                        else service.get_result(handle, wait_seconds=wait_seconds)
-                    )
-                    return _present(waited, include_text=True)
-        return started
+            service = _service()
+            store = getattr(service, "store", None)
+            if store is not None and store.get(handle) is not None:
+                progress_cb = make_progress_callback(ctx)
+                waited = await (
+                    service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
+                    if progress_cb is not None
+                    else service.get_result(handle, wait_seconds=wait_seconds)
+                )
+                return _present(waited, include_text=True, compact=True)
+        text = f"Operation {handle}: {data.state.value}." if handle else f"Deep Research: {data.state.value}."
+        return domain_text(started, text, use_result_data=True)
 
 
 def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) -> None:

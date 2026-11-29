@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.8 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.9 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -49,11 +49,11 @@ Account history defaults to compact metadata and bounded explicit text reads. `g
 
 This server delegates MCP protocol behavior — discovery, version negotiation, JSON-RPC framing, the legacy `initialize` handshake, result validation, and structured protocol errors — to the official `mcp` Python SDK v2 through a dedicated `MCPServer` adapter. It contains no custom protocol stack; the codes in `error_handler.py` (`NO_COOKIE`, `INVALID_COOKIE`, `SESSION_NOT_FOUND`, …) are application-level errors returned in tool content, not JSON-RPC protocol errors.
 
-The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both current `server/discover` clients on protocol `2026-07-28` and compatibility clients using the `2025-11-25` initialize path. Every tool advertises an `outputSchema` and returns validated `structuredContent` while retaining its existing text. See the explicit [SDK/client compatibility and v1 end-of-support policy](docs/mcp-sdk-compatibility.md).
+The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both current `server/discover` clients on protocol `2026-07-28` and compatibility clients using the `2025-11-25` initialize path. The unified tools return a single text block with typed evidence in `_meta.domain_result`. Compatibility profiles continue to advertise an `outputSchema` and return validated `structuredContent`. See the explicit [SDK/client compatibility and v1 end-of-support policy](docs/mcp-sdk-compatibility.md).
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.8`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.9`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
@@ -171,7 +171,7 @@ An authorized local Flash/standard test produced verified music files and a sepa
 
 See [copyable Codex, Claude Desktop, Claude Code, and VS Code configurations plus verified text/image walkthroughs](docs/client-examples.md). Live examples require explicit account opt-in; no live Gemini request is part of PR CI.
 
-`ask-gemini` returns the answer in a single MCP text block. Read the typed status, grounding and session details from that block’s `_meta.domain_result`.
+Unified replies keep the useful output in one text block. Background starts surface the operation ID and state, and recovery includes any file path, artifact ID, or Task confirmation fields needed for the next call.
 
 ## Compatibility Tool Profiles
 

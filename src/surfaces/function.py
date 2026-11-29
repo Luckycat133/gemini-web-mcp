@@ -67,6 +67,7 @@ async def _submit(
     music_duration: MusicDuration | None = None, music_vocals: MusicVocals | None = None,
     music_genre: MusicGenre | None = None,
     ctx: Context | None = None,
+    compact: bool = False,
 ) -> list[TextContent]:
     if not prompt.strip():
         return _invalid_media("prompt must not be blank.")
@@ -124,8 +125,14 @@ async def _submit(
                 if progress_cb is not None
                 else service.get_result(handle, wait_seconds=resolved_wait)
             )
-            return _present(waited, include_text=False)
-    text = f"Media operation handle: {handle}" if result.ok and handle else domain_failure_text(result)
+            return _present(waited, include_text=False, compact=compact)
+    if result.ok and result.data is not None and handle:
+        text = (f"Operation {handle}: {result.data.state.value}."
+                if compact else f"Media operation handle: {handle}")
+    else:
+        text = domain_failure_text(result)
+        if compact and handle:
+            text += f"\nOperation {handle}"
     return domain_text(result, text, use_result_data=True)
 
 
@@ -158,7 +165,7 @@ async def generate_image(
         operation="gemini_edit_image" if is_op_edit else "gemini_generate_image",
         edit=is_op_edit, aspect_ratio=aspect_ratio, image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
-        wait_seconds=wait_seconds, ctx=ctx,
+        wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -185,7 +192,7 @@ async def generate_video(
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_video", edit=False,
-        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds, ctx=ctx,
+        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -212,7 +219,7 @@ async def generate_music(
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_music", edit=False,
         music_duration=duration, music_vocals=vocals, music_genre=genre,
-        wait_seconds=wait_seconds, ctx=ctx,
+        wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -222,9 +229,9 @@ async def check_quota(ctx: Context | None = None) -> list[TextContent]:
     await report_tool_progress(ctx, 0.0, 1.0, "Fetching Gemini Web quota...")
     result = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
     await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-    text = format_quota_markdown(result.data) if result.ok and result.data is not None else domain_failure_text(result)
+    text = format_quota_markdown(result.data, compact=True) if result.ok and result.data is not None else domain_failure_text(result)
     if result.meta.verification_status == "quota_cached":
-        text = "Using cached quota data because a fresh balance was unavailable.\n" + text
+        text = "Quota is cached.\n" + text
     return domain_text(result, text, use_result_data=True)
 
 
@@ -384,8 +391,8 @@ def build_server(*, full: bool = False) -> MCPServer:
             ("generate-music", generate_music),
         )
         for tool_name, lean_handler in lean_handlers:
-            server.tool(name=tool_name, annotations=MUTATES_REMOTE)(lean_handler)
-        server.tool(name="check-quota", annotations=READS_PRIVATE_REMOTE)(check_quota)
+            server.tool(name=tool_name, annotations=MUTATES_REMOTE, structured_output=False)(lean_handler)
+        server.tool(name="check-quota", annotations=READS_PRIVATE_REMOTE, structured_output=False)(check_quota)
     return server
 
 

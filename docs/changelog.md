@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.9] - 2026-11-29
+
+### Changed
+
+- Return a single readable reply from all eight unified MCP tools. Surface operation IDs, status, Task confirmation fields and artifact locators directly, while keeping typed evidence in `_meta.domain_result`. Long answers and report previews appear only once.
+
 ## [0.24.8] - 2026-11-29
 
 ### Fixed

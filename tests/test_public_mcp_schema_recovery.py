@@ -54,7 +54,7 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
     monkeypatch.setattr(task_generation, "submit_task", stubs["run-task"])
     monkeypatch.setattr(operations, "_service", lambda: SimpleNamespace(get_status=stubs["get-operation"]))
     monkeypatch.setattr(function, "fetch_initialized_quota_summary", stubs["check-quota"])
-    monkeypatch.setattr(function, "format_quota_markdown", lambda _: "Synthetic quota.")
+    monkeypatch.setattr(function, "format_quota_markdown", lambda _, **_kwargs: "Synthetic quota.")
 
     async def run():
         async with Client(function.mcp, mode=mode, cache=None) as client:
@@ -68,7 +68,7 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
                 if name.startswith(("run-", "generate-")):
                     assert properties["wait_seconds"]["default"] == 0
                 Draft202012Validator.check_schema(current.input_schema)
-                assert (current.output_schema is None) == (name == "ask-gemini")
+                assert current.output_schema is None
                 input_validator = Draft202012Validator(current.input_schema)
                 input_validator.validate(valid)
                 with pytest.raises(ValidationError):
@@ -80,18 +80,19 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
                 assert stubs[name].await_count == previous
                 result = await client.call_tool(name, valid)
                 assert not result.is_error
-                if current.output_schema is None:
-                    assert result.structured_content is None
-                    assert len(result.content) == 1
-                    assert result.content[0].text == "synthetic answer"
-                    assert "answer" not in domain_result_from_call(result)["data"]
-                else:
-                    Draft202012Validator.check_schema(current.output_schema)
-                    output_validator = Draft202012Validator(current.output_schema)
-                    output_validator.validate(result.structured_content)
-                    with pytest.raises(ValidationError):
-                        output_validator.validate({"result": [{"type": "text"}]})
-                assert domain_result_from_call(result)["ok"] is (name != "get-operation")
+                assert result.structured_content is None
+                assert len(result.content) == 1
+                text = result.content[0].text
+                domain = domain_result_from_call(result)
+                if name == "ask-gemini":
+                    assert text == "synthetic answer"
+                    assert "answer" not in domain["data"]
+                elif name.startswith(("run-", "generate-")):
+                    assert text == f"Operation {HANDLE}: accepted."
+                    assert domain["data"]["operation_id"] == HANDLE
+                elif name == "check-quota":
+                    assert text == "Synthetic quota."
+                assert domain["ok"] is (name != "get-operation")
                 assert stubs[name].await_count == previous + 1
 
     asyncio.run(run())
@@ -173,7 +174,7 @@ def test_rate_limit_recovery_is_structured_and_never_resubmits(monkeypatch, raw,
             listed = await client.list_tools()
             tool = next(tool for tool in listed.tools if tool.name == "check-quota")
             result = await client.call_tool(tool.name, {})
-            Draft202012Validator(tool.output_schema).validate(result.structured_content)
+            assert tool.output_schema is None and result.structured_content is None
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 
