@@ -11,7 +11,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from typing import Any
 
@@ -31,7 +30,6 @@ from .media_storage import _valid_media_filename
 
 _MEDIA_RATE_LIMIT_BACKOFF_SECONDS = 5 * 60
 _MEDIA_RATE_LIMIT_MAX_BACKOFF_SECONDS = 30 * 60
-MEDIA_STALE_CLEANUP_RELEASE_SECONDS = 300
 
 # Bound concurrent detached worker spawns so a burst of submissions cannot
 # trigger a simultaneous subprocess/cookie spawn storm.
@@ -424,55 +422,24 @@ async def maintain_background_operations() -> None:
 
 
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
-    """Restore missing queue entries only for account-bound observed operations.
-
-    Heals stuck cleanup rows that would otherwise leak forever: protected media
-    operations past the recovery TTL are released and re-scheduled for immediate
-    cleanup, and already-unprotected rows whose durable queue entry is still
-    pending (or missing) are made immediately drainable.
-    """
+    """Repair cleanup scheduling without releasing unresolved media protection."""
     account = current_account_key()
     if not account:
         return 0
     repaired = 0
-    now = time.time()
     for record in store.cleanup_repair_candidates(account):
         if not operation_account_matches(record) or not record.upstream_chat_id:
             continue
         cid = record.upstream_chat_id
         try:
+            if (record.media_type and not uses_omni_video_api(record)
+                    and (record.cleanup_protected or store.is_cleanup_protected(cid))):
+                continue
             obs = get_observation(cid)
         except Exception:
             # Leave the operation protected and retry on the next maintenance pass.
             continue
-        # Protected media rows stuck past the recovery TTL are released so their
-        # chat can be cleaned up instead of leaking forever.
-        if (record.media_type
-                and not uses_omni_video_api(record)
-                and record.cleanup_protected
-                and not record.retain_chat
-                and not worker_active(record, now=now)):
-            stuck = (
-                (record.state in {"failed", "unavailable", "cancelled"}
-                 and record.error_code != "RATE_LIMITED")
-                or (record.state == "partial"
-                    and (record.phase == "media_identity_incomplete"
-                         or (now - record.updated_at) >= MEDIA_STALE_CLEANUP_RELEASE_SECONDS))
-                or (record.state == "running"
-                    and (now - max(record.updated_at, record.heartbeat_at or 0.0))
-                    >= MEDIA_STALE_CLEANUP_RELEASE_SECONDS)
-            )
-            if stuck:
-                store.release_cleanup(record.operation_id)
-                res = schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,
-                               source=f"{record.operation}:repaired")
-                if res is not None and hasattr(res, "state"):
-                    store.update_cleanup(record.operation_id, res.state.value)
-                repaired += 1
-                continue
-        # Missing queue entry: restore it with the original delay logic for ALL
-        # records (including retained chats and running research ops). Protected
-        # media ops that are not stuck are left alone; they may still recover.
+        # An unprotected operation may need its original cleanup schedule restored.
         if obs is None and (not record.media_type or not record.cleanup_protected):
             delay = max(1800, record.delete_after_seconds or 0) if record.cleanup_protected else record.delete_after_seconds
             schedule(cid, retain_chat=record.retain_chat, delete_after_seconds=delay,

@@ -361,7 +361,7 @@
   </qa_pair>
   <qa_pair>
     <question>May background=false native music or video clean its conversation after an inline timeout or failed local save?</question>
-    <answer>No. Primary gemini_generate_media and compact create use one protected operation for native background=false and wait on its original handle within the timeout. A wait timeout returns that handle with partial/wait_elapsed; unknown outcomes and failed saves retain protection without cleanup or generation replay. Quoted or example refusal wording cannot authorize rejection or cleanup; a later unrelated quote must not hide an independently verified unquoted refusal. Verified completion returns local artifacts, preserves an explicit filename and defaults to generated_media with an opaque filename rather than putting the prompt in the ledger. Existing SDK/API synchronous behavior remains unchanged.</answer>
+    <answer>No. Primary gemini_generate_media and compact create use one protected operation for native background=false and wait on its original handle within the timeout. A wait timeout returns that handle with partial/wait_elapsed; unknown outcomes, failed saves and exhausted read-back retain protection without cleanup or generation replay. Quoted or example refusal wording cannot authorize rejection or cleanup; a later unrelated quote must not hide an independently verified unquoted refusal. Verified completion returns local artifacts, preserves an explicit filename and defaults to generated_media with an opaque filename rather than putting the prompt in the ledger. Existing SDK/API synchronous behavior remains unchanged.</answer>
   </qa_pair>
   <qa_pair>
     <question>May native video send before its single image_path reference attachment is verified?</question>

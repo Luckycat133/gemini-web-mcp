@@ -38,6 +38,21 @@ _TABLES = {
 }
 _MEDIA_TERMINAL = {"completed", "failed", "unavailable", "cancelled"}
 
+# Legacy workers could clear the bit after exhausting read-back. An owned Web
+# conversation still needs protection until there is durable outcome evidence.
+_UNVERIFIED_WEB_MEDIA = """
+    media_type IS NOT NULL AND upstream_chat_id IS NOT NULL
+    AND effective_backend IS NOT ?
+    AND cleanup_state NOT IN ('completed', 'already_completed')
+    AND NOT (
+        (state='completed' AND artifact_state IS 'local' AND EXISTS (
+            SELECT 1 FROM operation_artifacts a WHERE a.operation_id=operations.operation_id
+        ))
+        OR (phase='media_rejected' AND COALESCE(error_code, '') IN
+            ('UPSTREAM_LIMIT_EXCEEDED', 'ARTIFACT_NOT_RETURNED', 'UPSTREAM_REJECTED'))
+    )
+"""
+
 
 def _account_parameters(account: str | None) -> tuple[str | None, str | None]:
     """Bind a fixed-size SQL IN clause without weakening a missing scope."""
@@ -250,7 +265,10 @@ class OperationStore:
         now = self.clock()
         account = current_account_key()
         with self._connect() as db:
-            db.execute("DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0", (now - RETENTION_SECONDS,))
+            db.execute(
+                f"DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND NOT ({_UNVERIFIED_WEB_MEDIA})",
+                (now - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
+            )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
             db.execute(
                 """INSERT INTO operations
@@ -277,9 +295,11 @@ class OperationStore:
         if (source_operation_id is None) != (source_artifact_id is None):
             raise ValueError("image lineage requires both source operation and artifact IDs")
         with self._connect() as db:
-            db.execute("DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND operation_id <> ?", (
-                now - RETENTION_SECONDS, operation_id,
-            ))
+            db.execute(
+                f"""DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0
+                     AND operation_id <> ? AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
+                (now - RETENTION_SECONDS, operation_id, OMNI_VIDEO_API_BACKEND),
+            )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
             cursor = db.execute(
                 """INSERT OR IGNORE INTO operations
@@ -470,8 +490,9 @@ class OperationStore:
     def delete_expired(self, operation_id: str) -> None:
         with self._connect() as db:
             db.execute(
-                "DELETE FROM operations WHERE operation_id=? AND created_at <= ? AND cleanup_protected=0",
-                (operation_id, self.clock() - RETENTION_SECONDS),
+                f"""DELETE FROM operations WHERE operation_id=? AND created_at <= ? AND cleanup_protected=0
+                     AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
+                (operation_id, self.clock() - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
             )
             db.execute("DELETE FROM operation_artifacts WHERE operation_id=? AND NOT EXISTS (SELECT 1 FROM operations WHERE operation_id=?)",
                        (operation_id, operation_id))
@@ -479,15 +500,16 @@ class OperationStore:
                        (operation_id, operation_id))
 
     def is_cleanup_protected(self, chat_id: str) -> bool:
-        """Do not automatically delete any chat with a protected research operation."""
+        """Protect unresolved Web media and explicitly protected operations from automatic deletion."""
         from .task_schedule_store import TaskScheduleGuardStore
 
         if TaskScheduleGuardStore(self.path).protects(chat_id):
             return True
         with self._connect() as db:
             return db.execute(
-                "SELECT 1 FROM operations WHERE upstream_chat_id=? AND cleanup_protected=1 LIMIT 1",
-                (chat_id,),
+                f"""SELECT 1 FROM operations WHERE upstream_chat_id=?
+                     AND (cleanup_protected=1 OR ({_UNVERIFIED_WEB_MEDIA})) LIMIT 1""",
+                (chat_id, OMNI_VIDEO_API_BACKEND),
             ).fetchone() is not None
 
     def has_owned_task_chat(self, account_key: str, chat_id: str) -> bool:
@@ -1105,6 +1127,7 @@ class OperationStore:
                    AND (worker_token IS NULL OR heartbeat_at IS NULL OR heartbeat_at < ?)
                    AND updated_at <= ?
                    AND ((state NOT IN ('completed','failed','unavailable','cancelled') AND upstream_chat_id IS NOT NULL
+                         AND phase != 'media_readback_paused'
                          AND (cleanup_state NOT IN ('completed','already_completed') OR cleanup_protected=1 OR retain_chat=1)
                          AND ((upstream_response_id IS NOT NULL AND upstream_candidate_id IS NOT NULL)
                               OR (phase='native_media_submitted' AND media_type IN ('music','video')

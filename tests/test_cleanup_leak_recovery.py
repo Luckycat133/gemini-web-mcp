@@ -3,11 +3,9 @@
 Covers:
 - `CleanupStore.schedule` tightening `delete_at` without pushing it later or
   overwriting `retained`/`completed` or an active lease.
-- `run_worker` releasing `cleanup_protected` and finalizing cleanup immediately
-  for terminal media operations while preserving protection for retained,
-  rate-limited, and fresh recoverable operations.
-- `repair_operation_cleanup` healing stuck media rows while leaving fresh and
-  retained operations alone.
+- `run_worker` preserving cleanup protection when media outcome is unknown.
+- `repair_operation_cleanup` restoring eligible queue entries while leaving
+  unverified media and retained operations protected.
 - `_launch_detached_worker` not mutating process-global `os.environ`.
 """
 
@@ -18,6 +16,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from src.domain import CleanupObservation, CleanupState
 from src.infrastructure.cleanup_store import CleanupStore
@@ -126,7 +126,9 @@ class _WorkerStore:
     def get(self, _operation_id):
         return self.record
 
-    def finish_worker(self, *_args, **_kwargs):
+    def finish_worker(self, _operation_id, *, worker_token, **fields):
+        assert self.token == worker_token
+        self.record = replace(self.record, **fields)
         return True
 
     def retire_worker(self, operation_id, token):
@@ -170,63 +172,39 @@ async def _run_media_resume(store):
     )
 
 
-def test_run_worker_releases_terminal_failed_media(monkeypatch):
-    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
+@pytest.mark.parametrize(("state", "phase", "code"), [
+    ("failed", "worker_failed", "GENERATION_FAILED"),
+    ("unavailable", "readback_unavailable", "UPSTREAM_DOWN"),
+    ("cancelled", "worker_cancelled", None),
+    ("partial", "media_identity_incomplete", "READBACK_UNVERIFIED"),
+])
+def test_run_worker_preserves_unverified_media(monkeypatch, state, phase, code):
+    finalize = AsyncMock()
     _set_worker_env(monkeypatch, finalize)
-    store = _WorkerStore(_media_record(state="failed", error_code="GENERATION_FAILED"))
+    store = _WorkerStore(_media_record(state=state, phase=phase, error_code=code))
     asyncio.run(_run_media(store))
     assert store.retired == [("op_media", "worker")]
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-    finalize.assert_awaited_once_with(
-        "c_0123456789abcdef", retain_chat=False, delete_after_seconds=0,
-        source="gemini_create_media:failed",
-    )
+    assert store.record.cleanup_protected
+    assert not store.released
+    assert store.updated_state is None
+    finalize.assert_not_awaited()
 
 
-def test_run_worker_releases_terminal_unavailable_media(monkeypatch):
-    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
-    _set_worker_env(monkeypatch, finalize)
-    store = _WorkerStore(_media_record(state="unavailable", error_code="UPSTREAM_DOWN"))
-    asyncio.run(_run_media(store))
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-    finalize.assert_awaited_once_with(
-        "c_0123456789abcdef", retain_chat=False, delete_after_seconds=0,
-        source="gemini_create_media:unavailable",
-    )
-
-
-def test_run_worker_releases_cancelled_media(monkeypatch):
-    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
-    _set_worker_env(monkeypatch, finalize)
-    store = _WorkerStore(_media_record(state="cancelled"))
-    asyncio.run(_run_media(store))
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-
-
-def test_run_worker_releases_media_identity_incomplete_partial(monkeypatch):
-    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
-    _set_worker_env(monkeypatch, finalize)
-    store = _WorkerStore(_media_record(state="partial", phase="media_identity_incomplete"))
-    asyncio.run(_run_media(store))
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-
-
-def test_run_worker_releases_exhausted_media_resume_partial(monkeypatch):
-    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
+def test_run_worker_pauses_exhausted_media_readback_without_cleanup(monkeypatch):
+    finalize = AsyncMock()
     _set_worker_env(monkeypatch, finalize)
     recover = AsyncMock()
     monkeypatch.setattr(media_jobs, "recover_media_job", recover)
-    store = _WorkerStore(_media_record(state="partial", phase="media_readback_error"))
+    store = _WorkerStore(_media_record(state="partial", phase="media_readback_error", error_code="READBACK_UNVERIFIED"))
     asyncio.run(run_worker(
         {"operation_id": "op_media", "worker_token": "worker", "kind": "media_resume", "request": {}},
         store=store, observation_seconds=14400, poll_seconds=0,
     ))
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
+    assert recover.await_count == 3
+    assert store.record.phase == "media_readback_paused"
+    assert store.record.error_code == "READBACK_UNVERIFIED"
+    assert not store.released
+    finalize.assert_not_awaited()
 
 
 def test_run_worker_preserves_retain_chat(monkeypatch):
@@ -288,6 +266,9 @@ class _RepairStore:
     def cleanup_repair_candidates(self, account):
         return tuple(self._records.values())
 
+    def is_cleanup_protected(self, _chat_id):
+        return True
+
     def release_cleanup(self, operation_id):
         self.released.append(operation_id)
         rec = self._records[operation_id]
@@ -309,76 +290,25 @@ def _schedule_capture():
     return calls, schedule
 
 
-def test_repair_releases_stale_partial_media(monkeypatch):
+@pytest.mark.parametrize(("state", "phase", "protected"), [
+    ("partial", "media_readback_error", True),
+    ("partial", "media_identity_incomplete", True),
+    ("running", "generation_observed", True),
+    ("failed", "dispatch_failed", False),
+])
+def test_repair_skips_unverified_web_media_even_with_pending_cleanup(monkeypatch, state, phase, protected):
     calls, schedule = _schedule_capture()
-    observations = {"c_0123456789abcdef": CleanupObservation(state=CleanupState.PENDING)}
-    old = 1000.0 - background.MEDIA_STALE_CLEANUP_RELEASE_SECONDS - 1
     store = _RepairStore([
-        _repair_record(operation_id="op_stale", state="partial", phase="media_readback_unverified",
-                       updated_at=old),
+        _repair_record(operation_id="op_media", state=state, phase=phase, updated_at=1.0,
+                       cleanup_protected=protected),
     ])
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
     monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
-    repaired = background.repair_operation_cleanup(store, lambda cid: observations.get(cid), schedule)
-    assert repaired == 1
-    assert store.released == ["op_stale"]
-    assert calls == [("c_0123456789abcdef", 0, True, "gemini_create_media:repaired")]
-    assert store.updated == [("op_stale", CleanupState.PENDING.value)]
-
-
-def test_repair_releases_media_identity_incomplete_partial(monkeypatch):
-    calls, schedule = _schedule_capture()
-    store = _RepairStore([
-        _repair_record(operation_id="op_identity", state="partial", phase="media_identity_incomplete",
-                       updated_at=1000.0),
-    ])
-    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
-    monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
-    repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
-    assert repaired == 1
-    assert store.released == ["op_identity"]
-    assert calls[0][1] == 0 and calls[0][2] is True
-
-
-def test_repair_releases_dead_zombie_running_media(monkeypatch):
-    calls, schedule = _schedule_capture()
-    old = 1000.0 - background.MEDIA_STALE_CLEANUP_RELEASE_SECONDS - 1
-    store = _RepairStore([
-        _repair_record(operation_id="op_zombie", state="running", phase="generation_observed",
-                       updated_at=old, heartbeat_at=old, worker_token="dead-worker"),
-    ])
-    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
-    monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
-    repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
-    assert repaired == 1
-    assert store.released == ["op_zombie"]
-    assert calls[0][1] == 0 and calls[0][2] is True
-
-
-def test_repair_heals_overdue_worker_start_failed_row(monkeypatch):
-    """An overdue failed row whose observation already exists (previously skipped
-    by `get_observation(...) is not None`) is rescheduled for immediate cleanup."""
-    calls, schedule = _schedule_capture()
-    observations = {"c_0123456789abcdef": CleanupObservation(state=CleanupState.PENDING)}
-    store = _RepairStore([
-        _repair_record(operation_id="op_failed", state="failed", phase="dispatch_failed",
-                       updated_at=1000.0, error_code="WORKER_START_FAILED",
-                       cleanup_protected=False),
-    ])
-    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
-    monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
-    repaired = background.repair_operation_cleanup(store, lambda cid: observations.get(cid), schedule)
-    assert repaired == 1
-    assert store.released == []
-    assert calls == [("c_0123456789abcdef", 0, True, "gemini_create_media:repaired")]
+    assert background.repair_operation_cleanup(
+        store, lambda _: CleanupObservation(state=CleanupState.PENDING), schedule,
+    ) == 0
+    assert not store.released and not calls
 
 
 def test_repair_does_not_release_fresh_recoverable_partial(monkeypatch):
@@ -390,7 +320,6 @@ def test_repair_does_not_release_fresh_recoverable_partial(monkeypatch):
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
     monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
     repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
     assert repaired == 0
     assert store.released == []
@@ -399,7 +328,7 @@ def test_repair_does_not_release_fresh_recoverable_partial(monkeypatch):
 
 def test_repair_does_not_release_retained_op(monkeypatch):
     calls, schedule = _schedule_capture()
-    old = 1000.0 - background.MEDIA_STALE_CLEANUP_RELEASE_SECONDS - 1
+    old = 1.0
     store = _RepairStore([
         _repair_record(operation_id="op_retained", state="partial", phase="media_readback_unverified",
                        updated_at=old, retain_chat=True),
@@ -407,7 +336,6 @@ def test_repair_does_not_release_retained_op(monkeypatch):
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
     monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
-    monkeypatch.setattr(background.time, "time", lambda: 1000.0)
     repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
     assert repaired == 0
     assert store.released == []
@@ -504,12 +432,12 @@ def test_run_worker_breaks_immediately_on_media_identity_incomplete(monkeypatch)
     ))
     assert sleeps == []
     recover.assert_not_awaited()
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-    finalize.assert_awaited_once()
+    assert not store.released
+    assert store.updated_state is None
+    finalize.assert_not_awaited()
 
 
-def test_run_worker_caps_static_partial_polls_and_releases_cleanup(monkeypatch):
+def test_run_worker_caps_static_partial_polls_and_keeps_cleanup_protection(monkeypatch):
     from src import operation_worker
 
     finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_1"))
@@ -537,6 +465,6 @@ def test_run_worker_caps_static_partial_polls_and_releases_cleanup(monkeypatch):
     ))
     assert len(sleeps) == operation_worker._MAX_MEDIA_ARTIFACT_POLLS["video"]
     assert recover.await_count == operation_worker._MAX_MEDIA_ARTIFACT_POLLS["video"]
-    assert store.released is True
-    assert store.updated_state == CleanupState.COMPLETED.value
-    finalize.assert_awaited_once()
+    assert not store.released
+    assert store.updated_state is None
+    finalize.assert_not_awaited()

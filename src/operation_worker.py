@@ -104,7 +104,6 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
     kind = payload["kind"]
     omni_job = kind in {"omni_video", "omni_video_resume"}
     reconciled_media_cleanup = False
-    exhausted_static_partial = False
     try:
         if omni_job:
             from .services.omni_video_jobs import run_omni_video_job
@@ -255,7 +254,10 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 break
             poll_limit = _static_partial_poll_limit(record)
             if poll_limit is not None and static_partial_polls >= poll_limit:
-                exhausted_static_partial = True
+                store.finish_worker(
+                    operation_id, worker_token=token, state="partial", phase="media_readback_paused",
+                    verification_status=record.verification_status, error_code=record.error_code,
+                )
                 break
             remaining = observation_seconds - (time.monotonic() - started)
             if not record.upstream_chat_id or remaining <= 0:
@@ -328,37 +330,6 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             cleanup_uncertain = True
         # Only due, unprotected cleanup is eligible. Active operations remain protected.
         if not omni_job:
-            try:
-                if kind in {"media", "media_resume"}:
-                    saved = store.get(operation_id)
-                    if isinstance(saved, OperationRecord) and (
-                        not saved.retain_chat
-                        and saved.upstream_chat_id
-                        and saved.cleanup_state not in {"completed", "already_completed"}
-                        and saved.error_code != "RATE_LIMITED"
-                        and (
-                            saved.state in {"failed", "unavailable", "cancelled"}
-                            or (
-                                saved.state == "partial"
-                                and (saved.phase == "media_identity_incomplete" or exhausted_static_partial)
-                            )
-                        )
-                    ):
-                        try:
-                            store.release_cleanup(operation_id)
-                            from .client_wrapper import finalize_remote_chat_cleanup
-                            cleanup = await finalize_remote_chat_cleanup(
-                                saved.upstream_chat_id,
-                                retain_chat=False,
-                                delete_after_seconds=saved.delete_after_seconds or 0,
-                                source=f"{saved.operation}:{saved.state}",
-                            )
-                            store.update_cleanup(operation_id, cleanup.state.value)
-                        except Exception:
-                            # Cleanup errors must never mask worker shutdown.
-                            pass
-            except Exception:
-                pass
             try:
                 from .client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
                 try:

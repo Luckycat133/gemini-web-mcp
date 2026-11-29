@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.3 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.4 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -35,6 +35,8 @@ Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-we
 
 Use `check-quota` to verify account credit balances after a request is rate-limited. Honor an explicit cooldown. If the retry time is unknown, wait about 10 minutes or try again off-peak. For pending or unverified work, resume the original handle with `get-operation`. The quota check retries initialization once after a known local browser cooldown.
 
+Automatic cleanup of a Web media conversation requires a verified saved artifact or a confirmed upstream rejection. When read-back reaches its retry limit, recover the same operation with `get-operation`.
+
 See [Notebook, Chat and Task workflows](docs/notebook-task-workflows.md) for examples, automatic cleanup and restart recovery. The default account surface includes bounded Task progress. The `account-full` profile provides Task schedules and explicit browser inputs. Verify external app changes by reading back their actual effects.
 
 Supported native Task file attachments are saved and verified before cleanup. See [native Skills and Notebook management](docs/native-account-resources.md) and the [Web feature coverage matrix](docs/web-feature-coverage.md) for actual live evidence and remaining gaps. Saved permission read-back does not establish that a Task will skip confirmation.
@@ -49,7 +51,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.3`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.4`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp

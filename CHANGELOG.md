@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.4] - 2026-11-29
+
+### Fixed
+
+- Protect Web media conversations until a local artifact is verified or an upstream rejection is confirmed. Read-back retry limits and stale workers preserve the original conversation. The cleanup guard also protects unresolved media with a legacy queued deletion.
+- Pause automatic read-back when its retry cap is reached. Use the same operation ID to resume observation without repeating generation.
+
 ## [0.24.3] - 2026-11-28
 
 ### Fixed

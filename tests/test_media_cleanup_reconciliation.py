@@ -10,7 +10,8 @@ from src.constants import NATIVE_MEDIA_BROWSER_BACKEND, OMNI_VIDEO_API_BACKEND
 from src.domain.artifacts import Artifact, ArtifactKind, ArtifactState
 from src.infrastructure.account_identity import current_account_keys
 from src.infrastructure.cleanup_store import CleanupStore
-from src.infrastructure.operation_store import OperationStore
+from src.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
+from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services import background
 from src.services.media_cleanup import has_verified_owned_cleanup, reconcile_owned_media_cleanup
 from src.services.operations import OperationService
@@ -103,6 +104,7 @@ def test_cleanup_preserves_confirmed_rejection_and_its_verification(stores, stat
     assert store.finish_worker(_OPERATION, worker_token="original", state=state, phase="media_rejected",
                                verification_status="completed_music_notation_without_artifact_observed",
                                error_code="ARTIFACT_NOT_RETURNED")
+    assert not store.is_cleanup_protected(_CHAT)
     _proof(cleanup, record.account_key)
 
     assert reconcile_owned_media_cleanup(store, store.get(_OPERATION))
@@ -128,6 +130,7 @@ def test_cleanup_preserves_existing_artifact_metadata_without_changing_result_st
         with sqlite3.connect(store.path) as db:
             db.execute("UPDATE operations SET state='partial' WHERE operation_id=?", (_OPERATION,))
     artifacts = store.get_media_artifacts(_OPERATION)
+    assert store.is_cleanup_protected(_CHAT) is (saved_state == "partial")
     _proof(cleanup, record.account_key)
 
     assert reconcile_owned_media_cleanup(store, store.get(_OPERATION))
@@ -230,3 +233,42 @@ def test_stale_operation_cleanup_field_does_not_block_protected_or_retained_web_
     assert result == "recovery-dispatched"
     dispatch.assert_awaited_once_with(store, current, "media_resume")
     assert store.get(_OPERATION) == current
+
+
+def test_legacy_unprotected_media_with_pending_queue_cannot_be_deleted(stores, monkeypatch):
+    store, cleanup, now = stores
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(store.path))
+    record = _seed(store)
+    assert not record.cleanup_protected
+    cleanup.schedule(record.account_key, _CHAT, 0, "gemini_create_media:partial", retain=False)
+
+    # Legacy rows must survive pruning or the final delete guard loses their evidence.
+    now[0] += RETENTION_SECONDS + 1
+    store.delete_expired(_OPERATION)
+    store.create("another-operation", "test")
+    assert store.get(_OPERATION) is not None
+    assert store.is_cleanup_protected(_CHAT)
+    manager = RemoteChatCleanupManager(store_path=cleanup.path)
+    client = AsyncMock()
+
+    assert asyncio.run(manager.cleanup_due_chats(client=client)) == 0
+    assert not client.mock_calls
+    assert cleanup.get(record.account_key, _CHAT)["state"] == "pending"
+
+
+def test_paused_media_requires_explicit_resume_on_original_handle(stores, monkeypatch):
+    store, _, now = stores
+    _seed(store, protected=True)
+    assert store.finish_worker(
+        _OPERATION, worker_token="original", state="partial", phase="media_readback_paused",
+        verification_status="not_observed", error_code="READBACK_UNVERIFIED",
+    )
+    store.retire_worker(_OPERATION, "original")
+    now[0] += 120
+    assert not store.recoverable_media()
+    assert store.is_cleanup_protected(_CHAT)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(background, "_dispatch", dispatch)
+    record = store.get(_OPERATION)
+    asyncio.run(background.resume_media_worker(store, record))
+    dispatch.assert_awaited_once_with(store, record, "media_resume")
