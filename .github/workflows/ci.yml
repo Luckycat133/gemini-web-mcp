@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "agent/**", "codex/**"]
+    branches: [main, "agent/**", "codex/**", 'chore/refactor-redundancy-*']
   pull_request:
     branches: [main]
 
