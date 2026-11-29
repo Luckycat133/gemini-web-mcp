@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.8] - 2026-11-29
+
+### Fixed
+
+- Return one answer from unified `ask-gemini` without a duplicate JSON result. Preserve typed errors, grounding, retention evidence, and session or operation handles. Omit Gemini's trailing suggestion cards and automatically cleaned chat IDs from the visible reply.
+
 ## [0.24.7] - 2026-11-29
 
 ### Changed

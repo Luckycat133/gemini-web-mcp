@@ -152,10 +152,15 @@ async def _handshake(
             f"{command} representative call failed in {mode} mode: "
             f"is_error={representative.is_error}, result_type={representative.result_type}"
         )
-    if not isinstance(representative.structured_content, dict):
-        raise RuntimeError(f"{command} did not return MCP v2 structured content in {mode} mode")
-    if representative_name in {"create", "ask-gemini", "ask", "gemini_ask", "gemini_cleanup", "gemini_tasks"}:
+    if representative_name == "ask-gemini":
+        if representative.structured_content is not None or len(representative.content) != 1:
+            raise RuntimeError(f"{command} did not return exactly one ask-gemini text block in {mode} mode")
+        domain = (representative.content[0].meta or {}).get("domain_result")
+    else:
+        if not isinstance(representative.structured_content, dict):
+            raise RuntimeError(f"{command} did not return MCP v2 structured content in {mode} mode")
         domain = _structured_domain_result(representative.structured_content)
+    if representative_name in {"create", "ask-gemini", "ask", "gemini_ask", "gemini_cleanup", "gemini_tasks"}:
         error = domain.get("error") if domain else None
         expected_code = "AUTH_REQUIRED" if representative_name == "gemini_cleanup" else "INVALID_ARGUMENT"
         if not domain or domain.get("ok") is not False or not isinstance(error, dict) or error.get("code") != expected_code:

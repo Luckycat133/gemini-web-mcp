@@ -188,6 +188,10 @@
     <answer>Report the failed or unverified request and the observed account balance separately. Honor explicit retry timing; with unknown timing wait about 10 minutes or try off-peak. Recover pending or unverified work with its original handle or chat session. A confirmed failure can be retried once after waiting.</answer>
   </qa_pair>
   <qa_pair>
+    <question>Where should an agent read an ask-gemini answer and its typed evidence?</question>
+    <answer>Read the answer from the MCP text block and typed evidence from its _meta.domain_result. The unified tool returns no duplicate JSON answer. Preserve any session or operation handle that the reply includes.</answer>
+  </qa_pair>
+  <qa_pair>
     <question>What does a completed client background task with an ask-gemini TIMED_OUT result mean?</question>
     <answer>The call ended without a verified answer. The unified tool exposes it as a protocol error and preserves the structured timeout and diagnostic ID. It does not replay the timed-out request. Ordinary chat waits for Gemini without a generation deadline. An upstream timeout can still result in a tool error.</answer>
   </qa_pair>

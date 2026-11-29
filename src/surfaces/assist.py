@@ -7,6 +7,7 @@ keeping a second copy of request construction, parsing, or persistence.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
@@ -180,9 +181,13 @@ def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
     return message
 
 
+# Gemini appends these interactive suggestion cards after the visible reply.
+_TRAILING_FOLLOW_UPS = re.compile(r'(?:\s*<FollowUp label="[^"]*" query="[^"]*"\s*/>)+\s*$')
+
+
 def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
-    show_session_id: bool = False,
+    show_session_id: bool = False, compact: bool = False,
 ) -> list[TextContent]:
     if not result.ok:
         if session_id is None:
@@ -204,7 +209,6 @@ def _render_ask_response(
         "effective_model": result.data.effective_model,
         "observed_backend": observed_backend_from_response(result.data.response),
         "lifecycle": result.data.lifecycle,
-        "answer": evidence.answer,
         "grounding_state": evidence.grounding_state,
         "sources": evidence.sources,
         "observed_source_count": evidence.observed_source_count,
@@ -213,9 +217,23 @@ def _render_ask_response(
     }
     if session_id is not None:
         data["session_id"] = session_id
-    content = parse_response(result.data.response, model, text_override=display_text)
+    if not compact:
+        data["answer"] = evidence.answer
+    if compact:
+        display_text = _TRAILING_FOLLOW_UPS.sub("", display_text).rstrip()
+        missing_sources = [source.url for source in evidence.sources if source.url not in display_text]
+        if missing_sources:
+            display_text += "\n\nSources:\n" + "\n".join(f"- {url}" for url in missing_sources)
+    content = parse_response(
+        result.data.response, model, text_override=display_text,
+        show_remote_chat_id=not compact or result.data.lifecycle.retain_chat,
+    )
     if show_session_id:
-        content.append(TextContent(type="text", text=f"Session handle: {session_id}"))
+        handle = f"Session handle: {session_id}"
+        if compact:
+            content[0] = content[0].model_copy(update={"text": f"{content[0].text}\n\n{handle}".lstrip()})
+        else:
+            content.append(TextContent(type="text", text=handle))
     return attach_domain_result(content, result, data=data)
 
 
@@ -248,7 +266,7 @@ async def gemini_ask(
 async def _ask_text(
     prompt: str, *, model: str, thinking_level: str, retain_chat: bool,
     context: str | None = None, delete_after_seconds: int | None = None,
-    gem_id: str | None = None, learning_mode: str | None = None,
+    gem_id: str | None = None, learning_mode: str | None = None, compact: bool = False,
 ) -> list[TextContent]:
     if not prompt.strip():
         return domain_text(
@@ -276,7 +294,7 @@ async def _ask_text(
             include_temporary_argument=False,
         )
     )
-    return _render_ask_response(result, model)
+    return _render_ask_response(result, model, compact=compact)
 
 
 def _render_search_result(data: SearchOperationData) -> list[TextContent]:
@@ -355,14 +373,17 @@ def _render_understand_result(data: UnderstandOperationData) -> list[TextContent
     return [TextContent(type="text", text="\n\n".join(sections))]
 
 
-def _render_understand_response(result: DomainResult[UnderstandOperationData]) -> list[TextContent]:
+def _render_understand_response(
+    result: DomainResult[UnderstandOperationData], *, compact: bool = False,
+) -> list[TextContent]:
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
-    return attach_domain_result(
-        _render_understand_result(result.data),
-        result,
-        use_result_data=True,
-    )
+    content = _render_understand_result(result.data)
+    if compact:
+        data = result.to_dict()["data"]
+        data.pop("analysis", None)
+        return attach_domain_result(content, result, data=data)
+    return attach_domain_result(content, result, use_result_data=True)
 
 
 @mcp.tool(annotations=MUTATES_REMOTE)
@@ -531,7 +552,7 @@ async def _ask_session(
     message: str, *, session_id: str | None, model: str, thinking_level: str,
     retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
     gem_id: str | None = None, learning_mode: str | None = None,
-    files: tuple[str, ...] = (),
+    files: tuple[str, ...] = (), compact: bool = False,
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -559,7 +580,7 @@ async def _ask_session(
         # caller even if sending fails after creating the session.
         result = result_from_exception(error, logger=logger, operation="gemini_ask")
     display_model = result.data.requested_model if result.data is not None else model
-    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created)
+    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created, compact=compact)
 
 
 async def _handle_research_report_action(
@@ -716,7 +737,7 @@ def _normalize_understand_inputs(items: list[str | UnderstandInput]) -> tuple[Un
 
 
 def register_lean_assist_tools(server: MCPServer) -> None:
-    @server.tool(name="ask-gemini", annotations=MUTATES_REMOTE)
+    @server.tool(name="ask-gemini", annotations=MUTATES_REMOTE, structured_output=False)
     @domain_error_boundary("ask-gemini", logger)
     async def ask_gemini(
         prompt: str,
@@ -734,8 +755,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         Defaults to model="hydrogen" and thinking_level="medium". Pass `inputs`
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
-        use `session_id` on follow-ups. Chat waits for Gemini by default.
-        Notebook background work defaults to 600s. Chats auto-clean unless `retain_chat=true`.
+        use `session_id` on follow-ups. Chat waits for Gemini; Notebook Chat returns
+        an operation handle. Chats auto-clean unless `retain_chat=true`.
         """
         cleaned_inputs = inputs or None
         in_session = start_session or session_id is not None
@@ -784,7 +805,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 retain_chat=retain_chat,
                 delete_after_seconds=None,
                 recover_only=False,
-                files=tuple(session_files),
+                files=tuple(session_files), compact=True,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -801,7 +822,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 )
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-            return _render_understand_response(understand_result)
+            return _render_understand_response(understand_result, compact=True)
 
         if notebook_ids:
             response = await _ask_notebook(
@@ -818,6 +839,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
 
         response = await _ask_text(
             prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
+            compact=True,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
         return response

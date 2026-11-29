@@ -251,7 +251,7 @@ def test_lean_research_rejects_legacy_modes_before_submission(monkeypatch, legac
 
 def test_function_ask_keeps_plain_hydrogen_medium_and_observed_grounding(monkeypatch):
     reply = SimpleNamespace(
-        text="synthetic answer", citations=[{"url": "https://source.example/", "title": "Source"}],
+        text='synthetic answer\n\n<FollowUp label="More?" query="Next question" />', citations=[{"url": "https://source.example/", "title": "Source"}],
         metadata=["c_test", "r_test"], rcid="rc_test", images=[], videos=[], media=[],
     )
     generate = AsyncMock(return_value=DomainResult.success(
@@ -261,8 +261,12 @@ def test_function_ask_keeps_plain_hydrogen_medium_and_observed_grounding(monkeyp
     async def run():
         async with Client(function.mcp, mode="auto", cache=None) as client:
             return await client.call_tool("ask-gemini", {"prompt": "Use the web to find a source."})
-    result = domain_result_from_call(asyncio.run(run()))
-    assert result["ok"] and result["data"]["answer"] == "synthetic answer"
+    wire_result = asyncio.run(run())
+    assert wire_result.structured_content is None
+    assert len(wire_result.content) == 1
+    assert wire_result.content[0].text == "synthetic answer\n\nSources:\n- https://source.example/"
+    result = domain_result_from_call(wire_result)
+    assert result["ok"] and "answer" not in result["data"]
     assert result["data"]["grounding_state"] == "grounded"
     assert result["data"]["sources"][0]["url"] == "https://source.example/"
     assert "session_id" not in result["data"]
@@ -288,8 +292,11 @@ def test_function_understand_routes_mixed_inputs_and_retention_to_shared_underst
                 ],
                 "retain_chat": True,
             })
-    result = domain_result_from_call(asyncio.run(run()))
-    assert result["ok"] and result["data"]["analysis"] == "Compared [image] and [note]."
+    wire_result = asyncio.run(run())
+    assert wire_result.structured_content is None
+    assert wire_result.content[0].text.startswith("Compared [image] and [note].")
+    result = domain_result_from_call(wire_result)
+    assert result["ok"] and "analysis" not in result["data"]
     assert [(item["id"], item["outcome"]) for item in result["data"]["inputs"]] == [
         ("image", "analyzed"), ("note", "analyzed"),
     ]

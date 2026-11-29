@@ -4,7 +4,7 @@ description: "Use this skill when an agent should extend itself with Gemini Web:
 license: MIT-0
 compatibility: "Requires Python 3.11+ and a connected `gemini-web-mcp` server. The unified server exposes 8 verb-object tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`); `gemini-web-cli` handles account administration. Full compatibility catalogs (`function-full` / `account-full`) remain supported internally. Media completion requires verified artifacts. Live calls require Gemini Web account Cookies."
 metadata:
-  version: "0.24.7"
+  version: "0.24.8"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -73,6 +73,7 @@ When generating media, pass that file or URI to the next relevant tool rather th
 `generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` return an `operation_id` immediately by default. Use positive `wait_seconds` for progress while observing or recover via `get-operation(operation_id=...)` with the same handle. Cancellation is not available. Task confirmation cards auto-approve by default across MCP and Web UI Tasks (`GEMINI_TASK_AUTO_APPROVE=false` opts out). See [operations.md](references/operations.md) and [workflows.md](references/workflows.md).
 
 - Transient transport blips and expired browser Cookies auto-recover before failing.
+- Read the `ask-gemini` answer from the text block and optional typed evidence from `_meta.domain_result`.
 - `ask-gemini` waits for ordinary chat, mixed input, and session replies without a generation deadline. Notebook-backed Chat and other durable generators return a handle immediately by default. `wait_seconds` only controls how long a tool call observes that same operation.
 - On `RATE_LIMITED` or `UPSTREAM_LIMIT_EXCEEDED`, use `check-quota` to verify the 5-hour and weekly balances. Report which limit was actually observed. Honor `meta.details.retry_after_seconds` and its source. If the retry time is unknown, wait about 10 minutes or try during off-peak hours. Retry a confirmed failure at most once after waiting. For pending or unverified work, use `get-operation` with the original handle or recover the original chat session. `check-quota` retries initialization once after a known local browser-probe cooldown.
 

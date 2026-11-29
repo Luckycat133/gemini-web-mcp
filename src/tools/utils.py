@@ -110,6 +110,7 @@ def parse_response(
     model: str = "flash",
     text_override: Optional[str] = None,
     image_items: Optional[list] = None,
+    *, show_remote_chat_id: bool = True,
 ) -> List[TextContent]:
     """解析 Gemini 响应，提取文本、图片、视频、音乐"""
     result_parts = []
@@ -144,7 +145,7 @@ def parse_response(
             result_parts.append(info)
 
     remote_chat_id = extract_remote_chat_id(response)
-    if remote_chat_id:
+    if show_remote_chat_id and remote_chat_id:
         result_parts.append(f"\n\nRemote chat ID: {remote_chat_id}")
 
     return [TextContent(type="text", text="".join(result_parts))]

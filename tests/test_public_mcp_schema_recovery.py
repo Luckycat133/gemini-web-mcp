@@ -30,7 +30,7 @@ CASES = {
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mode):
+def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, mode):
     accepted = DomainResult.success(LongOperationData(
         operation="synthetic", state=OperationState.ACCEPTED, operation_id=HANDLE,
     ), operation_state=OperationState.ACCEPTED)
@@ -68,9 +68,8 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                 if name.startswith(("run-", "generate-")):
                     assert properties["wait_seconds"]["default"] == 0
                 Draft202012Validator.check_schema(current.input_schema)
-                Draft202012Validator.check_schema(current.output_schema)
+                assert (current.output_schema is None) == (name == "ask-gemini")
                 input_validator = Draft202012Validator(current.input_schema)
-                output_validator = Draft202012Validator(current.output_schema)
                 input_validator.validate(valid)
                 with pytest.raises(ValidationError):
                     input_validator.validate(invalid)
@@ -81,9 +80,17 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                 assert stubs[name].await_count == previous
                 result = await client.call_tool(name, valid)
                 assert not result.is_error
-                output_validator.validate(result.structured_content)
-                with pytest.raises(ValidationError):
-                    output_validator.validate({"result": [{"type": "text"}]})
+                if current.output_schema is None:
+                    assert result.structured_content is None
+                    assert len(result.content) == 1
+                    assert result.content[0].text == "synthetic answer"
+                    assert "answer" not in domain_result_from_call(result)["data"]
+                else:
+                    Draft202012Validator.check_schema(current.output_schema)
+                    output_validator = Draft202012Validator(current.output_schema)
+                    output_validator.validate(result.structured_content)
+                    with pytest.raises(ValidationError):
+                        output_validator.validate({"result": [{"type": "text"}]})
                 assert domain_result_from_call(result)["ok"] is (name != "get-operation")
                 assert stubs[name].await_count == previous + 1
 
@@ -105,7 +112,7 @@ def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, 
             assert rejected.is_error
             generate.assert_not_awaited()
             result = await client.call_tool("ask-gemini", arguments)
-            Draft202012Validator(ask.output_schema).validate(result.structured_content)
+            assert ask.output_schema is None and result.structured_content is None
             return result
 
     result = asyncio.run(run())
@@ -193,7 +200,7 @@ def test_expired_session_auth_keeps_original_handle_and_does_not_restart(monkeyp
             listed = await client.list_tools()
             tool = next(tool for tool in listed.tools if tool.name == "ask-gemini")
             result = await client.call_tool(tool.name, {"prompt": "synthetic", "session_id": "synthetic-session"})
-            Draft202012Validator(tool.output_schema).validate(result.structured_content)
+            assert tool.output_schema is None and result.structured_content is None
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 

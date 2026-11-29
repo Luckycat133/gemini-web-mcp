@@ -142,7 +142,7 @@ def test_tool_list_and_schema_golden_matches_v2_baseline():
     assert actual == expected
     for tools in actual["surfaces"].values():
         assert tools
-        assert all(tool["output_schema_sha256"] is not None for tool in tools)
+        assert all((tool["output_schema_sha256"] is None) == (tool["name"] == "ask-gemini") for tool in tools)
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
