@@ -163,13 +163,7 @@ def _build_research_service() -> ResearchService:
 _research_service = _build_research_service()
 
 
-def _invalid_argument(message: str) -> DomainResult[None]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-    )
+_invalid_argument = DomainResult[None].input_rejected
 
 
 def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
@@ -483,8 +477,7 @@ async def gemini_research(
             operation_id=operation_id,
         )
     if not query.strip():
-        result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query must not be blank.",
-                                      verification_status="input_rejected")
+        result = DomainResult.input_rejected("query must not be blank.", suggested_action=None)
     elif background:
         from ..services.background import submit_research
         result = await submit_research(request)

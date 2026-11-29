@@ -229,11 +229,9 @@ async def read_chat_result(
     """Read and normalize one history record into a stable typed payload."""
     normalized_chat_id = str(chat_id or "").strip()
     if not normalized_chat_id:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        return DomainResult.input_rejected(
             "chat_id is required.",
             suggested_action="Provide the chat ID returned by a history listing.",
-            verification_status="input_rejected",
         )
     if not hasattr(client, "read_chat"):
         return DomainResult.failure(
@@ -278,11 +276,9 @@ async def search_chats_result(
     """Search one source page and expose the same typed contract to both adapters."""
     needle = str(query or "").strip()
     if not needle:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        return DomainResult.input_rejected(
             "query is required.",
             suggested_action="Provide a title, chat ID, role, or turn-text fragment to search for.",
-            verification_status="input_rejected",
         )
     if scan_turns and not hasattr(client, "read_chat"):
         return DomainResult.failure(
@@ -391,11 +387,9 @@ async def export_chat_result(
     """Read one chat export and normalize its optional metadata once for both adapters."""
     normalized_chat_id = str(chat_id or "").strip()
     if not normalized_chat_id:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        return DomainResult.input_rejected(
             "chat_id is required.",
             suggested_action="Provide the chat ID returned by a history listing or search.",
-            verification_status="input_rejected",
         )
     if not hasattr(client, "read_chat"):
         return DomainResult.failure(
@@ -471,11 +465,9 @@ async def delete_chat_result(
     """Request deletion and distinguish accepted work from positive read-back evidence."""
     normalized_chat_id = str(chat_id or "").strip()
     if not normalized_chat_id:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        return DomainResult.input_rejected(
             "chat_id is required.",
             suggested_action="Provide the chat ID returned by a history listing or search.",
-            verification_status="input_rejected",
         )
     if not hasattr(client, "delete_chat"):
         return DomainResult.failure(

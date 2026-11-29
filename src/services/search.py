@@ -353,13 +353,7 @@ def _is_http_url(url: str) -> bool:
 
 
 def _input_rejected(message: str) -> DomainResult[SearchOperationData]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-        details={"service": "search"},
-    )
+    return DomainResult.input_rejected(message, details={"service": "search"})
 
 
 def _search_failure(

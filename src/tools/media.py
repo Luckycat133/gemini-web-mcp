@@ -20,7 +20,7 @@ from ..client_wrapper import (
     schedule_remote_chat_cleanup_from_response,
 )
 from ..constants import resolve_media_request
-from ..domain import Artifact, ArtifactKind, ArtifactResultData, ArtifactState, DomainErrorCode, DomainResult
+from ..domain import Artifact, ArtifactKind, ArtifactResultData, ArtifactState, DomainResult
 from ..services.music_recovery import (
     fetch_music_media_from_chat as _fetch_music_media_from_chat,
     media_from_music_card as _media_from_music_card,  # noqa: F401 - compatibility import
@@ -296,11 +296,9 @@ def _finalize_media_content(
 
 def _invalid_image_response(image_error: str | None) -> list[TextContent]:
     return domain_text(
-        DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        DomainResult.input_rejected(
             image_error or "Invalid image path.",
             suggested_action="Correct the image path and retry.",
-            verification_status="input_rejected",
         ),
         f"❌ {image_error}",
     )
@@ -308,11 +306,9 @@ def _invalid_image_response(image_error: str | None) -> list[TextContent]:
 
 def _invalid_media_argument(message: str) -> list[TextContent]:
     return domain_text(
-        DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        DomainResult.input_rejected(
             message,
             suggested_action="Correct the media request and retry.",
-            verification_status="input_rejected",
         ),
         f"❌ {message}",
     )

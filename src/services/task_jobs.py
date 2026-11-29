@@ -631,9 +631,9 @@ async def read_task_operation(
     workflow = "Notebook Chat" if notebook_chat else "Task"
     operation_id = getattr(record, "operation_id", "") or ""
     if not isinstance(operation_id, str) or not operation_id.strip():
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT, "operation_id must not be blank.",
-            verification_status="input_rejected",
+        return DomainResult.input_rejected(
+            "operation_id must not be blank.",
+            suggested_action=None,
         )
     if not operation_account_matches(record):
         return _task_account_mismatch()

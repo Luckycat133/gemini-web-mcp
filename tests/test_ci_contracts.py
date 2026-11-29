@@ -272,8 +272,8 @@ def test_live_canary_is_opt_in_offline_separated_and_reports_drift_to_one_issue(
     assert "vars.GEMINI_LIVE_CANARY_DEDICATED_ACCOUNT == 'true'" in workflow
     assert "inputs.run_live == true" in workflow
     assert "--allow-live-account" in workflow
-    assert "actions/upload-artifact@v7" in workflow
-    assert "actions/github-script@v9" in workflow
+    assert re.search(r"(?m)^\s*(?:- )?uses: actions/upload-artifact@[0-9a-f]{40} # v7$", workflow)
+    assert re.search(r"(?m)^\s*(?:- )?uses: actions/github-script@[0-9a-f]{40} # v9$", workflow)
     assert 'const title = "[live-canary] Gemini Web compatibility drift"' in workflow
     assert "issues.createComment" in workflow
     assert "issues.create" in workflow

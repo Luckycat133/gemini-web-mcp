@@ -165,6 +165,25 @@ class DomainResult(Generic[T]):
         )
 
     @classmethod
+    def input_rejected(
+        cls,
+        message: str,
+        *,
+        data: T | None = None,
+        suggested_action: str | None = "Correct the arguments and retry.",
+        details: Mapping[str, Any] | None = None,
+    ) -> DomainResult[T]:
+        """Report a local argument rejection while preserving service-specific evidence."""
+        return cls.failure(
+            DomainErrorCode.INVALID_ARGUMENT,
+            message,
+            data=data,
+            suggested_action=suggested_action,
+            verification_status="input_rejected",
+            details=details,
+        )
+
+    @classmethod
     def failure(
         cls,
         code: DomainErrorCode,

@@ -1407,13 +1407,7 @@ class null_scope:
 
 
 def _input_rejected(message: str) -> DomainResult[LongOperationData]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-        details={"service": "research"},
-    )
+    return DomainResult.input_rejected(message, details={"service": "research"})
 
 
 def _capability_unavailable(request: ResearchRequest) -> DomainResult[LongOperationData]:

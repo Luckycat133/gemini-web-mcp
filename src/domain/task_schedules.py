@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
+from .web_tasks import truncate_text
+
 
 # --------------------------------------------------------------------------- status constants
 
@@ -44,9 +46,6 @@ MAX_SCHEDULE_GET_CHARS = 4000
 MAX_SCHEDULE_TITLE_LENGTH = 256
 MAX_SCHEDULE_INSTRUCTIONS_LENGTH = 16000
 MAX_SCHEDULE_ID_LENGTH = 256
-
-_TRUNCATION_INDICATOR = "…"  # keeps every preview within its limit
-
 
 class TaskScheduleTransportError(Exception):
     """Transport callback reported a mutation dispatch outcome.
@@ -352,19 +351,6 @@ def build_update_spec(
         "starts_at": starts_at,
         "ends_at": ends_at,
     }
-
-
-def truncate_text(text: str, limit: int) -> tuple[str, bool]:
-    """Return ``text`` truncated to at most ``limit`` characters.
-
-    When truncated, the truncation indicator is appended and the result never
-    exceeds ``limit`` characters. The flag reports whether truncation
-    happened.
-    """
-    if len(text) <= limit:
-        return text, False
-    keep = max(0, limit - len(_TRUNCATION_INDICATOR))
-    return text[:keep] + _TRUNCATION_INDICATOR, True
 
 
 # --------------------------------------------------------------------------- domain types

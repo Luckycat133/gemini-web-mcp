@@ -334,13 +334,7 @@ def _error_text(e: Exception, tool_name: str) -> list[TextContent]:
     return [TextContent(type="text", text=f"Error: {e}")]
 
 
-def _invalid_argument_result(message: str) -> DomainResult[None]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-    )
+_invalid_argument_result = DomainResult[None].input_rejected
 
 
 def _session_not_found_result() -> DomainResult[None]:

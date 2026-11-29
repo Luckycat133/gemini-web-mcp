@@ -183,12 +183,10 @@ class UnderstandService:
                 prepared.append(contribution)
 
         if not prepared:
-            return DomainResult.failure(
-                DomainErrorCode.INVALID_ARGUMENT,
+            return DomainResult.input_rejected(
                 "No usable inputs were provided; every input was skipped.",
                 data=UnderstandOperationData(task=task, inputs=tuple(outcomes), requested_model=request.model),
                 suggested_action="Fix the reported inputs (paths, URLs, or text) and retry.",
-                verification_status="input_rejected",
                 details=_operation_details(outcomes),
             )
 
@@ -576,13 +574,7 @@ def _understand_failure(
 
 
 def _input_rejected(message: str) -> DomainResult[UnderstandOperationData]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-        details={"service": "understanding"},
-    )
+    return DomainResult.input_rejected(message, details={"service": "understanding"})
 
 
 def _kind_label(kind: UnderstandInputKind | str) -> str:

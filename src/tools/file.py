@@ -23,7 +23,6 @@ from ..domain import (
     ArtifactState,
     CleanupObservation,
     CleanupState,
-    DomainErrorCode,
     DomainResult,
     DomainWarning,
 )
@@ -213,12 +212,10 @@ def _invalid_analysis_input_response(
         media_type=media_type,
     )
     return domain_text(
-        DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        DomainResult.input_rejected(
             error_message,
             data=data,
             suggested_action=suggested_action,
-            verification_status="input_rejected",
         ),
         f"❌ {error_message}",
         use_result_data=True,
