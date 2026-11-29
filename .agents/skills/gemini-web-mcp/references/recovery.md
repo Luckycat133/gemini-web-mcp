@@ -7,14 +7,14 @@ Load this reference only when a normal workflow cannot continue.
 The Skill is instructions, not an MCP server installation. First run the credential-free preflight from a trusted source checkout or reviewed Git revision:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
 ```
 
 Connect `gemini-web-mcp` for Chat, Task, media and Research or `python -I -m src.surfaces.account` for existing conversation and resource management. In Codex, run only the command for the surface the task needs.
 
 ```bash
-codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 gemini-web-mcp
-codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 python -I -m src.surfaces.account
+codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 gemini-web-mcp
+codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.surfaces.account
 ```
 
 Use `codex mcp list` to confirm the entry. To load the prior catalog for an advanced workflow, configure an independent `python -I -m src.server` entry with `GEMINI_TOOLS=function-full` or `account-full`. Assist, compact and other legacy profiles remain available.

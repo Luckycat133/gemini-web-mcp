@@ -110,10 +110,10 @@ ClawHub 上的运行 skill 包按 MIT-0 分发；MCP 服务器源码和仓库开
 安装 [uv](https://docs.astral.sh/uv/) 后运行：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.onboarding
 ```
 
-这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。安装源已固定到 0.24.4 的 commit SHA。
+这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。安装源已固定到 0.24.5 的 commit SHA。
 
 ### 1. 使用已有 Chrome 会话
 
@@ -133,7 +133,7 @@ Chrome 已登录 [Gemini](https://gemini.google.com) 时，使用下面带 `[all
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0",
         "gemini-web-mcp"
       ]
     }
@@ -149,7 +149,7 @@ Codex、Claude Desktop、Claude Code 和 VS Code 的完整可复制配置见
 ```bash
 git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
-git checkout --detach 8fc28e44a50368da005a52e974288fcb23a2c604
+git checkout --detach bc6a42839a068496cf1b1b0e82567282757a77b0
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all,dev]"

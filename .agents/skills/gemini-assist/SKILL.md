@@ -51,7 +51,7 @@ The following table describes the five-tool assist compatibility server; on the 
 The dedicated assistance entrypoint is `python -I -m src.surfaces.assist`; the MCP server name is `gemini_assist_mcp`.
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 python -I -m src.surfaces.assist
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@bc6a42839a068496cf1b1b0e82567282757a77b0 python -I -m src.surfaces.assist
 ```
 
 The catalog is exactly five tools: `gemini_ask`, `gemini_search`, `gemini_understand_image`, `gemini_understand`, and `gemini_research`.
