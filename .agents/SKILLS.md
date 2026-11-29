@@ -11,7 +11,7 @@ Load only the Skill whose trigger matches the current task. A Skill may be reuse
 | `gemini-web-mcp` | Runtime compatibility router for Gemini Web MCP workflows (chat, search, understanding, Deep Research, media, Task, account) |
 | `gemini-assist` | Focused runtime Skill for pure assistance, grounded search, image/mixed-input understanding, and async Deep Research (`python -I -m src.surfaces.assist`) |
 | `gemini-web-mcp-development` | Implemented versus target MCP surfaces; focused shared-service, package and live-evidence checks |
-| `github-actions` | CI, canary, and release workflows |
+| [github-actions](skills/github-actions/SKILL.md) | CI, canary, and release workflows |
 | `managing-python-dependencies` | Python environment and dependency changes |
 | `architecture-patterns` | Opt-in boundaries for MCP and external-service architecture |
 | `python-packaging` | Python package metadata, builds, and distribution checks |
@@ -31,3 +31,15 @@ Load only the Skill whose trigger matches the current task. A Skill may be reuse
 Start with the project-specific skill above for product/data/runtime work; load
 UI, testing or architecture specialists only when that narrower task needs them.
 The source maps record an inspection date, not a new runtime or deployment pass.
+
+## Bundled GitHub Actions references
+
+The community `github-actions` 1.0.0 skill card uses an older `artifact/`
+layout. Keep that source unchanged; use these existing sibling documents:
+[setup](skills/github-actions/setup.md),
+[workflow patterns](skills/github-actions/workflow-patterns.md),
+[security](skills/github-actions/security-model.md),
+[debugging](skills/github-actions/debugging-playbook.md),
+[releases](skills/github-actions/release-patterns.md), and
+[performance](skills/github-actions/performance-tuning.md).
+The [Skill entry](skills/github-actions/SKILL.md) also lists the correct paths.

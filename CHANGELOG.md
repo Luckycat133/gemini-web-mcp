@@ -9,6 +9,14 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-11-29
+
+### Security
+
+- Require Pillow 13 for image and browser-control extras to include the upstream
+  decoder security fixes; retain the existing Python 3.11 minimum.
+- Run CodeQL on the maintained Gemini refactor branches as well as mainline.
+
 ## [0.24.4] - 2026-11-29
 
 ### Fixed

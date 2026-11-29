@@ -6,7 +6,7 @@ metadata:
   author: Luckycat133
   project: gemini-web-mcp
   scope: development
-  version: "0.24.4"
+  version: "0.24.5"
 ---
 
 # Gemini Web MCP Development

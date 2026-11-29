@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-11-29
+
+### Security
+
+- Require patched Pillow 13 in image and browser-control extras while retaining Python 3.11 support and existing tool contracts.
+- Include maintained refactor branches in CodeQL and provide project-owned navigation for bundled community references.
+
 ## [0.24.4] - 2026-11-29
 
 ### Fixed

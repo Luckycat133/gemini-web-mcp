@@ -221,7 +221,7 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 
 - `state=remote`：响应含可用 URI，但尚未验证远端内容；artifact 的 verification 是 `unverified`。
 - `state=local`：本地文件存在且非零；记录大小和可推断的 MIME，尺寸和时长在探针可用时填写。
-- 后台图片生成和编辑需要 `[image]` 或 `[all]` 提供的 Pillow。下载内容必须通过图像容器检查和像素解码才会标记为已验证。下载损坏时保留原对话保护，可在同一操作上恢复。
+- 后台图片生成和编辑需要 `[image]` 或 `[all]` 提供的 Pillow 13（含解码器安全修复，安装范围 `>=13.0.0,<14`）。下载内容必须通过图像容器检查和像素解码才会标记为已验证。下载损坏时保留原对话保护，可在同一操作上恢复。
 - `state=queued`：上游明确返回 pending/processing/queued 等状态，操作结果仍为 `ok=true`、
   `operation_state=queued`。
 - `state=empty`：请求完成但没有可用产物，返回 `ARTIFACT_NOT_RETURNED`，不把普通文本当作媒体成功。
