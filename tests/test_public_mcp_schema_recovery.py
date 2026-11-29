@@ -76,7 +76,7 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                 assert "fixture-private-marker" not in str(bad_result)
                 assert stubs[name].await_count == previous
                 result = await client.call_tool(name, valid)
-                assert not result.is_error
+                assert result.is_error is (name == "get-operation")
                 output_validator.validate(result.structured_content)
                 with pytest.raises(ValidationError):
                     output_validator.validate({"result": [{"type": "text"}]})

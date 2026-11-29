@@ -147,7 +147,8 @@ async def _handshake(
             server_name = client.server_info.name if client.server_info is not None else None
 
     _require_exact_tool_contract(command, expected_tools, actual_tools)
-    if representative.is_error or representative.result_type != "complete":
+    expected_error = representative_name == "ask-gemini"
+    if representative.is_error != expected_error or representative.result_type != "complete":
         raise RuntimeError(
             f"{command} representative call failed in {mode} mode: "
             f"is_error={representative.is_error}, result_type={representative.result_type}"

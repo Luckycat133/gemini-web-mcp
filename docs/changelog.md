@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.6] - 2026-11-29
+
+### Fixed
+
+- Mark failed domain results from the eight public MCP tools with `isError=true`, preserving their original text, metadata and structured output. Successful pending operations and legacy profiles retain their existing behavior. Backported the error-flag adapter from development commit `b979d578` without its reply-format or generation-timeout changes.
+- Verify authentication/input failures and accepted operations over real modern and legacy stdio using isolated synthetic services, without accessing credentials or calling Gemini.
+
 ## [0.24.5] - 2026-11-29
 
 ### Security

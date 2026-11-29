@@ -101,9 +101,12 @@ class MCPServer(SDKMCPServer):
     at the project-owned SDK boundary while still allowing explicit opt-out.
     """
 
-    def __init__(self, *args: Any, strict_arguments: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, strict_arguments: bool = False, domain_failures_as_tool_errors: bool = False, **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._strict_arguments = strict_arguments
+        self._domain_failures_as_tool_errors = domain_failures_as_tool_errors
 
     async def list_tools(self) -> list[Tool]:
         tools = [_compact_content_output(tool) for tool in await super().list_tools()]
@@ -129,6 +132,12 @@ class MCPServer(SDKMCPServer):
             if not Draft202012Validator(schema).is_valid(arguments):
                 raise ToolError("Invalid tool arguments. Use the advertised input schema.")
         result = await super().call_tool(name, arguments, context)
+        if self._domain_failures_as_tool_errors and isinstance(result, CallToolResult) and result.content:
+            first = result.content[0]
+            if isinstance(first, TextContent):
+                domain = (first.meta or {}).get("domain_result")
+                if isinstance(domain, dict) and domain.get("ok") is False:
+                    result = result.model_copy(update={"is_error": True})
         if (tool is not None and tool.output_schema is not None and isinstance(result, CallToolResult)
                 and not result.is_error and not Draft202012Validator(tool.output_schema).is_valid(
                     result.structured_content,
