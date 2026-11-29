@@ -38,6 +38,7 @@ from ..domain import (
     result_from_exception,
 )
 from ..infrastructure.account_identity import operation_account_matches
+from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from ..infrastructure.rpc_contracts import execute_contract, get_contract
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
@@ -381,7 +382,7 @@ class ResearchService:
                     failure_phase=start.failure_phase,
                 )
         else:
-            state = (OperationState.COMPLETED if _has_ready_research_document(start.start_output)
+            state = (OperationState.COMPLETED if has_ready_research_report(start.start_output)
                      else operation_state_from_upstream(getattr(start.start_output, "state", None)))
             if state is OperationState.COMPLETED:
                 document = getattr(start.start_output, "deep_research_document", None)
@@ -412,7 +413,7 @@ class ResearchService:
                 data=result.data,
                 verification_status="operation_not_persisted",
             )
-        if start.error is None and start.timed_out is None and _has_ready_research_document(start.start_output):
+        if start.error is None and start.timed_out is None and has_ready_research_report(start.start_output):
             from .operations import OperationService
             current = store.get(operation_id)
             if current is None:
@@ -536,7 +537,7 @@ class ResearchService:
                 )
             if not operation_account_matches(record):
                 return original
-            state = (OperationState.COMPLETED if _has_ready_research_document(output)
+            state = (OperationState.COMPLETED if has_ready_research_report(output)
                      else operation_state_from_upstream(getattr(output, "state", None)))
             if getattr(output, "timeout_during_start", False):
                 state = OperationState.PARTIAL
@@ -922,7 +923,7 @@ async def run_deep_research_start_phase(
         # do not synthesize a plan or submit a confirmation.
         output = getattr(chat, "last_output", None) if chat is not None else None
         if (phase == "plan" and _safe_research_failure_reason(error) in {"plan_missing", "research_no_output", "no_output"}
-                and _has_ready_research_document(output)):
+                and has_ready_research_report(output)):
             try:
                 if checkpoint is not None:
                     checkpointed_chat_id = checkpoint(None, chat, output)
@@ -957,12 +958,6 @@ async def run_deep_research_start_phase(
             except Exception:
                 logger.exception("Research cleanup backstop could not be registered")
     return DeepResearchStart(chat, plan, start_output, start_attempted=start_attempted)
-
-
-def _has_ready_research_document(response: Any) -> bool:
-    document = getattr(response, "deep_research_document", None)
-    content = getattr(document, "content", None)
-    return bool(getattr(document, "ready", False)) and isinstance(content, str) and bool(content.strip())
 
 
 def research_thinking_scope(
@@ -1246,7 +1241,7 @@ async def create_deep_research_plan(client: Any, query: str, chat: Any, model: A
             if is_research_refusal_reply(preview):
                 raise _ResearchPlanRejectedError(cid=cid, message=preview) from None
         if (cid and _safe_research_failure_reason(e) in {"plan_missing", "no_output", "research_no_output"}
-                and not _has_ready_research_document(last_output)):
+                and not has_ready_research_report(last_output)):
             try:
                 recovered = await read_existing_research_plan(client, cid)
                 if isinstance(recovered, _ResearchPlanRejection):

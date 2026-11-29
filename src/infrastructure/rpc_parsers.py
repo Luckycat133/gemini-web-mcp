@@ -10,6 +10,7 @@ import logging
 from typing import Any, Callable, Literal, Mapping
 
 from ..domain.conversations import is_valid_remote_chat_id
+from .response_fields import format_timestamp as _format_timestamp
 from .rpc_contracts import GRAPHQL_READ_CONTRACTS, GraphQLReadContract, RPCContract, get_contract
 from .task_confirmation import native_confirmation_card, parse_confirmation_replies
 from .task_setup import parse_app_setup_card
@@ -129,12 +130,6 @@ def summarize_rpc_response(response_text: str, rpc_id: str) -> dict[str, Any]:
         "body_count": len(envelope.bodies),
         "reject_code": envelope.reject_code,
     }
-
-
-def _format_timestamp(timestamp: object) -> str:
-    if not isinstance(timestamp, (int, float)) or timestamp <= 0:
-        return ""
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _truncate(value: object, max_chars: int) -> str:

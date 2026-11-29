@@ -7,12 +7,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import inspect
 import sqlite3
-from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, OperationState
 from ..infrastructure.account_identity import current_account_key
 from ..infrastructure.rpc_contracts import execute_contract, get_contract
+from ..infrastructure.response_fields import format_timestamp as format_timestamp
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 
 
@@ -69,13 +69,6 @@ class _AccountReadClient:
 
 def bind_account_read_client(client: Any) -> Any:
     return _AccountReadClient(client) if _read_account.get() else client
-
-
-
-def format_timestamp(timestamp: object) -> str:
-    if not isinstance(timestamp, (int, float)) or timestamp <= 0:
-        return ""
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def conversation_history_payload(

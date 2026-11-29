@@ -13,6 +13,7 @@ from typing import Any
 from pathlib import Path
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS
+from .infrastructure.response_fields import response_chat_id
 from .infrastructure.cleanup_store import CleanupStore
 from .infrastructure.account_identity import account_matches, current_account_key
 from .domain import (
@@ -48,23 +49,7 @@ class CleanupTask:
 
 
 def extract_remote_chat_id(obj: Any) -> str | None:
-    """从 Gemini response/chat/session 对象中提取远端 chat id。
-
-    注意：src/tools/utils.py 有同名函数，两者实现必须保持一致。
-    此处保留本地副本是为了避免 remote_chat_cleanup_manager → tools.utils →
-    tools.__init__ → client_wrapper 的循环导入。详见 P1-dedup 决策记录。
-    """
-    cid = getattr(obj, "cid", None)
-    if isinstance(cid, str) and cid.startswith("c_"):
-        return cid
-
-    metadata = getattr(obj, "metadata", None)
-    if isinstance(metadata, list) and metadata:
-        cid = metadata[0]
-        if isinstance(cid, str) and cid.startswith("c_"):
-            return cid
-
-    return None
+    return response_chat_id(obj)
 
 
 class RemoteChatCleanupManager:

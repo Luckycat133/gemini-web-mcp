@@ -29,6 +29,7 @@ from ..domain import (
     OperationState,
     result_from_exception,
 )
+from ..infrastructure.response_fields import response_chat_id as response_chat_id
 
 
 def artifact_id(
@@ -49,18 +50,6 @@ def artifact_id(
         identity = f"fallback:{source_chat_id or ''}:{title or ''}:{ordinal}"
     digest = hashlib.sha256(f"{kind.value}|{identity}".encode()).hexdigest()[:24]
     return f"artifact_{digest}"
-
-
-def response_chat_id(response: Any) -> str | None:
-    cid = getattr(response, "cid", None)
-    if isinstance(cid, str) and cid.startswith("c_"):
-        return cid
-    metadata = getattr(response, "metadata", None)
-    if isinstance(metadata, list) and metadata:
-        cid = metadata[0]
-        if isinstance(cid, str) and cid.startswith("c_"):
-            return cid
-    return None
 
 
 def observed_backend_from_response(response: Any) -> str | None:

@@ -39,6 +39,7 @@ from ..domain import (
     OperationState,
     new_operation_id,
 )
+from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.account_identity import operation_account_matches
 from ..services import (
@@ -174,9 +175,9 @@ def register_research_tools(mcp: MCPServer):
         chat, plan, start_output = start.chat, start.plan, start.start_output
 
         if not wait_for_completion:
-            state = (OperationState.COMPLETED if _has_ready_research_report(start_output)
+            state = (OperationState.COMPLETED if has_ready_research_report(start_output)
                      else _operation_state_from_upstream(getattr(start_output, "state", None)))
-            if state is OperationState.COMPLETED and not _has_ready_research_report(start_output):
+            if state is OperationState.COMPLETED and not has_ready_research_report(start_output):
                 state = OperationState.PARTIAL
             status = SimpleNamespace(
                 state=state.value,
@@ -235,7 +236,7 @@ def register_research_tools(mcp: MCPServer):
             )
 
         try:
-            if _has_ready_research_report(start_output):
+            if has_ready_research_report(start_output):
                 upstream_result = SimpleNamespace(
                     plan=plan, start_output=start_output, final_output=start_output,
                     statuses=[], done=True, poll_count=0,
@@ -270,7 +271,7 @@ def register_research_tools(mcp: MCPServer):
             result = _research_unknown_result("gemini_deep_research", operation_id, plan, chat)
             return domain_text(result, "研究账号已更改；原任务状态尚未确认。", use_result_data=True)
         upstream_result.start_output = start_output
-        report_ready = _has_ready_research_report(getattr(upstream_result, "final_output", None))
+        report_ready = has_ready_research_report(getattr(upstream_result, "final_output", None))
         state = (
             OperationState.COMPLETED if report_ready else
             OperationState.PARTIAL if getattr(upstream_result, "done", False) else
@@ -688,8 +689,8 @@ async def _wait_for_deep_research_by_chat(
 
     while (asyncio.get_running_loop().time() - started) < timeout:
         if cid and hasattr(client, "fetch_latest_chat_response"):
-            latest_output = await client.fetch_latest_chat_response(cid, limit=100, match=_has_ready_research_report)
-            if _has_ready_research_report(latest_output):
+            latest_output = await client.fetch_latest_chat_response(cid, limit=100, match=has_ready_research_report)
+            if has_ready_research_report(latest_output):
                 return SimpleNamespace(
                     plan=plan,
                     start_output=start_output,
@@ -728,12 +729,6 @@ async def _wait_for_deep_research_by_chat(
         done=False,
         poll_count=checks,
     )
-
-
-def _has_ready_research_report(response: Any) -> bool:
-    document = getattr(response, "deep_research_document", None)
-    content = getattr(document, "content", "")
-    return bool(getattr(document, "ready", False)) and isinstance(content, str) and bool(content.strip())
 
 
 def _is_research_start_message(text: str) -> bool:
@@ -788,11 +783,11 @@ async def _fetch_deep_research_immersive_report(client, cid: str):
     if not cid or not callable(fetch):
         return None
     try:
-        response = await fetch(cid, limit=100, match=_has_ready_research_report)
+        response = await fetch(cid, limit=100, match=has_ready_research_report)
     except Exception as error:
         logger.warning("Failed to read Deep Research report: error_type=%s", type(error).__name__)
         return None
-    if not _has_ready_research_report(response):
+    if not has_ready_research_report(response):
         return None
     document = response.deep_research_document
     report = document.content.strip()

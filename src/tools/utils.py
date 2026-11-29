@@ -4,7 +4,9 @@
 
 from pathlib import Path
 from typing import List, Optional
+
 from ..adapters.mcp_sdk import TextContent
+from ..infrastructure.response_fields import response_chat_id as extract_remote_chat_id
 
 MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 IMAGE_ATTACHMENT_EXTENSIONS = {
@@ -90,19 +92,6 @@ def validate_optional_image_path(image_path: Optional[str]) -> tuple[bool, Optio
     if not ok:
         return False, None, message
     return True, paths[0], ""
-
-
-def extract_remote_chat_id(response) -> Optional[str]:
-    cid = getattr(response, "cid", None)
-    if isinstance(cid, str) and cid.startswith("c_"):
-        return cid
-
-    metadata = getattr(response, "metadata", None)
-    if isinstance(metadata, list) and metadata:
-        cid = metadata[0]
-        if isinstance(cid, str) and cid.startswith("c_"):
-            return cid
-    return None
 
 
 def parse_response(
