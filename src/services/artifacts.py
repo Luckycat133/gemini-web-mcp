@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -305,92 +306,59 @@ def extract_response_artifacts(
     effective_backend: str | None = None,
     observed_backend: str | None = None,
 ) -> tuple[Artifact, ...]:
-    source_chat_id = response_chat_id(response)
-    observed_backend = observed_backend or observed_backend_from_response(response)
+    remote = partial(
+        artifact_from_remote,
+        source_chat_id=response_chat_id(response),
+        requested_backend=requested_backend,
+        request_model=request_model,
+        effective_backend=effective_backend,
+        observed_backend=observed_backend or observed_backend_from_response(response),
+    )
     artifacts: list[Artifact] = []
 
-    image_items = response_image_items(response, generated_only=media_type in {"image", "image_edit"})
-    for item in image_items if media_type in {None, "image", "image_edit"} else ():
-        uri = reusable_artifact_uri(_string_attr(item, "url"))
+    def add_item(kind: ArtifactKind, item: Any, attribute: str) -> None:
+        uri = reusable_artifact_uri(_string_attr(item, attribute))
         if uri:
-            artifacts.append(
-                _remote_from_item(
-                    ArtifactKind.IMAGE,
-                    item,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
-    for item in (getattr(response, "videos", None) or ()) if media_type in {None, "video"} else ():
-        uri = reusable_artifact_uri(_string_attr(item, "url"))
-        if uri:
-            artifacts.append(
-                _remote_from_item(
-                    ArtifactKind.VIDEO,
-                    item,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
-    for item in (getattr(response, "media", None) or ()) if media_type in {None, "music"} else ():
-        for attribute in ("mp3_url", "url"):
-            uri = reusable_artifact_uri(_string_attr(item, attribute))
-            if uri:
-                kind = ArtifactKind.AUDIO if attribute == "mp3_url" else ArtifactKind.VIDEO
-                artifacts.append(
-                    _remote_from_item(
-                        kind,
-                        item,
-                        uri,
-                        source_chat_id=source_chat_id,
-                        requested_backend=requested_backend,
-                        request_model=request_model,
-                        effective_backend=effective_backend,
-                        observed_backend=observed_backend,
-                    )
-                )
-    for attribute, kind in (
-        ("image_url", ArtifactKind.IMAGE),
-        ("video_url", ArtifactKind.VIDEO),
-        ("audio_url", ArtifactKind.AUDIO),
+            artifacts.append(remote(
+                kind, uri, title=_string_attr(item, "title") or None,
+                size_bytes=getattr(item, "size_bytes", None) or getattr(item, "size", None),
+                width=getattr(item, "width", None), height=getattr(item, "height", None),
+                duration_seconds=getattr(item, "duration_seconds", None) or getattr(item, "duration", None),
+            ))
+
+    images = media_type in {None, "image", "image_edit"}
+    videos = media_type in {None, "video"}
+    music = media_type in {None, "music"}
+    if images:
+        for item in response_image_items(response, generated_only=media_type is not None):
+            add_item(ArtifactKind.IMAGE, item, "url")
+    if videos:
+        for item in getattr(response, "videos", None) or ():
+            add_item(ArtifactKind.VIDEO, item, "url")
+    if music:
+        for item in getattr(response, "media", None) or ():
+            add_item(ArtifactKind.AUDIO, item, "mp3_url")
+            add_item(ArtifactKind.VIDEO, item, "url")
+
+    for enabled, attribute, kind in (
+        (images, "image_url", ArtifactKind.IMAGE),
+        (videos, "video_url", ArtifactKind.VIDEO),
+        (music, "audio_url", ArtifactKind.AUDIO),
     ):
-        allowed = {"image_url": {None, "image", "image_edit"}, "video_url": {None, "video"},
-                   "audio_url": {None, "music"}}
-        if media_type not in allowed[attribute]:
-            continue
-        uri = reusable_artifact_uri(_string_attr(response, attribute))
-        if uri:
-            artifacts.append(
-                artifact_from_remote(
-                    kind,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
+        if enabled:
+            uri = reusable_artifact_uri(_string_attr(response, attribute))
+            if uri:
+                artifacts.append(remote(kind, uri))
     return merge_artifacts(artifacts)
 
 
 def merge_artifacts(*groups: Iterable[Artifact]) -> tuple[Artifact, ...]:
     """Merge remote and local observations without changing stable identities."""
     merged: dict[str, Artifact] = {}
-    order: list[str] = []
     for artifact in (item for group in groups for item in group):
         current = merged.get(artifact.id)
         if current is None:
             merged[artifact.id] = artifact
-            order.append(artifact.id)
             continue
         prefer = artifact if _state_rank(artifact.state) >= _state_rank(current.state) else current
         other = current if prefer is artifact else artifact
@@ -410,7 +378,7 @@ def merge_artifacts(*groups: Iterable[Artifact]) -> tuple[Artifact, ...]:
             effective_backend=prefer.effective_backend or other.effective_backend,
             observed_backend=prefer.observed_backend or other.observed_backend,
         )
-    return tuple(merged[item_id] for item_id in order)
+    return tuple(merged.values())
 
 
 def classify_artifact_state(
@@ -582,24 +550,6 @@ def artifact_save_failure_result(
             "request_model": data.request_model,
             "observed_backend": data.observed_backend,
         },
-    )
-
-
-def _remote_from_item(
-    kind: ArtifactKind,
-    item: Any,
-    uri: str,
-    **evidence: Any,
-) -> Artifact:
-    return artifact_from_remote(
-        kind,
-        uri,
-        title=_string_attr(item, "title") or None,
-        size_bytes=getattr(item, "size_bytes", None) or getattr(item, "size", None),
-        width=getattr(item, "width", None),
-        height=getattr(item, "height", None),
-        duration_seconds=getattr(item, "duration_seconds", None) or getattr(item, "duration", None),
-        **evidence,
     )
 
 

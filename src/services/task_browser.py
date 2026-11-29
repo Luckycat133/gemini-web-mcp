@@ -7,10 +7,8 @@ import asyncio
 from dataclasses import dataclass, replace
 import hashlib
 import io
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any, cast
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning
@@ -18,6 +16,7 @@ from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVe
 from ..domain.task_browser import TaskBrowserObservation
 from ..infrastructure.account_identity import current_account_key
 from ..infrastructure.browser_action_store import BrowserActionStore
+from .artifact_file_io import link_artifact_bytes
 from .artifacts import artifact_from_local_path
 from .deadlines import await_before_deadline
 from .task_browser_sessions import pooled_task_browser_connection
@@ -73,19 +72,10 @@ def _save_frame(data: bytes, chat_id: str, rid: str, root: Path) -> tuple[Artifa
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / (digest + '.png')
     if not path.exists():
-        temporary = None
         try:
-            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
-                temporary = Path(stream.name)
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(data)
-            try:
-                os.link(temporary, path)
-            except FileExistsError:
-                pass
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            link_artifact_bytes(path, data, prefix=".task-frame-")
+        except FileExistsError:
+            pass
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError('The saved browser frame did not verify.')
     artifact = artifact_from_local_path(ArtifactKind.IMAGE, str(path), title='Task browser', source_chat_id=chat_id)
