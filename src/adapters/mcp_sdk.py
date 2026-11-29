@@ -101,9 +101,12 @@ class MCPServer(SDKMCPServer):
     at the project-owned SDK boundary while still allowing explicit opt-out.
     """
 
-    def __init__(self, *args: Any, strict_arguments: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, strict_arguments: bool = False, timeout_error_tools: frozenset[str] = frozenset(), **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._strict_arguments = strict_arguments
+        self._timeout_error_tools = timeout_error_tools
 
     async def list_tools(self) -> list[Tool]:
         tools = [_compact_content_output(tool) for tool in await super().list_tools()]
@@ -136,6 +139,13 @@ class MCPServer(SDKMCPServer):
             # The handler may have already executed. Never leak the payload,
             # claim failure of the upstream operation, or replay it.
             raise ToolError("Tool output could not be verified. Check existing operation status before retrying.")
+        if name in self._timeout_error_tools and isinstance(result, CallToolResult) and result.content:
+            first = result.content[0]
+            if isinstance(first, TextContent):
+                domain = (first.meta or {}).get("domain_result")
+                error = domain.get("error") if isinstance(domain, dict) and domain.get("ok") is False else None
+                if isinstance(error, dict) and error.get("code") == "TIMED_OUT":
+                    return result.model_copy(update={"is_error": True})
         return result
 
     def tool(

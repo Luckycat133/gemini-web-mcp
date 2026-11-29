@@ -240,6 +240,17 @@ async def gemini_ask(
     learning_mode (guided_learning/guided, canvas, interactive_quiz/quiz,
     flashcards, practice_test, study_guide).
     """
+    return await _ask_text(
+        prompt, context=context, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, gem_id=gem_id, learning_mode=learning_mode,
+    )
+
+
+async def _ask_text(
+    prompt: str, *, model: str, thinking_level: str, retain_chat: bool,
+    context: str | None = None, delete_after_seconds: int | None = None,
+    gem_id: str | None = None, learning_mode: str | None = None, timeout_seconds: int | None = None,
+) -> list[TextContent]:
     if not prompt.strip():
         return domain_text(
             _invalid_argument("prompt must not be blank."),
@@ -264,6 +275,7 @@ async def gemini_ask(
             cleanup_source="gemini_ask",
             include_gem_argument=bool(cleaned_gem),
             include_temporary_argument=False,
+            timeout_seconds=timeout_seconds,
         )
     )
     return _render_ask_response(result, model)
@@ -538,7 +550,7 @@ async def _ask_session(
     message: str, *, session_id: str | None, model: str, thinking_level: str,
     retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
     gem_id: str | None = None, learning_mode: str | None = None,
-    files: tuple[str, ...] = (),
+    files: tuple[str, ...] = (), timeout_seconds: int | None = None,
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -555,7 +567,7 @@ async def _ask_session(
     try:
         result = await _chat_service.send_session_stream(SessionMessageRequest(
             session_id=session_id, message=message, recover_only=recover_only,
-            files=files,
+            files=files, timeout_seconds=timeout_seconds,
             learning_mode=learning_mode if created else None,
             retain_chat=None if created else retain_chat,
             delete_after_seconds=None if created else delete_after_seconds,
@@ -734,6 +746,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         start_session: bool = False,
         session_id: str | None = None,
         retain_chat: bool | None = None,
+        timeout_seconds: Annotated[int, Field(ge=30, le=900)] | None = None,
         ctx: Context | None = None,
     ) -> list[TextContent]:
         """Chat, analyze images/files/URLs, run multi-turn sessions, or query Notebooks.
@@ -741,7 +754,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         Defaults to model="hydrogen" and thinking_level="medium". Pass `inputs`
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
-        pass only `session_id` on follow-ups. Chats auto-clean unless `retain_chat=true`.
+        use `session_id` on follow-ups. Generation wait defaults to 300s (Notebooks: 600s).
+        Set `timeout_seconds` to 30–900s. Chats auto-clean unless `retain_chat=true`.
         """
         cleaned_inputs = inputs or None
         in_session = start_session or session_id is not None
@@ -791,6 +805,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 delete_after_seconds=None,
                 recover_only=False,
                 files=tuple(session_files),
+                timeout_seconds=timeout_seconds,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -804,6 +819,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     thinking_level=resolved_thinking,
                     cleanup_source="gemini_understand",
                     retain_chat=bool(retain_chat),
+                    timeout_seconds=timeout_seconds,
                 )
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
@@ -815,7 +831,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 model=resolved_model,
                 thinking_level=resolved_thinking,
                 notebook_ids=notebook_ids,
-                timeout_seconds=600,
+                timeout_seconds=timeout_seconds if timeout_seconds is not None else 600,
                 retain_chat=bool(retain_chat),
                 delete_after_seconds=None,
                 operation_id=None,
@@ -825,8 +841,9 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
 
-        response = await gemini_ask(
-            prompt, None, resolved_model, resolved_thinking, retain_chat=bool(retain_chat),
+        response = await _ask_text(
+            prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
+            timeout_seconds=timeout_seconds,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
         return response

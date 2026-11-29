@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.5] - 2026-11-29
+
+### Fixed
+
+- Report `ask-gemini` timeouts as MCP tool errors and preserve the structured timeout result and diagnostic ID.
+- Accept a 30–900 second `timeout_seconds` override for `ask-gemini`. Keep existing defaults, share a single generation deadline across eligible retries, and do not replay timed-out requests.
+
 ## [0.24.4] - 2026-11-29
 
 ### Fixed

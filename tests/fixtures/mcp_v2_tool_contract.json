@@ -205,7 +205,7 @@
     "function": [
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6c27a9d88cc075f43b899884d7a5c997b944cc592f10212c351d30461dc9f6db",
+        "input_schema_sha256": "ffde46d27b96b5074870c4a0b55048204592ae91ab775180508d80ee70f39c3a",
         "name": "ask-gemini",
         "output_schema_sha256": "3ec3fa52366887650d1303844135e83923afe5067e4f192b55c46b18a2ea425d"
       },

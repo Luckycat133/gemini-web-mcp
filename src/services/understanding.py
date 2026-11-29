@@ -91,6 +91,7 @@ class UnderstandRequest:
     cleanup_source: str = UNDERSTAND_CLEANUP_SOURCE
     retain_chat: bool = False
     delete_after_seconds: int | None = None
+    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,7 @@ class UnderstandService:
                     cleanup_source=request.cleanup_source,
                     retain_chat=request.retain_chat,
                     delete_after_seconds=request.delete_after_seconds,
+                    timeout_seconds=request.timeout_seconds,
                     include_gem_argument=False,
                     include_temporary_argument=False,
                 )

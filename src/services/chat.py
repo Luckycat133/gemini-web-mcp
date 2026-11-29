@@ -73,6 +73,7 @@ class ChatRequest:
     cleanup_source: str = "gemini_chat"
     include_gem_argument: bool = True
     include_temporary_argument: bool = True
+    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ class SessionMessageRequest:
     fallback_empty_thinking_level: bool = False
     cleanup_strategy: CleanupStrategy = CleanupStrategy.SESSION
     cleanup_source: str = ""
+    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -212,13 +214,18 @@ class ChatService:
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
-        started_monotonic = asyncio.get_running_loop().time()
+        clock = asyncio.get_running_loop().time
+        timeout_seconds = request_kwargs["timeout"]
+        deadline = clock() + timeout_seconds
         def late_response(done: Any) -> None:
             if not done.cancelled() and done.exception() is None:
                 observer.observe(done.result())
             observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         try:
             for attempt in range(2):
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    raise TimeoutError
                 if attempt > 0:
                     chat = factory(client) if callable(factory) else None
                     if chat is not None:
@@ -227,9 +234,9 @@ class ChatService:
                         request_kwargs.pop("chat", None)
                 try:
                     with observe_cleanup_frames(observer.observe):
-                        with client_timeout_scope(client, CHAT_GENERATION_TIMEOUT_SECONDS), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
+                        with client_timeout_scope(client, timeout_seconds), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
                             response = await await_before_deadline(
-                                client.generate_content(**request_kwargs), timeout=CHAT_GENERATION_TIMEOUT_SECONDS,
+                                client.generate_content(**request_kwargs), timeout=remaining,
                                 on_late=late_response,
                             )
                         observer.observe(response)
@@ -246,8 +253,7 @@ class ChatService:
                     raise
                 if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None))
                         and not extract_response_artifacts(response)):
-                    elapsed = asyncio.get_running_loop().time() - started_monotonic
-                    if CHAT_GENERATION_TIMEOUT_SECONDS - elapsed >= 25:
+                    if deadline - clock() >= 25:
                         try:
                             if self._dependencies.account_key_provider() == owner:
                                 await self._finalize_one_shot(response, request, expected_account=owner)
@@ -322,6 +328,9 @@ class ChatService:
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
+        clock = asyncio.get_running_loop().time
+        timeout_seconds = request_kwargs["timeout"]
+        deadline = clock() + timeout_seconds
         async def collect_stream() -> None:
             async for response in client.generate_content_stream(**request_kwargs):
                 responses.append(response)
@@ -336,6 +345,9 @@ class ChatService:
 
         try:
             for attempt in range(2):
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    raise TimeoutError
                 if attempt > 0:
                     responses.clear()
                     known_responses.clear()
@@ -347,8 +359,8 @@ class ChatService:
                         request_kwargs.pop("chat", None)
                 try:
                     with observe_cleanup_frames(observer.observe):
-                        with client_timeout_scope(client, CHAT_GENERATION_TIMEOUT_SECONDS), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
-                            await await_before_deadline(collect_stream(), timeout=CHAT_GENERATION_TIMEOUT_SECONDS,
+                        with client_timeout_scope(client, timeout_seconds), model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
+                            await await_before_deadline(collect_stream(), timeout=remaining,
                                                         on_late=late_stream)
                     break
                 except Exception as error:
@@ -517,7 +529,7 @@ class ChatService:
             observer.observe(value)
 
         client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        deadline = asyncio.get_running_loop().time() + CHAT_GENERATION_TIMEOUT_SECONDS
+        deadline = asyncio.get_running_loop().time() + request_kwargs["timeout"]
         try:
             sent = await self._send_session_request(
                 self._dependencies.send_session_message, request.session_id, request_kwargs,
@@ -612,7 +624,7 @@ class ChatService:
             observer.observe(value)
 
         client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        deadline = asyncio.get_running_loop().time() + CHAT_GENERATION_TIMEOUT_SECONDS
+        deadline = asyncio.get_running_loop().time() + request_kwargs["timeout"]
         try:
             streamed = await self._send_session_request(
                 self._dependencies.send_session_message_stream, request.session_id, request_kwargs,
@@ -680,7 +692,7 @@ class ChatService:
             # Keep identity observation and the SDK lease with the send if
             # its transport needs time to acknowledge cancellation.
             with strict_session_recovery_scope(), observe_cleanup_frames(observe), model_policy_scope("query"), client_timeout_scope(
-                client, CHAT_GENERATION_TIMEOUT_SECONDS
+                client, arguments["timeout"]
             ):
                 return await send(session_id, **arguments)
 
@@ -838,7 +850,7 @@ class ChatService:
             "files": list(request.files) or None,
             "model": effective_model,
             "thinking_level": request.thinking_level,
-            "timeout": CHAT_GENERATION_TIMEOUT_SECONDS,
+            "timeout": request.timeout_seconds if request.timeout_seconds is not None else CHAT_GENERATION_TIMEOUT_SECONDS,
         }
         if request.include_gem_argument:
             request_kwargs["gem"] = request.gem_id
@@ -860,7 +872,7 @@ class ChatService:
             "prompt": request.message,
             "files": list(request.files) or None,
             "thinking_level": thinking_level,
-            "timeout": CHAT_GENERATION_TIMEOUT_SECONDS,
+            "timeout": request.timeout_seconds if request.timeout_seconds is not None else CHAT_GENERATION_TIMEOUT_SECONDS,
         }
         if request.include_temporary:
             request_kwargs["temporary"] = state.temporary if request.temporary is None else request.temporary

@@ -86,6 +86,57 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, mode):
+    generate = AsyncMock(side_effect=TimeoutError("synthetic private transport detail"))
+    monkeypatch.setattr(assist._chat_service, "generate_stream", generate)
+    arguments = {"prompt": "synthetic", "model": "carbon", "thinking_level": "high", "timeout_seconds": 600}
+
+    async def run():
+        async with Client(function.mcp, mode=mode, cache=None) as client:
+            tools = await client.list_tools()
+            ask = next(tool for tool in tools.tools if tool.name == "ask-gemini")
+            for invalid in (29, 901, "600", True):
+                rejected = await client.call_tool("ask-gemini", {**arguments, "timeout_seconds": invalid})
+                assert rejected.is_error
+            generate.assert_not_awaited()
+            result = await client.call_tool("ask-gemini", arguments)
+            Draft202012Validator(ask.output_schema).validate(result.structured_content)
+            return result
+
+    result = asyncio.run(run())
+    assert result.is_error
+    payload = domain_result_from_call(result)
+    assert payload["ok"] is False and payload["error"]["code"] == "TIMED_OUT"
+    assert payload["meta"]["operation_state"] == "timed_out"
+    assert "synthetic private transport detail" not in str(result)
+    generate.assert_awaited_once()
+    assert generate.await_args.args[0].timeout_seconds == 600
+
+
+@pytest.mark.parametrize(("kwargs", "route"), [
+    ({"inputs": ["fixture text"]}, "mixed"),
+    ({"start_session": True}, "session"),
+    ({"notebook_ids": ["notebooks/synthetic"]}, "notebook"),
+])
+def test_ask_gemini_passes_timeout_to_each_generation_route(monkeypatch, kwargs, route):
+    if route == "mixed":
+        dispatch = AsyncMock(return_value=DomainResult.failure(DomainErrorCode.TIMED_OUT, "Fixture timed out."))
+        monkeypatch.setattr(assist._understand_service, "understand", dispatch)
+    else:
+        dispatch = AsyncMock(return_value=assist._reject_ask("Fixture reached the chosen route."))
+        monkeypatch.setattr(assist, "_ask_session" if route == "session" else "_ask_notebook", dispatch)
+
+    async def run():
+        async with Client(function.mcp, mode="auto", cache=None) as client:
+            await client.call_tool("ask-gemini", {"prompt": "synthetic", "timeout_seconds": 700, **kwargs})
+
+    asyncio.run(run())
+    dispatch.assert_awaited_once()
+    actual = dispatch.await_args.args[0].timeout_seconds if route == "mixed" else dispatch.await_args.kwargs["timeout_seconds"]
+    assert actual == 700
+
+
 class ExpiredAuth(RuntimeError):
     code = "AUTH_EXPIRED"
 

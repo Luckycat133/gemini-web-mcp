@@ -75,13 +75,15 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_timeout_lease_ends_before_cleanup(stream):
+@pytest.mark.parametrize("override", [None, 600])
+def test_timeout_lease_ends_before_cleanup(stream, override):
+    expected = 300 if override is None else override
     class Client:
         timeout = 30
         watchdog_timeout = 40
         async def generate_content(self, **kwargs):
-            assert kwargs["timeout"] == 300
-            assert (self.timeout, self.watchdog_timeout) == (300, 300)
+            assert kwargs["timeout"] == expected
+            assert (self.timeout, self.watchdog_timeout) == (expected, expected)
             return SimpleNamespace(text="answer", metadata=["c_synthetic"])
         async def generate_content_stream(self, **kwargs):
             yield await self.generate_content(**kwargs)
@@ -98,7 +100,8 @@ def test_timeout_lease_ends_before_cleanup(stream):
         normalize_model=lambda value: value, resolve_model=lambda value: value,
         finalize_response_cleanup=finalize, account_key_provider=lambda: "synthetic-account",
     ))
-    result = asyncio.run((service.generate_stream if stream else service.generate)(ChatRequest(message="synthetic")))
+    request = ChatRequest(message="synthetic", timeout_seconds=override)
+    result = asyncio.run((service.generate_stream if stream else service.generate)(request))
     assert result.ok and result.data.lifecycle.cleanup.state is CleanupState.COMPLETED
 
 
