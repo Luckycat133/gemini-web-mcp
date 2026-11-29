@@ -89,9 +89,9 @@
 
 ### 📦 Skill 分发
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
-- 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
+- 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `python -I -m src.surfaces.assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库运行时 Skill 版本为 `0.21.0`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库运行时 Skill 版本为 `0.24.4`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -110,10 +110,10 @@ ClawHub 上的运行 skill 包按 MIT-0 分发；MCP 服务器源码和仓库开
 安装 [uv](https://docs.astral.sh/uv/) 后运行：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604 python -I -m src.onboarding
 ```
 
-这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@` 后的分支名换成已审核的 commit SHA。
+这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。安装源已固定到 0.24.4 的 commit SHA。
 
 ### 1. 使用已有 Chrome 会话
 
@@ -133,7 +133,7 @@ Chrome 已登录 [Gemini](https://gemini.google.com) 时，使用下面带 `[all
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@8fc28e44a50368da005a52e974288fcb23a2c604",
         "gemini-web-mcp"
       ]
     }
@@ -147,8 +147,9 @@ Codex、Claude Desktop、Claude Code 和 VS Code 的完整可复制配置见
 ### 3. 从源码开发（可选）
 
 ```bash
-git clone --branch codex/gemini-tools-polish-20261101 https://github.com/Luckycat133/gemini-web-mcp.git
+git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
+git checkout --detach 8fc28e44a50368da005a52e974288fcb23a2c604
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all,dev]"
@@ -368,7 +369,7 @@ Gemini Web `学习辅导` 输入模式。
 ### 低 token Skill 入口
 `src.skill_server` 提供更短工具名的 skills 兼容入口，适合希望减少工具描述 token 的客户端：
 
-安装 wheel 或 editable package 后可直接运行 `gemini-mcp-skill-server`；
+安装 wheel 或 editable package 后可直接运行 `python -I -m src.skill_server`；
 `python -m src.skill_server` 仍保持兼容。
 
 - `chat`: 对话
@@ -391,7 +392,7 @@ Gemini Web `学习辅导` 输入模式。
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -400,7 +401,7 @@ npx --yes skills@1.5.21 add \
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```

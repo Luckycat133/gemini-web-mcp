@@ -38,7 +38,7 @@ EXPECTED_FILES = {
     Path("agents/openai.yaml"),
 }
 ASSIST_SERVER_NAME = "gemini_assist_mcp"
-ASSIST_ENTRYPOINT_COMMAND = f"uvx --from {CANONICAL_GIT_SOURCE} gemini-mcp-assist"
+ASSIST_ENTRYPOINT_COMMAND = f"uvx --from {CANONICAL_GIT_SOURCE} python -I -m src.surfaces.assist"
 
 # The five assist positives from tool-design.md, each mapped to the activation
 # term that must appear in the trigger description and the owning tool that
@@ -265,7 +265,9 @@ def test_assist_skill_documents_the_real_surface_catalog() -> None:
     # the focused five-tool assist catalog.
     without_source_urls = re.sub(r"\]\(https?://[^)]+\)", "]", body)
     documented = set(re.findall(r"gemini_[a-z_]+", without_source_urls))
-    assert documented == ASSIST_TOOLS | {ASSIST_SERVER_NAME, "gemini_get_operation_status", "gemini_get_operation_result", "gemini_run_task"}
+    assert documented == ASSIST_TOOLS | {ASSIST_SERVER_NAME}
+    for unified_tool in ("ask-gemini", "run-task", "get-operation"):
+        assert unified_tool in body
     assert "primary companion" in body
     assert ASSIST_TOOLS <= documented
 
@@ -274,7 +276,7 @@ def test_assist_skill_documents_entrypoint_and_core_contracts() -> None:
     text = _skill_text()
 
     # Entrypoint and installation.
-    assert "gemini-mcp-assist" in text
+    assert "src.surfaces.assist" in text
     assert ASSIST_ENTRYPOINT_COMMAND in text
     assert ASSIST_SERVER_NAME in text
 

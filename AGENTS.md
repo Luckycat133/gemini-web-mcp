@@ -2,7 +2,7 @@
 
 ## Runtime and ownership
 
-Python 3.11+, MCP Python SDK v2. `src/server.py` owns the main surface; `src/skill_server.py` the compact surface; `src/surfaces/assist.py` the five-tool assist surface; `src/onboarding.py` public installation examples. All surfaces stay thin adapters over `src/services/`.
+Python 3.11+, MCP Python SDK v2. `src/surfaces/function.py` owns the eight-tool `gemini-web-mcp` server and `src/cli.py` the `gemini-web-cli` management command. `src/server.py` selects compatibility profiles. The compact, assist and account modules and the onboarding preflight have [installed launch examples](docs/client-examples.md). All surfaces stay thin adapters over `src/services/`.
 
 `src/domain/` defines results/artifacts; `src/adapters/mcp_sdk.py` is the single SDK/protocol-model import boundary; adapters preserve text/structured compatibility. `src/infrastructure/` owns evidence-backed Web RPC contracts and pure parsers. Shared client/session/cookie/cleanup managers remain the lifecycle owners. `src/tools/manage.py` is only a compatibility registration adapter, never a dependency of compact or unrelated services.
 

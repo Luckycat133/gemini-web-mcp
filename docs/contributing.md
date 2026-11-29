@@ -12,7 +12,7 @@
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```
