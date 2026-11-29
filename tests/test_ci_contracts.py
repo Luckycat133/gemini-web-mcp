@@ -207,7 +207,10 @@ def test_profile_snapshot_smoke_passes_from_the_installed_environment() -> None:
 def test_ci_workflow_has_separate_diagnostic_offline_gates() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
 
-    assert 'branches: [main, "agent/**", "codex/**"]' in workflow
+    assert (
+        "  push:\n"
+        """    branches: [main, "agent/**", "codex/**", 'chore/refactor-redundancy-*']"""
+    ) in workflow
     assert "concurrency:" in workflow
     assert "group: ${{ github.workflow }}-${{ github.ref }}" in workflow
     assert "cancel-in-progress: true" in workflow
