@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -73,6 +74,9 @@ class _MediaReadback:
     rate_limit: Exception | None = None
 
 
+_uncapped_generation: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None] | None] = ContextVar(
+    "gemini_uncapped_generation", default=None
+)
 _web_request: ContextVar[WebRequestOptions | None] = ContextVar(
     "gemini_web_request",
     default=None,
@@ -313,6 +317,17 @@ class _ObservedChatSession(ChatSession):
 class ThinkingLevelGeminiClient(GeminiClient):
     """Gemini client that carries the current Web UI thinking-level selector."""
 
+    def __getattribute__(self, name: str) -> Any:
+        if name in {"timeout", "watchdog_timeout"}:
+            owner = _uncapped_generation.get()
+            if owner is not None and owner[0] is self and super().__getattribute__("_running"):
+                try:
+                    if owner[1] is asyncio.current_task():
+                        return float("inf")
+                except RuntimeError:  # A copied context may be used in a synchronous thread.
+                    pass
+        return super().__getattribute__(name)
+
     async def _init_rpc(self) -> None:
         token = _initializing_client.set(self)
         try:
@@ -450,6 +465,11 @@ class ThinkingLevelGeminiClient(GeminiClient):
         basic_thinking = (options is None or options.thinking_level_id in (None, 1)) and not kwargs.get(
             "extended_thinking"
         )
+        # curl's per-request timeout=0 disables its streaming cutoff. The SDK
+        # also reads client timeout attributes for its independent watchdog.
+        # Scope that override to this generator task so other calls keep their limits.
+        wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
+                      if kwargs.get("timeout") == 0 and policy.purpose == "query" else None)
         try:
             async for response in super()._generate(*args, **kwargs):
                 reply_text = getattr(response, "text", "")
@@ -470,6 +490,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 store.record_flash_exhausted(account)
             raise
         finally:
+            if wait_token is not None:
+                _uncapped_generation.reset(wait_token)
             _web_request.reset(token)
             if (completed and observed_success and family == "flash" and policy.purpose == "query"
                     and not kwargs.get("deep_research") and basic_thinking

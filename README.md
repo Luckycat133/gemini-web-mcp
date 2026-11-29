@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.5 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.6 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -33,7 +33,7 @@ Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-we
 
 `ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) wait with MCP `notifications/progress` heartbeats by default (`wait_seconds=0` returns a handle immediately) and resume cleanly via `get-operation`.
 
-For a slow `ask-gemini` request, set `timeout_seconds` to 30–900 seconds. Chat generation waits 300 seconds by default, and Notebook background work allows 600 seconds. A timeout is reported as a tool failure with its diagnostic ID.
+Ordinary chat, mixed input, and session turns in `ask-gemini` wait for Gemini by default. Set `timeout_seconds` to 30–900 seconds only to request a finite wait. Notebook background work defaults to 600 seconds. Timeout failures include a diagnostic ID.
 
 Use `check-quota` to verify account credit balances after a request is rate-limited. Honor an explicit cooldown. If the retry time is unknown, wait about 10 minutes or try again off-peak. For pending or unverified work, resume the original handle with `get-operation`. The quota check retries initialization once after a known local browser cooldown.
 
@@ -53,7 +53,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.5`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.6`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp

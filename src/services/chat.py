@@ -216,15 +216,15 @@ class ChatService:
         completed = False
         clock = asyncio.get_running_loop().time
         timeout_seconds = request_kwargs["timeout"]
-        deadline = clock() + timeout_seconds
+        deadline = clock() + timeout_seconds if timeout_seconds else None
         def late_response(done: Any) -> None:
             if not done.cancelled() and done.exception() is None:
                 observer.observe(done.result())
             observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         try:
             for attempt in range(2):
-                remaining = deadline - clock()
-                if remaining <= 0:
+                remaining = deadline - clock() if deadline is not None else None
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError
                 if attempt > 0:
                     chat = factory(client) if callable(factory) else None
@@ -253,7 +253,7 @@ class ChatService:
                     raise
                 if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None))
                         and not extract_response_artifacts(response)):
-                    if deadline - clock() >= 25:
+                    if deadline is None or deadline - clock() >= 25:
                         try:
                             if self._dependencies.account_key_provider() == owner:
                                 await self._finalize_one_shot(response, request, expected_account=owner)
@@ -330,7 +330,7 @@ class ChatService:
         completed = False
         clock = asyncio.get_running_loop().time
         timeout_seconds = request_kwargs["timeout"]
-        deadline = clock() + timeout_seconds
+        deadline = clock() + timeout_seconds if timeout_seconds else None
         async def collect_stream() -> None:
             async for response in client.generate_content_stream(**request_kwargs):
                 responses.append(response)
@@ -345,8 +345,8 @@ class ChatService:
 
         try:
             for attempt in range(2):
-                remaining = deadline - clock()
-                if remaining <= 0:
+                remaining = deadline - clock() if deadline is not None else None
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError
                 if attempt > 0:
                     responses.clear()
@@ -529,7 +529,8 @@ class ChatService:
             observer.observe(value)
 
         client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        deadline = asyncio.get_running_loop().time() + request_kwargs["timeout"]
+        timeout_seconds = request_kwargs["timeout"]
+        deadline = asyncio.get_running_loop().time() + timeout_seconds if timeout_seconds else None
         try:
             sent = await self._send_session_request(
                 self._dependencies.send_session_message, request.session_id, request_kwargs,
@@ -624,7 +625,8 @@ class ChatService:
             observer.observe(value)
 
         client = getattr(state.session, "geminiclient", None) or prepared_client or self._dependencies.client_provider()
-        deadline = asyncio.get_running_loop().time() + request_kwargs["timeout"]
+        timeout_seconds = request_kwargs["timeout"]
+        deadline = asyncio.get_running_loop().time() + timeout_seconds if timeout_seconds else None
         try:
             streamed = await self._send_session_request(
                 self._dependencies.send_session_message_stream, request.session_id, request_kwargs,
@@ -684,7 +686,7 @@ class ChatService:
     @staticmethod
     async def _send_session_request(
         send: Callable[..., Awaitable[SessionOperationResult]], session_id: str, arguments: dict[str, Any],
-        *, client: Any, observe: Callable[[Any], None], deadline: float,
+        *, client: Any, observe: Callable[[Any], None], deadline: float | None,
     ) -> SessionOperationResult:
         from ..thinking_client import strict_session_recovery_scope
 
@@ -697,7 +699,7 @@ class ChatService:
                 return await send(session_id, **arguments)
 
         return cast(SessionOperationResult, await await_before_deadline(
-            send_once(), timeout=deadline - asyncio.get_running_loop().time(),
+            send_once(), timeout=deadline - asyncio.get_running_loop().time() if deadline is not None else None,
         ))
 
     @staticmethod

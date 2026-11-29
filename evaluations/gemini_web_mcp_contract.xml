@@ -189,7 +189,7 @@
   </qa_pair>
   <qa_pair>
     <question>What does a completed client background task with an ask-gemini TIMED_OUT result mean?</question>
-    <answer>The call ended without a verified answer. The unified tool exposes it as a protocol error and preserves the structured timeout and diagnostic ID. It does not replay the timed-out request. If a later request needs a longer wait, ask-gemini accepts timeout_seconds from 30 to 900.</answer>
+    <answer>The call ended without a verified answer. The unified tool exposes it as a protocol error and preserves the structured timeout and diagnostic ID. It does not replay the timed-out request. Ordinary chat waits for Gemini by default. Callers can set timeout_seconds from 30 to 900 to limit the wait explicitly.</answer>
   </qa_pair>
   <qa_pair>
     <question>What should the runtime do with a requested thinking level when quota fallback selects Flash-Lite?</question>

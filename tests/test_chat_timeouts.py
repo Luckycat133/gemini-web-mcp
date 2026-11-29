@@ -16,7 +16,8 @@ from src.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, stream):
+@pytest.mark.parametrize("uncapped", [False, True])
+def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, stream, uncapped):
     """A slow first metadata frame remains observable and a failure dispatches once."""
     monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 1)
     inner = json.dumps([None, ["c_synthetic", "r_synthetic"]], separators=(",", ":"))
@@ -28,6 +29,10 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         status_code = 200
         http_version = 2
         async def aiter_content(self):
+            if uncapped:
+                async def other_call():
+                    assert (client.timeout, client.watchdog_timeout) == (0.01, 0.01)
+                await asyncio.create_task(other_call())
             await asyncio.sleep(0.05)
             yield b" "
             yield wire
@@ -41,8 +46,9 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         requests = 0
         def stream(self, *_args, **kwargs):
             self.requests += 1
-            assert kwargs["timeout"] == 1
-            assert (client.timeout, client.watchdog_timeout) == (1, 1)
+            assert kwargs["timeout"] == (0 if uncapped else 1)
+            expected = float("inf") if uncapped else 1
+            assert (client.timeout, client.watchdog_timeout) == (expected, expected)
             return Response()
 
     monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
@@ -67,8 +73,9 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         account_key_provider=lambda: "synthetic-account",
     ))
 
+    request = ChatRequest(message="synthetic", timeout_seconds=0 if uncapped else None)
     with pytest.raises(APIError):
-        asyncio.run((service.generate_stream if stream else service.generate)(ChatRequest(message="synthetic")))
+        asyncio.run((service.generate_stream if stream else service.generate)(request))
     assert transport.requests == 1
     assert scheduled and all(cid == "c_synthetic" for cid, _ in scheduled)
     assert (client.timeout, client.watchdog_timeout) == (0.01, 0.01)

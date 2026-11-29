@@ -82,6 +82,8 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                     output_validator.validate({"result": [{"type": "text"}]})
                 assert domain_result_from_call(result)["ok"] is (name != "get-operation")
                 assert stubs[name].await_count == previous + 1
+                if name == "ask-gemini":
+                    assert stubs[name].await_args.args[0].timeout_seconds == 0
 
     asyncio.run(run())
 

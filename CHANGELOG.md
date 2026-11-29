@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.6] - 2026-11-29
+
+### Fixed
+
+- Let unified `ask-gemini` chat, mixed-input, and session generation wait for the upstream response by default. Disable the MCP wait deadline, the SDK stream watchdog, and the HTTP stream cutoff for those requests. Explicit timeouts, connection setup, and Notebook background work keep their own limits.
+
 ## [0.24.5] - 2026-11-29
 
 ### Fixed

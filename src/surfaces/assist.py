@@ -754,8 +754,9 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         Defaults to model="hydrogen" and thinking_level="medium". Pass `inputs`
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
-        use `session_id` on follow-ups. Generation wait defaults to 300s (Notebooks: 600s).
-        Set `timeout_seconds` to 30–900s. Chats auto-clean unless `retain_chat=true`.
+        use `session_id` on follow-ups. Chat waits for Gemini by default.
+        Set `timeout_seconds` to 30–900s to cap the wait explicitly.
+        Notebook background work defaults to 600s. Chats auto-clean unless `retain_chat=true`.
         """
         cleaned_inputs = inputs or None
         in_session = start_session or session_id is not None
@@ -805,7 +806,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 delete_after_seconds=None,
                 recover_only=False,
                 files=tuple(session_files),
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -819,7 +820,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     thinking_level=resolved_thinking,
                     cleanup_source="gemini_understand",
                     retain_chat=bool(retain_chat),
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
                 )
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
@@ -843,7 +844,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
 
         response = await _ask_text(
             prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=0 if timeout_seconds is None else timeout_seconds,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
         return response

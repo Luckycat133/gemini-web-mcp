@@ -56,6 +56,9 @@ def client_timeout_scope(
     client: Any, timeout_seconds: int, *, watchdog_seconds: float | None = None,
 ) -> Iterator[None]:
     """Keep overlapping client timeout leases active and restore the client once last exits."""
+    if timeout_seconds == 0:
+        yield
+        return
     token = object()
     key = id(client)
     with _timeout_lock:
