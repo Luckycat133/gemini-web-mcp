@@ -363,7 +363,7 @@ async def gemini_generate_music(
 def build_server(*, full: bool = False) -> MCPServer:
     server = MCPServer(name="gemini-web-mcp", version=__version__, lifespan=server_lifespan,
                        instructions=_INSTRUCTIONS, strict_arguments=not full,
-                       timeout_error_tools=frozenset({"ask-gemini"}))
+                       domain_failures_as_tool_errors=not full)
     if full:
         from ..tools.chat import register_chat_tools
         from ..tools.research import register_research_tools

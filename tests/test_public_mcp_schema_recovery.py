@@ -79,7 +79,7 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
                 assert "fixture-private-marker" not in str(bad_result)
                 assert stubs[name].await_count == previous
                 result = await client.call_tool(name, valid)
-                assert not result.is_error
+                assert result.is_error is (name == "get-operation")
                 assert result.structured_content is None
                 assert len(result.content) == 1
                 text = result.content[0].text
@@ -96,6 +96,31 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
                 assert stubs[name].await_count == previous + 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_elapsed_observation_is_not_a_tool_error(monkeypatch, mode):
+    from src.domain.operations import OperationReadData
+
+    response = DomainResult.success(OperationReadData(
+        HANDLE, "gemini_generate_video", OperationState.PARTIAL, True, False,
+        "wait_elapsed", worker_active=True,
+    ), operation_state=OperationState.PARTIAL)
+    get_result = AsyncMock(return_value=response)
+    monkeypatch.setattr(operations, "_service", lambda: SimpleNamespace(get_result=get_result))
+
+    async def run():
+        async with Client(function.mcp, mode=mode, cache=None) as client:
+            return await client.call_tool("get-operation", {"operation_id": HANDLE})
+
+    result = asyncio.run(run())
+    assert not result.is_error
+    assert result.structured_content is None
+    assert len(result.content) == 1
+    assert HANDLE in result.content[0].text
+    assert "Use the same operation ID" in result.content[0].text
+    assert domain_result_from_call(result)["data"]["continuation_possible"] is True
+    get_result.assert_awaited_once_with(HANDLE)
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -175,6 +200,7 @@ def test_rate_limit_recovery_is_structured_and_never_resubmits(monkeypatch, raw,
             tool = next(tool for tool in listed.tools if tool.name == "check-quota")
             result = await client.call_tool(tool.name, {})
             assert tool.output_schema is None and result.structured_content is None
+            assert result.is_error
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 
@@ -202,6 +228,7 @@ def test_expired_session_auth_keeps_original_handle_and_does_not_restart(monkeyp
             tool = next(tool for tool in listed.tools if tool.name == "ask-gemini")
             result = await client.call_tool(tool.name, {"prompt": "synthetic", "session_id": "synthetic-session"})
             assert tool.output_schema is None and result.structured_content is None
+            assert result.is_error
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 

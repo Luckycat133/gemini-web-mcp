@@ -29,10 +29,15 @@ supported when the host negotiates either of these protocol paths:
 | Current clients | `server/discover` (`Client(mode="auto")`) | `2026-07-28` | Both stdio entrypoints list tools and call a representative local tool |
 | Compatibility clients | `initialize` (`Client(mode="legacy")`) | `2025-11-25` | Both stdio entrypoints list tools and call a representative local tool |
 
-The unified server returns a complete `CallToolResult` with one text block. Its
-`_meta.domain_result` contains typed status and evidence. Compatibility profiles
-advertise an `outputSchema` with validated `structuredContent`. Compatibility
-`_stream` tools collect upstream chunks into one MCP tool result.
+The unified server uses the [MCP text result format](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-result).
+One text block carries the reply and all identifiers needed for follow-up calls.
+The optional, Gemini-specific `_meta.domain_result` carries typed evidence.
+A tool failure sets [`isError`](https://modelcontextprotocol.io/specification/2026-07-28/schema#calltoolresult)
+and preserves the actionable message, diagnostic ID and any recovery handle.
+Queued operations and elapsed observation windows can return successful status reads.
+Clients that depend on an advertised `outputSchema` can use the structured
+compatibility profiles. Compatibility `_stream` tools collect upstream chunks
+into one MCP tool result.
 
 ## Maintainer contract
 

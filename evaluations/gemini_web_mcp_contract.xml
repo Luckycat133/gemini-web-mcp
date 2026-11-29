@@ -189,7 +189,7 @@
   </qa_pair>
   <qa_pair>
     <question>Where should an agent read unified tool results and typed evidence?</question>
-    <answer>Read the single MCP text block and typed evidence from its _meta.domain_result. The visible reply carries any operation or session handle and the actionable confirmation fields or artifact locators. Preserve exact identifiers and paths.</answer>
+    <answer>Read the single MCP text block and typed evidence from its _meta.domain_result. The visible reply carries any operation or session handle and the actionable confirmation fields or artifact locators. Preserve exact identifiers and paths. A unified tool failure sets isError=true. Pending operations and elapsed observation windows remain successful status reads.</answer>
   </qa_pair>
   <qa_pair>
     <question>What does a completed client background task with an ask-gemini TIMED_OUT result mean?</question>

@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.10] - 2026-11-29
+
+### Fixed
+
+- Report domain failures from all unified tools as MCP tool errors with one actionable text reply. Pending operations and elapsed observation windows remain readable successes. Compatibility profiles retain their response contracts.
+
 ## [0.24.9] - 2026-11-29
 
 ### Changed
