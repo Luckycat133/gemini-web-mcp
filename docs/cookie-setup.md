@@ -58,6 +58,20 @@ gemini_get_cookie_from_browser(browser="chrome", profile="Profile 1")
 用户访问，不得进入日志、备份、同步目录或版本控制，并应在不再需要时删除。primary 和 compact 入口也
 提供对应的 `cookie(action="profiles|get")` 工作流。
 
+### 显式选择 Safari（macOS）
+
+默认仍使用原有的 Chrome 优先发现流程。若已授权使用本机 Safari 中登录的账号，在 MCP 宿主的环境中显式选择：
+
+```bash
+export GEMINI_BROWSER_COOKIE_BROWSER=safari
+```
+
+完全重启该 MCP 宿主后生效；不要同时保留用于其他账号的 `GEMINI_PSID` 等手动凭据。Safari 路径通过 `browser-cookie3` 读取 macOS BinaryCookies，不使用 Chrome Safe Storage 解锁，也不在读取失败时改用其他浏览器。凭据候选仍须通过现有 Google/Gemini 认证验证；恢复失效的已配置会话时，仍只接受与原 PSID 匹配的账号。
+
+Safari 没有 Chrome 的命名 Profile：将 `GEMINI_BROWSER_COOKIE_PROFILE` 留空，不要设置为 `Default` 或 `Profile 1`。显式工具调用使用 `gemini_get_cookie_from_browser(browser="safari")`，不传 `profile`；`browser="safari", profile="Default"` 不会被当作 Safari 默认会话读取。
+
+已验证浏览器会话缓存按浏览器来源匹配。选择 Safari 时不会使用来源为 Chrome 的缓存，即使其 profile 元数据相同。浏览器选择适用于自动初始化和失效会话恢复；缓存文件的存在不证明当前认证有效。该选项只改变认证凭据来源，不改变原生媒体 composer 对 Chrome/Chromium 的要求，也不代表媒体生成已经验证。
+
 ## macOS 系统授权
 
 `browser-cookie3` 需要通过 macOS 系统凭据服务解锁 Chrome Safe Storage。首次读取可能弹出系统授权窗口；
@@ -100,7 +114,7 @@ Chrome profile 数据库复制进仓库。
 
 ### 认证突然失效
 
-当现有 Chrome Profile 正常访问 Gemini 并刷新了会话凭据，MCP 可在下一次自动加载时验证新会话。旧操作仍按原认证绑定读回。需要清理旧测试资源时，先用当前账号独立核对准确资源身份。
+当所选浏览器正常访问 Gemini 并刷新了会话凭据，MCP 可在下一次自动加载时验证新会话。显式选择 Safari 时，恢复仍限定 Safari 和原账号，不借用 Chrome 会话。旧操作仍按原认证绑定读回。需要清理旧测试资源时，先用当前账号独立核对准确资源身份。
 
 - 同时刷新 `__Secure-1PSID` 与 `__Secure-1PSIDTS`。
 - 重启 MCP 宿主或调用 `gemini_reset` 让客户端使用新凭据。

@@ -16,6 +16,7 @@ from mcp import Client
 from mcp_types import CallToolResult
 
 from . import __version__
+from .client_manager import browser_session_cache_matches_scope
 from .client_wrapper import init_startup_infrastructure, reset_client_async
 from .onboarding import domain_result_from_call
 from .services.doctor import doctor_payload
@@ -95,6 +96,8 @@ def _restore_cli_browser_session() -> dict[str, Any] | None:
         or not isinstance(cookies, dict)
         or not isinstance(source, str)
     ):
+        return None
+    if not browser_session_cache_matches_scope(payload):
         return None
     psid = cookies.get("__Secure-1PSID")
     if not isinstance(psid, str) or not psid:

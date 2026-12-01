@@ -1,6 +1,7 @@
 """Regression tests for music/video worker retention, media identity recovery, and cookie reload."""
 
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -191,14 +192,15 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     class FakeClient:
         def __init__(self, psid, psidts="", **_k):
             self.cookies = {"__Secure-1PSID": psid, "__Secure-1PSIDTS": psidts}
+            self._cookies = self.cookies
             self.running = True
-            self.account_status = None
+            self.account_status = AccountStatus.AVAILABLE
 
         async def init(self, **_k):
             nonlocal init_calls
             init_calls += 1
             self.running = True
-            self.account_status = None
+            self.account_status = AccountStatus.AVAILABLE
 
         async def close(self):
             self.running = False
@@ -206,21 +208,23 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     class FakeCookieMgr:
         def __init__(self):
             self.calls = 0
-            self._data = SimpleNamespace(source="browser_chrome:Default", extra_cookies={})
+            self.requests = []
+            self._data = SimpleNamespace(psid="", psidts="", source="browser_chrome:Default", extra_cookies={})
 
         def get_cookie(self):
             return self._data
 
         def discover_browser_cookies(self, **_k):
             self.calls += 1
+            self.requests.append(_k)
             return SimpleNamespace(
-                cookies={"__Secure-1PSID": f"psid_{self.calls}", "__Secure-1PSIDTS": "ts"},
+                cookies={"__Secure-1PSID": "psid_1", "__Secure-1PSIDTS": f"ts_{self.calls}"},
                 source="browser_chrome:Default",
                 reason=None,
             )
 
         def update_cookie(self, psid, psidts="", *, source="", extra_cookies=None, **_k):
-            self._data = SimpleNamespace(source=source, extra_cookies=extra_cookies or {})
+            self._data = SimpleNamespace(psid=psid, psidts=psidts, source=source, extra_cookies=extra_cookies or {})
             return True
 
     fake_mgr = FakeCookieMgr()
@@ -233,10 +237,16 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
 
     first = asyncio.run(manager.initialize())
     assert first is clients[0] and first.cookies["__Secure-1PSID"] == "psid_1"
+    assert first.cookies["__Secure-1PSIDTS"] == "ts_1"
     # Simulate session becoming unauthenticated later.
     first.account_status = AccountStatus.UNAUTHENTICATED
     second = asyncio.run(manager.initialize())
-    assert second is clients[1] and second.cookies["__Secure-1PSID"] == "psid_2"
+    assert second is first and len(clients) == 1
+    assert second.cookies["__Secure-1PSID"] == os.environ["GEMINI_PSID"] == "psid_1"
+    assert second.cookies["__Secure-1PSIDTS"] == fake_mgr.get_cookie().psidts == "ts_2"
+    assert fake_mgr.get_cookie().psid == "psid_1"
+    assert fake_mgr.calls == 2  # Initial browser acquisition, then one same-account refresh.
+    assert fake_mgr.requests[1]["expected_psid"] == "psid_1"
     assert init_calls == 2
 
 

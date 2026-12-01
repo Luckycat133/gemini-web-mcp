@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.10 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.11 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -53,7 +53,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.10`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.11`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
@@ -110,6 +110,8 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
   }
 }
 ```
+
+On macOS, set `GEMINI_BROWSER_COOKIE_BROWSER=safari` in the MCP host environment to explicitly use the signed-in Safari session. This reads Safari's BinaryCookies store and validates the session before loading it; it does not fall back to Chrome or reuse a Chrome-sourced browser-session cache. Leave `GEMINI_BROWSER_COOKIE_PROFILE` unset for Safari: Chrome's `Default` profile is not a Safari profile. With no browser selection, the existing Chrome-first discovery remains unchanged. This authentication option does not change the Chrome/Chromium requirement of the native media composer. See [Cookie setup](docs/cookie-setup.md).
 
 For local development from source:
 

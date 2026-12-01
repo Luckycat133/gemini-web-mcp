@@ -42,7 +42,7 @@ def isolate_browser_readers(monkeypatch):
     """No test in this module may fall through to a real browser profile."""
     import browser_cookie3
 
-    for name in ("chrome", "firefox", "edge", "opera", "brave"):
+    for name in ("chrome", "firefox", "edge", "opera", "brave", "safari"):
         monkeypatch.setattr(browser_cookie3, name, MagicMock(return_value=[]))
     monkeypatch.setattr(CookieManager, "_browser_base_paths", staticmethod(lambda _browser: []))
 
@@ -468,20 +468,20 @@ def test_get_cookies_from_browser_returns_empty_for_unsupported_browser(monkeypa
     import browser_cookie3
 
     readers = []
-    for name in ("chrome", "firefox", "edge", "opera", "brave"):
+    for name in ("chrome", "firefox", "edge", "opera", "brave", "safari"):
         reader = MagicMock(return_value=[])
         monkeypatch.setattr(browser_cookie3, name, reader)
         readers.append(reader)
-    assert CookieManager.get_cookies_from_browser("safari") == {}
+    assert CookieManager.get_cookies_from_browser("unsupported-browser") == {}
     assert all(not reader.called for reader in readers)
 
 
 def test_list_browser_cookie_profiles_returns_error_for_unsupported_browser():
     """不支持的浏览器 → 返回含 error 的列表（line 204）。"""
-    result = CookieManager.list_browser_cookie_profiles("safari")
+    result = CookieManager.list_browser_cookie_profiles("unsupported-browser")
     assert len(result) == 1
     assert "error" in result[0]
-    assert "safari" in result[0]["error"]
+    assert "unsupported-browser" in result[0]["error"]
 
 
 def test_get_cookie_from_browser_delegates_to_get_cookies(monkeypatch):

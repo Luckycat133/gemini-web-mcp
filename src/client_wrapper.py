@@ -618,7 +618,7 @@ def init_startup_infrastructure() -> None:
     init_cookie_manager_integration()
 
     if browser_cookie_auto_load_enabled() and not os.environ.get("GEMINI_PSID"):
-        logger.info("🍪 环境变量未设置 Cookie，尝试从 Chrome 自动获取...")
+        logger.info("🍪 环境变量未设置 Cookie，尝试从配置的浏览器自动获取...")
         try:
             _client_manager.ensure_browser_cookie()
         except ClientAuthenticationRequired as error:

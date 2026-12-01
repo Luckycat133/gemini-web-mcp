@@ -24,7 +24,7 @@ from .sdk_auth_logging import suppress_sdk_auth_logs
 
 logger = logging.getLogger(__name__)
 _BROWSER_COOKIE_ACCESS_LOCK = threading.Lock()
-_SUPPORTED_BROWSERS = ("chrome", "chrome-beta", "edge", "brave", "firefox", "opera")
+_SUPPORTED_BROWSERS = ("chrome", "chrome-beta", "edge", "brave", "firefox", "opera", "safari")
 _GOOGLE_ACCOUNTS_HOST = "accounts.google.com"
 _GOOGLE_ACCOUNTS_COOKIE = "LSID"
 _GOOGLE_CHALLENGE_COOKIE = "GOOGLE_ABUSE_EXEMPTION"
@@ -245,6 +245,8 @@ class CookieManager:
         timeout_seconds: Optional[float] = None,
     ) -> Dict[str, str]:
         """Compatibility adapter. A named profile is a local extraction only."""
+        if browser == "safari" and profile.strip():
+            return {}
         if not profile:
             return CookieManager.discover_browser_cookies(browser, timeout_seconds=timeout_seconds).cookies
         try:
@@ -260,6 +262,7 @@ class CookieManager:
         *,
         expected_psid: str | None = None,
         timeout_seconds: float | None = None,
+        allow_fallback: bool = True,
     ) -> BrowserCookieDiscovery:
         """Find a locally readable browser Cookie that authenticates to Gemini."""
         try:
@@ -267,9 +270,12 @@ class CookieManager:
         except ImportError:
             return BrowserCookieDiscovery(reason="BROWSER_COOKIE_DEPENDENCY_MISSING")
 
-        if browser not in _SUPPORTED_BROWSERS:
+        if browser not in _SUPPORTED_BROWSERS or (browser == "safari" and profile.strip()):
             return BrowserCookieDiscovery(reason="BROWSER_COOKIE_NOT_FOUND")
-        attempt_browsers = [browser] if profile else [browser, *(name for name in _SUPPORTED_BROWSERS if name != browser)]
+        # Safari is opt-in; preserve legacy fallback for an unconfigured Chrome
+        # caller, while an explicitly selected browser never reads another jar.
+        attempt_browsers = ([browser] if profile or not allow_fallback or browser == "safari" else
+                            [browser, *(name for name in _SUPPORTED_BROWSERS if name not in {browser, "safari"})])
         reasons: set[str] = set()
         for attempt_browser in attempt_browsers:
             browser_reasons: set[str] = set()
@@ -331,6 +337,10 @@ class CookieManager:
             return []
         cookie_names = CookieManager._google_cookie_names()
         reasons = reasons if reasons is not None else set()
+        if browser == "safari":
+            # BinaryCookies needs neither Chromium profile enumeration nor Keychain.
+            cookies = CookieManager._read_cookie_jar(reader(domain_name="google.com"), cookie_names)
+            return [("auto", cookies)] if cookies and (not require_psid or cookies.get("__Secure-1PSID")) else []
         with _bounded_macos_keychain_reader(browser_cookie3, _browser_cookie_timeout_seconds(timeout_seconds)):
             candidates = CookieManager._browser_cookie_candidates(
                 browser_cookie3, browser, reader, cookie_names, require_psid=require_psid, reasons=reasons,

@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.24.11] - 2026-12-02
+
+### Fixed
+
+- Read an explicitly selected Safari session from macOS BinaryCookies without Chrome Keychain access or cross-browser fallback. Preserve session validation and same-account recovery; reject Chrome-style named profiles for Safari.
+- Honor `GEMINI_BROWSER_COOKIE_BROWSER` during automatic browser authentication and recovery, and constrain verified session-cache reuse to the selected browser source. Keep the default Chrome-first discovery unchanged.
+
 ## [0.24.10] - 2026-11-29
 
 ### Fixed

@@ -6,6 +6,10 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+### Fixed
+
+- Add explicit Safari Cookie discovery from macOS BinaryCookies with existing session validation and same-account recovery, without Chrome Keychain access or cross-browser fallback. Honor `GEMINI_BROWSER_COOKIE_BROWSER`, reject Safari named profiles, and match verified session caches to an explicitly selected browser while preserving unconfigured discovery behavior. This source change does not establish live media-generation acceptance.
+
 ## [0.24.10] - 2026-11-29
 
 ### Fixed

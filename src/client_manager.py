@@ -103,6 +103,32 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
+def browser_session_cache_matches_scope(payload: dict[str, Any]) -> bool:
+    """Share browser/profile provenance checks with CLI cache restoration."""
+    source = payload.get("source")
+    if not isinstance(source, str) or not source.startswith("browser_"):
+        return False
+    source_browser, _, source_profile = source.removeprefix("browser_").partition(":")
+    expected_browser = os.environ.get("GEMINI_BROWSER_COOKIE_BROWSER", "").strip().lower()
+    if not source_browser or (expected_browser and source_browser != expected_browser):
+        return False
+    if payload.get("browser", source_browser) != source_browser:
+        return False
+    expected_profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
+    cached_profile = payload.get("profile")
+    if cached_profile is not None and not isinstance(cached_profile, str):
+        return False
+    cached_profile = (cached_profile or "").strip()
+    source_profile = source_profile.strip()
+    if source_profile and cached_profile and source_profile.casefold() != cached_profile.casefold():
+        return False
+    if source_browser == "safari" and (expected_profile or source_profile or cached_profile):
+        return False
+    if expected_profile and (source_profile or cached_profile).casefold() != expected_profile.casefold():
+        return False
+    return True
+
+
 def _load_verified_browser_session_cache() -> Optional[tuple[Dict[str, str], str]]:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None or not cache_path.is_file():
@@ -131,13 +157,8 @@ def _load_verified_browser_session_cache() -> Optional[tuple[Dict[str, str], str
     }
     if not normalized_cookies.get("__Secure-1PSID"):
         return None
-    expected_profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
-    if expected_profile:
-        cached_profile = payload.get("profile")
-        profile_matches = isinstance(cached_profile, str) and cached_profile.strip().casefold() == expected_profile.casefold()
-        source_matches = source.casefold().endswith(f":{expected_profile.casefold()}")
-        if not profile_matches and not source_matches:
-            return None
+    if not browser_session_cache_matches_scope(payload):
+        return None
     return normalized_cookies, source
 
 
@@ -151,6 +172,7 @@ def _save_verified_browser_session_cache(cookies: Dict[str, str], source: str) -
             {
                 "verified_at": time.time(),
                 "profile": os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip(),
+                "browser": source.removeprefix("browser_").split(":", 1)[0],
                 "source": source,
                 "cookies": cookies,
             },
@@ -281,11 +303,18 @@ def browser_cookie_auto_load_enabled() -> bool:
 
 class _ConfiguredBrowserProfile(TypedDict, total=False):
     profile: str
+    browser: str
+    allow_fallback: bool
 
 
 def _configured_browser_profile() -> _ConfiguredBrowserProfile:
     profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip()
-    return {"profile": profile} if profile else {}
+    configured: _ConfiguredBrowserProfile = {"profile": profile} if profile else {}
+    browser = os.environ.get("GEMINI_BROWSER_COOKIE_BROWSER", "").strip().lower()
+    if browser:
+        configured["browser"] = browser
+        configured["allow_fallback"] = False
+    return configured
 
 
 def _explicitly_unauthenticated(client: Any) -> bool:
@@ -414,9 +443,9 @@ class ClientManager:
     async def initialize(self) -> Any:
         """Initialize one current client and share the attempt across callers."""
         loop = asyncio.get_running_loop()
-        retried_browser_reload = False
 
         while True:
+            restore_psid = None
             client = self.get_client()
             with self._lock:
                 if self._client is not client:
@@ -424,6 +453,7 @@ class ClientManager:
                 if self._initialized:
                     if _explicitly_unauthenticated(client):
                         cookie_source = ""
+                        cookie_info = None
                         if COOKIE_MANAGER_AVAILABLE:
                             try:
                                 cookie_info = get_cookie_manager().get_cookie()
@@ -431,49 +461,38 @@ class ClientManager:
                             except Exception:
                                 cookie_source = ""
                         if (
-                            not retried_browser_reload
-                            and COOKIE_MANAGER_AVAILABLE
+                            COOKIE_MANAGER_AVAILABLE
                             and browser_cookie_auto_load_enabled()
                             and cookie_source.startswith(("browser_", "browser_worker"))
                         ):
-                            retried_browser_reload = True
+                            restore_psid = str(getattr(cookie_info, "psid", "") or "")
+                            if not restore_psid or os.environ.get("GEMINI_PSID") != restore_psid:
+                                raise ClientAuthenticationRequired(
+                                    auth_reason="GEMINI_SESSION_REJECTED", browser_auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH",
+                                )
+                            self._initialized = False
                         else:
                             raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
                     else:
                         return client
+                generation = self._generation
+                init_task = self._init_task
+                if init_task is not None and not init_task.done():
+                    if init_task.get_loop() is not loop:
+                        raise RuntimeError("client initialization is already running on another event loop")
                 else:
-                    retried = False
-                if self._initialized and retried_browser_reload:
-                    retried = True
-                else:
-                    retried = False
-                    generation = self._generation
-                    init_task = self._init_task
-                    if init_task is not None and not init_task.done():
-                        if init_task.get_loop() is not loop:
-                            raise RuntimeError("client initialization is already running on another event loop")
-                    else:
-                        init_task = loop.create_task(
-                            self._initialize_generation(client, generation),
-                            name=f"gemini-client-init-{generation}",
-                        )
-                        self._init_task = init_task
-            if retried:
-                await self.reset_async()
-                os.environ.pop("GEMINI_PSID", None)
-                os.environ.pop("GEMINI_PSIDTS", None)
-                invalidate_verified_browser_session_cache()
-                prepare_browser_cookie_cache(force=True)
-                self.browser_auth_reason = None
-                self._browser_retry_at = 0.0
-                continue
+                    init_task = loop.create_task(
+                        self._initialize_generation(client, generation, restore_psid=restore_psid),
+                        name=f"gemini-client-init-{generation}",
+                    )
+                    self._init_task = init_task
 
             # A cancelled caller must not cancel the shared initialization used by
             # other requests. Reset explicitly cancels the underlying task.
             assert init_task is not None
             return await asyncio.shield(init_task)
 
-    async def _initialize_generation(self, client: Any, generation: int) -> Any:
+    async def _initialize_generation(self, client: Any, generation: int, *, restore_psid: str | None = None) -> Any:
         """Initialize one client generation without publishing stale state."""
         current_task = asyncio.current_task()
         try:
@@ -497,17 +516,20 @@ class ClientManager:
 
             init_options = dict(timeout=30, verbose=False, auto_close=False,
                                 auto_refresh=auto_refresh_enabled)
-            auth_reason = None
-            try:
-                await client.init(**init_options)
-                if _explicitly_unauthenticated(client):
-                    auth_reason = "GEMINI_SESSION_REJECTED"
-            except AuthError as error:
-                if classify_exception(error).error_code == "RATE_LIMITED":
-                    raise
-                auth_reason = "GEMINI_SESSION_UNVERIFIED"
+            auth_reason = "GEMINI_SESSION_REJECTED" if restore_psid else None
+            if restore_psid is None:
+                try:
+                    await client.init(**init_options)
+                    if _explicitly_unauthenticated(client):
+                        auth_reason = "GEMINI_SESSION_REJECTED"
+                except AuthError as error:
+                    if classify_exception(error).error_code == "RATE_LIMITED":
+                        raise
+                    auth_reason = "GEMINI_SESSION_UNVERIFIED"
             if auth_reason:
-                await self._restore_browser_authentication(client, generation, init_options, auth_reason=auth_reason)
+                await self._restore_browser_authentication(
+                    client, generation, init_options, auth_reason=auth_reason, expected_psid=restore_psid,
+                )
             with self._lock:
                 if self._generation != generation or self._client is not client:
                     raise ClientInitializationResetError("client reset during initialization")
@@ -545,6 +567,7 @@ class ClientManager:
 
     async def _restore_browser_authentication(
         self, client: Any, generation: int, options: dict[str, Any], *, auth_reason: str,
+        expected_psid: str | None = None,
     ) -> None:
         """Reinitialize the same undispatched client once using the bound account."""
         from gemini_webapi.exceptions import AuthError
@@ -553,9 +576,11 @@ class ClientManager:
             reason = "BROWSER_COOKIE_AUTO_LOAD_DISABLED" if COOKIE_MANAGER_AVAILABLE else "BROWSER_COOKIE_DEPENDENCY_MISSING"
             raise ClientAuthenticationRequired(auth_reason=auth_reason, browser_auth_reason=reason)
         manager = get_cookie_manager()
-        old_psid = os.environ.get("GEMINI_PSID", "")
+        old_psid = expected_psid if expected_psid is not None else os.environ.get("GEMINI_PSID", "")
         if not old_psid:
             raise ClientAuthenticationRequired(auth_reason=auth_reason)
+        if os.environ.get("GEMINI_PSID", "") != old_psid:
+            raise ClientAuthenticationRequired(auth_reason=auth_reason, browser_auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
         try:
             discovery = await asyncio.wait_for(
                 asyncio.to_thread(
