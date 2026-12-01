@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+### Documentation
+
+- Align contributor commands, development Skill routing and its invocation prompt
+  with the installed eight-tool function MCP, six-tool account module and account
+  CLI. Mark retired console commands as historical and preserve legacy profiles.
+
 ## [0.24.6] - 2026-11-29
 
 ### Fixed

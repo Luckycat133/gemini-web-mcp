@@ -8,7 +8,7 @@ Python 3.11+, MCP Python SDK v2. `src/surfaces/function.py` owns the eight-tool 
 
 ## Change contracts
 
-- Keep `gemini_` tool names stable. Cross-surface workflow logic belongs in services; rendering and argument compatibility belong in adapters.
+- Keep public tool names stable, including the hyphenated function catalog and `gemini_` account/compatibility tools. Cross-surface workflow logic belongs in services; rendering and argument compatibility belong in adapters.
 - Tool changes preserve registration, annotations, result states and relevant primary/compact parity. Update `evaluations/gemini_web_mcp_contract.xml` when capabilities or safety metadata change.
 - RPC changes belong in `src/infrastructure/rpc_contracts.py`, with fixtures for success, empty, rejection and changed shape. Mutation services return read-back status; never turn missing evidence into success.
 - For artifact, onboarding, tool-surface, packaging or release work, read [verification contracts and commands](docs/agent-verification.md). Offline/mock results and live-account results are separate evidence.
@@ -16,7 +16,7 @@ Python 3.11+, MCP Python SDK v2. `src/surfaces/function.py` owns the eight-tool 
 ## Commands
 
 - Setup: `python -m venv .venv && . .venv/bin/activate`, then `pip install -e ".[all,dev]"`.
-- Business surfaces: `gemini-mcp-function` for Gemini functionality and `gemini-mcp-account` for explicit account work. `gemini-mcp-server` defaults to the function surface when `GEMINI_TOOLS` is unset.
+- Business surfaces: `gemini-web-mcp` starts the eight-tool function server; `python -I -m src.surfaces.account` starts the six-tool account server. `gemini-web-cli` owns account CLI commands. `python -m src.server` selects compatibility profiles and defaults to function when `GEMINI_TOOLS` is unset.
 - Compatibility profiles: `GEMINI_TOOLS=core python -m src.server`; use `all` only for broader maintenance. The published 0.2.2 interface divergence is documented in `docs/source-update-integration.md`.
 - Static gates: `python -m ruff check src tests scripts` and `python -m mypy src scripts`.
 - Offline suite: `python -m pytest -q`; architecture/distribution gate: `python scripts/run_contract_checklist.py`.

@@ -45,7 +45,7 @@ For every dedicated surface, test:
 - exact MCP server name and console entrypoint;
 - deterministic ordered tool list;
 - no unrelated tools;
-- `gemini_` prefix on every public tool;
+- exact public names: hyphenated names on the eight-tool function surface and `gemini_` names on account/legacy surfaces;
 - input/output schema, descriptions, annotations, structured content, and representative calls;
 - stable errors and operation/Artifact/verification fields;
 - delegation to shared services rather than duplicated execution;
@@ -53,7 +53,7 @@ For every dedicated surface, test:
 
 ### Function and Account Catalogs
 
-Verify the two six-tool default catalogs on independent connections, including their schemas and annotations. Verify that both explicit full profiles retain the previous 17-tool contracts. `gemini_ask` covers current-web questions, typed inputs, local session turns and background ordinary Notebook Chat. `gemini_run_task` starts Task. Media, Task and Notebook Chat start by returning a handle. Status reads and result recovery expose their own annotations. Default Task metadata is read-only, exact chat deletion is separate, and `account-full` cleanup is limited to the MCP-owned ledger. Keep the five-tool assist, compact and other legacy catalogs compatible.
+Verify the eight-tool function and six-tool account default catalogs on independent connections, including their schemas and annotations. Verify that both explicit full profiles retain the previous 17-tool contracts. `ask-gemini` covers current-web questions, typed inputs, local session turns and background ordinary Notebook Chat. `run-task` starts Task. Media, Task and Notebook Chat start by returning a handle. Status reads and result recovery expose their own annotations. Default Task metadata is read-only, exact chat deletion is separate, and `account-full` cleanup is limited to the MCP-owned ledger. Keep the five-tool assist, compact and other legacy catalogs compatible.
 
 Golden catalogs and schemas are reviewed contracts. Do not regenerate them automatically after failure.
 
@@ -134,8 +134,8 @@ Maintain positive cases and near-miss negatives for function/account routing. Te
 
 Expected behavior:
 
-- assistance and generation requests select `gemini-mcp-function`;
-- explicit Gemini account requests select `gemini-mcp-account`;
+- assistance and generation requests select `gemini-web-mcp`;
+- explicit Gemini account requests select `python -I -m src.surfaces.account`;
 - repository work selects `gemini-web-mcp-development`;
 - internal account use does not select account without user account-data intent.
 
@@ -260,12 +260,14 @@ A bounded 2026-08-08 run observed authentication, text, sessions, typed history,
 
 A full live baseline should verify the new focused surfaces, classify entitlement absence separately from drift/failure, and account for every created resource by returned ID. Retain only sanitized state and metadata—never credentials, private content, or raw responses.
 
-## Implemented source and focused contract routing (2026-10-03)
+## Implemented source and focused contract routing (2026-12-02)
 
-Re-read pyproject.toml and the current sources before reporting implementation.
-The inspected package exposes `gemini-mcp-server`, `gemini-mcp-skill-server`,
-`gemini-mcp-onboarding`, and `gemini-mcp-assist`. `src/surfaces/assist.py` owns
-five assistance tools. Function and account entrypoints use shared SQLite operation and cleanup services; compatibility surfaces remain available.
+The installed commands are `gemini-web-mcp` and `gemini-web-cli`.
+Account, assist, compact and onboarding remain runnable Python modules; see
+[architecture.md](architecture.md) for current MCP launch commands. The former
+`gemini-mcp-server`, `gemini-mcp-skill-server`, `gemini-mcp-onboarding` and
+`gemini-mcp-assist` console commands described in the 2026-10-03 snapshot are
+not current entrypoints. Shared SQLite services own operation and cleanup state.
 
 | Change | Shared owner / contract | First useful checks |
 |---|---|---|

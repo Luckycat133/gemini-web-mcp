@@ -78,7 +78,9 @@ def test_development_skill_defines_focused_products_and_tool_catalogs() -> None:
     text = _all_text(PUBLIC_SKILL)
 
     for required in (
-        "gemini-mcp-function", "gemini-mcp-account", "gemini-mcp-assist",
+        "gemini-web-mcp", "gemini-web-cli", "src.surfaces.account", "src.surfaces.assist",
+        "ask-gemini", "generate-image", "generate-video", "generate-music",
+        "run-research", "run-task", "get-operation", "check-quota",
         "gemini_ask", "gemini_search", "gemini_understand_image", "gemini_understand", "gemini_research",
         "gemini_start_chat", "gemini_send_message", "gemini_list_sessions", "gemini_reset_session",
         "gemini_generate_image", "gemini_edit_image", "gemini_generate_video", "gemini_generate_music",
@@ -129,8 +131,8 @@ def test_development_skill_keeps_settled_decisions_out_of_owner_questions() -> N
     roadmap = (PUBLIC_SKILL / "references" / "roadmap.md").read_text(encoding="utf-8")
 
     assert "Settled Product Decisions" in skill
-    assert "gemini-mcp-function" in roadmap
-    assert "gemini-mcp-account" in roadmap
+    assert "eight function tools" in roadmap
+    assert "six account tools" in roadmap
     assert "MCP-owned ledger" in roadmap
     assert "Remaining Owner Choice" in roadmap
     assert "The remaining owner-level choice is the first officially supported client/OS/distribution matrix" in skill
