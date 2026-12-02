@@ -15,6 +15,10 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
   with the installed eight-tool function MCP, six-tool account module and account
   CLI. Mark retired console commands as historical and preserve legacy profiles.
 
+## [0.24.7] - 2026-12-02
+
+- Share operation-owned metadata retention across create, idempotent admission and targeted expiration. Remove orphan task inputs, manifests, image sources and artifact records atomically with expired operations; preserve protected/unverified operations and account/chat guards.
+
 ## [0.24.6] - 2026-11-29
 
 ### Fixed

@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.6 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.7 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -22,6 +22,8 @@
 > **Status: Active Development — Flagship Public Project**
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
+
+Maintenance 0.24.7 cleans expired operation metadata transactionally while retaining protected operations and account/chat guards.
 
 ## What It Does
 
@@ -51,7 +53,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.6`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.7`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp

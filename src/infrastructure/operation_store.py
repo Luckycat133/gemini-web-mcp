@@ -127,6 +127,21 @@ class OperationStore:
     _read_schema_ready = staticmethod(read_schema_ready)
     _initialize_schema = staticmethod(initialize_schema)
 
+    @staticmethod
+    def _delete_orphan_metadata(db: sqlite3.Connection, operation_id: str | None = None) -> None:
+        """Expire only operation-owned rows in the same transaction as their parent.
+
+        Account/chat approval and schedule guards have independent lifetimes.
+        Restrict explicit expiration to its addressed handle; batch admission
+        also repairs orphan rows left by older writers.
+        """
+        for table in ("operation_artifacts", "task_inputs", "task_file_manifests", "operation_image_sources"):
+            query = f"DELETE FROM {table} WHERE operation_id NOT IN (SELECT operation_id FROM operations)"
+            parameters = () if operation_id is None else (operation_id,)
+            if operation_id is not None:
+                query += " AND operation_id=?"
+            db.execute(query, parameters)
+
     def create(self, operation_id: str, operation: str, *, retain_chat: bool = False,
                delete_after_seconds: int | None = None, requested_model: str | None = None,
                thinking_level: str | None = None) -> None:
@@ -137,7 +152,7 @@ class OperationStore:
                 f"DELETE FROM operations WHERE created_at <= ? AND cleanup_protected=0 AND NOT ({_UNVERIFIED_WEB_MEDIA})",
                 (now - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
             )
-            db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
+            self._delete_orphan_metadata(db)
             db.execute(
                 """INSERT INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,
@@ -168,7 +183,7 @@ class OperationStore:
                      AND operation_id <> ? AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
                 (now - RETENTION_SECONDS, operation_id, OMNI_VIDEO_API_BACKEND),
             )
-            db.execute("DELETE FROM operation_artifacts WHERE operation_id NOT IN (SELECT operation_id FROM operations)")
+            self._delete_orphan_metadata(db)
             cursor = db.execute(
                 """INSERT OR IGNORE INTO operations
                 (operation_id, operation, state, phase, created_at, updated_at, verification_status,
@@ -362,10 +377,7 @@ class OperationStore:
                      AND NOT ({_UNVERIFIED_WEB_MEDIA})""",
                 (operation_id, self.clock() - RETENTION_SECONDS, OMNI_VIDEO_API_BACKEND),
             )
-            db.execute("DELETE FROM operation_artifacts WHERE operation_id=? AND NOT EXISTS (SELECT 1 FROM operations WHERE operation_id=?)",
-                       (operation_id, operation_id))
-            db.execute("DELETE FROM task_inputs WHERE operation_id=? AND NOT EXISTS (SELECT 1 FROM operations WHERE operation_id=?)",
-                       (operation_id, operation_id))
+            self._delete_orphan_metadata(db, operation_id)
 
     def is_cleanup_protected(self, chat_id: str) -> bool:
         """Protect unresolved Web media and explicitly protected operations from automatic deletion."""

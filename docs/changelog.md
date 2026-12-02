@@ -6,6 +6,10 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.24.7] - 2026-12-02
+
+- Share transaction-bound expiration for operation-owned artifact, input, manifest and image-source rows; preserve protected operations, idempotent handles and independent account/chat guards.
+
 ## [0.24.6] - 2026-11-29
 
 ### Fixed
