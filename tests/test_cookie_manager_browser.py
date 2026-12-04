@@ -468,20 +468,20 @@ def test_get_cookies_from_browser_returns_empty_for_unsupported_browser(monkeypa
     import browser_cookie3
 
     readers = []
-    for name in ("chrome", "firefox", "edge", "opera", "brave"):
+    for name in ("chrome", "safari", "firefox", "edge", "opera", "brave"):
         reader = MagicMock(return_value=[])
         monkeypatch.setattr(browser_cookie3, name, reader)
         readers.append(reader)
-    assert CookieManager.get_cookies_from_browser("safari") == {}
+    assert CookieManager.get_cookies_from_browser("unsupported-browser") == {}
     assert all(not reader.called for reader in readers)
 
 
 def test_list_browser_cookie_profiles_returns_error_for_unsupported_browser():
     """不支持的浏览器 → 返回含 error 的列表（line 204）。"""
-    result = CookieManager.list_browser_cookie_profiles("safari")
+    result = CookieManager.list_browser_cookie_profiles("unsupported-browser")
     assert len(result) == 1
     assert "error" in result[0]
-    assert "safari" in result[0]["error"]
+    assert "unsupported-browser" in result[0]["error"]
 
 
 def test_get_cookie_from_browser_delegates_to_get_cookies(monkeypatch):
@@ -1284,3 +1284,25 @@ def test_cookie_validation_errors_are_safe_in_profile_results_and_logs(monkeypat
     assert profiles[0]["error_type"] == "RuntimeError"
     assert secret not in json.dumps(profiles)
     assert secret not in caplog.text
+
+
+def test_discover_browser_cookies_falls_back_to_safari_on_macos(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        CookieManager,
+        "_read_browser_candidates",
+        staticmethod(lambda browser, _timeout, _reasons=None, **_kw: (
+            [("auto", {"__Secure-1PSID": "safari-psid"})] if browser == "safari" else []
+        )),
+    )
+    validate = MagicMock(
+        return_value=BrowserCookieDiscovery(cookies={"__Secure-1PSID": "safari-psid"}, source="browser_safari")
+    )
+    monkeypatch.setattr(CookieManager, "_validate_browser_candidates", validate)
+
+    result = CookieManager.discover_browser_cookies()
+    assert result.source == "browser_safari"
+    assert result.cookies == {"__Secure-1PSID": "safari-psid"}
+    validate.assert_called_once_with([("browser_safari", {"__Secure-1PSID": "safari-psid"})])

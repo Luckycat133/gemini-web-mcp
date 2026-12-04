@@ -24,7 +24,7 @@ from .sdk_auth_logging import suppress_sdk_auth_logs
 
 logger = logging.getLogger(__name__)
 _BROWSER_COOKIE_ACCESS_LOCK = threading.Lock()
-_SUPPORTED_BROWSERS = ("chrome", "chrome-beta", "edge", "brave", "firefox", "opera")
+_SUPPORTED_BROWSERS = ("chrome", "chrome-beta", "safari", "edge", "brave", "firefox", "opera")
 _GOOGLE_ACCOUNTS_HOST = "accounts.google.com"
 _GOOGLE_ACCOUNTS_COOKIE = "LSID"
 _GOOGLE_CHALLENGE_COOKIE = "GOOGLE_ABUSE_EXEMPTION"
@@ -269,7 +269,16 @@ class CookieManager:
 
         if browser not in _SUPPORTED_BROWSERS:
             return BrowserCookieDiscovery(reason="BROWSER_COOKIE_NOT_FOUND")
-        attempt_browsers = [browser] if profile else [browser, *(name for name in _SUPPORTED_BROWSERS if name != browser)]
+        if browser == "safari" and sys.platform != "darwin":
+            return BrowserCookieDiscovery(reason="BROWSER_COOKIE_NOT_FOUND")
+        if profile:
+            attempt_browsers = [browser]
+        else:
+            fallback_browsers = [
+                name for name in _SUPPORTED_BROWSERS
+                if name != browser and (name != "safari" or sys.platform == "darwin")
+            ]
+            attempt_browsers = [browser, *fallback_browsers]
         reasons: set[str] = set()
         for attempt_browser in attempt_browsers:
             browser_reasons: set[str] = set()
@@ -326,6 +335,8 @@ class CookieManager:
     ) -> list[tuple[str, dict[str, str]]]:
         import browser_cookie3
 
+        if browser == "safari" and sys.platform != "darwin":
+            return []
         reader = getattr(browser_cookie3, "chrome" if browser == "chrome-beta" else browser, None)
         if not callable(reader):
             return []
@@ -452,6 +463,7 @@ class CookieManager:
             paths = {
                 "chrome": base / "Google/Chrome",
                 "chrome-beta": base / "Google/Chrome Beta",
+                "safari": home / "Library/Containers/com.apple.Safari/Data/Library/Cookies",
                 "edge": base / "Microsoft Edge",
                 "brave": base / "BraveSoftware/Brave-Browser",
                 "opera": base / "com.operasoftware.Opera",
@@ -878,7 +890,7 @@ class CookieManager:
         从浏览器自动获取 Cookie
 
         Args:
-            browser: 浏览器类型 (chrome, firefox, edge, opera, brave)
+            browser: 浏览器类型 (chrome, chrome-beta, safari, firefox, edge, opera, brave)
 
         Returns:
             (psid, psidts) 元组
