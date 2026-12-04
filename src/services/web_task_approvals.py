@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
+_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
 
 
 def web_task_approvals_enabled() -> bool:
@@ -179,9 +180,17 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
               mutation_scope(owner=owner), model_policy_scope("task", allow_fallback=False)):
             if current_account_key() != owner:
                 return
-            await client.generate_content(
-                prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
-            )
+            try:
+                await asyncio.wait_for(
+                    client.generate_content(
+                        prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
+                    ),
+                    timeout=_APPROVAL_DISPATCH_TIMEOUT_SECONDS,
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+        if current_account_key() != owner:
+            return
         observed = await fetch_task_progress_turn(client, chat_id)
         verified = (current_account_key() == owner and isinstance(observed, dict)
                     and observed.get("chat_id") == chat_id and observed.get("latest_verified") is True

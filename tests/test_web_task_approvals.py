@@ -423,3 +423,24 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     )
     assert watcher_inst.last_scan_summary["subagents_discovered"] == [sub_cid]
     assert watcher_inst.last_scan_summary["approved"] == [sub_cid]
+
+
+def test_approve_web_task_browser_bounds_hang_and_verifies_continuation(watcher, monkeypatch):
+    run, client, store = watcher
+    monkeypatch.setattr(approvals, "_APPROVAL_DISPATCH_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        approvals,
+        "fetch_task_progress_turn",
+        AsyncMock(side_effect=[_turn(), _turn(), _turn(rid="r_running", status=2)]),
+    )
+
+    async def hanging_generate(**kwargs):
+        await asyncio.Future()
+
+    client.generate_content.side_effect = hanging_generate
+    asyncio.run(run.scan(client, store))
+
+    assert client.generate_content.await_count == 1
+    assert run.last_scan_summary["approved"] == ["c_fixture"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
