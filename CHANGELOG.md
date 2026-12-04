@@ -9,30 +9,59 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
-### Documentation
+### Added
 
-- Align contributor commands, development Skill routing and its invocation prompt
-  with the installed eight-tool function MCP, six-tool account module and account
-  CLI. Mark retired console commands as historical and preserve legacy profiles.
+- Local Anthropic/OpenAI HTTP API gateway (`gemini-web-cli serve`) with sticky same-context chat reuse, client tool-call XML bridge, generated media `/v1/media/{filename}` serving, SSE keepalives, and client warmup.
+- Paid-tier no-hang payload slot scope (`ThinkingLevelGeminiClient.no_hang_scope`), oversized prompt `message.txt` context spillover (`GEMINI_API_CONTEXT_FILE_BYTES`), tiered `45s`/`90s` upstream watchdog timeouts, and single pre-emission retry on timeout or canned refusal in `src/http_api.py`.
+- Direct runtime dependency declarations for `starlette` and `uvicorn` in `pyproject.toml` and `scripts/dependency_contract.py`.
 
-## [0.24.7] - 2026-12-02
+### Changed
 
-- Share operation-owned metadata retention across create, idempotent admission and targeted expiration. Remove orphan task inputs, manifests, image sources and artifact records atomically with expired operations; preserve protected/unverified operations and account/chat guards.
+- Unify paginated RPC source crawling, account-fenced client readiness, and stateless Markdown formatters (`manage_formatters.py`) in `src/tools/manage.py`; share synchronous media lifecycle, option validation, session turn routing, operation status/result presentation, and `PromptStore` in `src/skill_server.py`; extract `remy_schedule_parsers.py` and `preference_parsers.py` and deduplicate JSPB timestamp and model-turn/candidate selection primitives in `src/infrastructure/rpc_parsers.py`.
+- Share operation-owned metadata retention across create, idempotent admission and targeted expiration; remove orphan task inputs, manifests, image sources and artifact records atomically with expired operations while preserving protected/unverified operations and account/chat guards.
+- Align contributor commands, development Skill routing and its invocation prompt with the installed eight-tool function MCP, six-tool account module and account CLI.
+
+### Security
+
+- Require Pillow 13 for image and browser-control extras to include upstream decoder security fixes; run CodeQL on maintained refactor branches as well as mainline.
+
+## [0.24.10] - 2026-11-29
+
+### Fixed
+
+- Report domain failures from all unified tools as MCP tool errors with one actionable text reply. Pending operations and elapsed observation windows remain readable successes. Compatibility profiles retain their response contracts.
+
+## [0.24.9] - 2026-11-29
+
+### Changed
+
+- Return a single readable reply from all eight unified MCP tools. Surface operation IDs, status, Task confirmation fields and artifact locators directly, while keeping typed evidence in `_meta.domain_result`. Long answers and report previews appear only once.
+
+## [0.24.8] - 2026-11-29
+
+### Fixed
+
+- Return one answer from unified `ask-gemini` without a duplicate JSON result. Preserve typed errors, grounding, retention evidence, and session or operation handles. Omit Gemini's trailing suggestion cards and automatically cleaned chat IDs from the visible reply.
+
+## [0.24.7] - 2026-11-29
+
+### Changed
+
+- Remove generation deadlines and public `timeout_seconds` options for Chat, file analysis, Task, Deep Research, and media. Old operation payloads keep their original handles.
+- Return operation handles immediately by default for Notebook Chat, Task, Deep Research, image, video, and music in the unified surface. Optional result waits only observe the original operation.
 
 ## [0.24.6] - 2026-11-29
 
 ### Fixed
 
-- Mark failed domain results from the eight public MCP tools with `isError=true`, preserving their original text, metadata and structured output. Successful pending operations and legacy profiles retain their existing behavior. Backported the error-flag adapter from development commit `b979d578` without its reply-format or generation-timeout changes.
-- Verify authentication/input failures and accepted operations over real modern and legacy stdio using isolated synthetic services, without accessing credentials or calling Gemini.
+- Let unified `ask-gemini` chat, mixed-input, and session generation wait for the upstream response by default. Disable the MCP wait deadline, the SDK stream watchdog, and the HTTP stream cutoff for those requests. Explicit timeouts, connection setup, and Notebook background work keep their own limits.
 
 ## [0.24.5] - 2026-11-29
 
-### Security
+### Fixed
 
-- Require Pillow 13 for image and browser-control extras to include the upstream
-  decoder security fixes; retain the existing Python 3.11 minimum.
-- Run CodeQL on the maintained Gemini refactor branches as well as mainline.
+- Report `ask-gemini` timeouts as MCP tool errors and preserve the structured timeout result and diagnostic ID.
+- Accept a 30–900 second `timeout_seconds` override for `ask-gemini`. Keep existing defaults, share a single generation deadline across eligible retries, and do not replay timed-out requests.
 
 ## [0.24.4] - 2026-11-29
 
