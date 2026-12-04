@@ -48,10 +48,10 @@ from ..services import (
     artifact_result,
     artifact_save_failure_result,
 )
+from ..services.model_policy import model_policy_scope
 from ..services.research import (
     RESEARCH_DEFERRED_CLEANUP_SECONDS,
     ResearchRequest,
-    await_before_deadline as _await_before_deadline,
     format_research_query as _format_research_query,
     has_native_research_api as _has_native_research_api,
     _failure_from_exception as _research_failure_from_exception,
@@ -91,7 +91,6 @@ def register_research_tools(mcp: MCPServer):
         research_model: Any,
         thinking_level: str,
         model_note: str,
-        timeout_seconds: int,
         poll_interval: int,
         wait_for_completion: bool,
         retain_chat: bool,
@@ -122,7 +121,6 @@ def register_research_tools(mcp: MCPServer):
             research_model=research_model,
             model_note=model_note,
             thinking_level=thinking_level,
-            timeout_seconds=timeout_seconds,
             operation="gemini_deep_research",
             operation_id=operation_id,
             schedule_chat_cleanup=schedule_remote_chat_cleanup,
@@ -147,13 +145,14 @@ def register_research_tools(mcp: MCPServer):
                          verification_status="completion_not_observed")
             return domain_text(
                 start.timed_out,
-                _deep_research_timeout_error(timeout_seconds).text,
+                _deep_research_transport_timeout_error().text,
                 use_result_data=True,
             )
         if start.error is not None:
             cid = _research_chat_id(plan=start.plan, chat=start.chat, response=start.start_output)
             if _research_start_outcome_unknown(start):
-                store.update(operation_id, state="partial", phase="plan_outcome_unverified", upstream_chat_id=cid,
+                phase = "plan_outcome_unverified" if start.failure_phase == "plan" else "start_returned"
+                store.update(operation_id, state="partial", phase=phase, upstream_chat_id=cid,
                              verification_status="start_outcome_unverified")
                 result = _research_unknown_result("gemini_deep_research", operation_id, start.plan, start.chat)
                 return domain_text(result, "研究请求结果尚未确认；请保留句柄并稍后检查，勿重复启动。",
@@ -242,13 +241,8 @@ def register_research_tools(mcp: MCPServer):
                     statuses=[], done=True, poll_count=0,
                 )
             elif getattr(plan, "research_id", None):
-                upstream_result = await _await_before_deadline(
-                    client.wait_for_deep_research(
-                        plan,
-                        poll_interval=poll_interval,
-                        timeout=timeout_seconds,
-                    ),
-                    timeout=timeout_seconds + poll_interval + 10,
+                upstream_result = await client.wait_for_deep_research(
+                    plan, poll_interval=poll_interval, timeout=float("inf"),
                 )
             else:
                 upstream_result = await _wait_for_deep_research_by_chat(
@@ -257,14 +251,13 @@ def register_research_tools(mcp: MCPServer):
                     chat=chat,
                     start_output=start_output,
                     poll_interval=poll_interval,
-                    timeout=timeout_seconds,
                 )
         except asyncio.TimeoutError:
             store.update(operation_id, state="timed_out", phase="report_wait_timed_out",
                          verification_status="completion_not_observed")
             return domain_text(
                 _research_timed_out_result(operation_id=operation_id, plan=plan, chat=chat, start_output=start_output),
-                _deep_research_timeout_error(timeout_seconds).text,
+                _deep_research_transport_timeout_error().text,
                 use_result_data=True,
             )
         if not operation_account_matches(record):
@@ -274,8 +267,7 @@ def register_research_tools(mcp: MCPServer):
         report_ready = has_ready_research_report(getattr(upstream_result, "final_output", None))
         state = (
             OperationState.COMPLETED if report_ready else
-            OperationState.PARTIAL if getattr(upstream_result, "done", False) else
-            OperationState.TIMED_OUT
+            OperationState.PARTIAL
         )
         # Rendering must follow the same document evidence as the typed result.
         upstream_result.done = report_ready
@@ -317,21 +309,17 @@ def register_research_tools(mcp: MCPServer):
         model_name: str,
         thinking_level: str,
         model_note: str,
-        timeout_seconds: int,
         retain_chat: bool,
         delete_after_seconds: int | None,
     ) -> list[TextContent]:
         """Fallback when the client lacks the native plan/start/wait API."""
-        response = await _await_before_deadline(
-            client.generate_content(
+        with model_policy_scope("research"):
+            response = await client.generate_content(
                 _format_research_query(query, model, model_note),
                 model=model_name,
                 deep_research=True,
                 thinking_level=thinking_level,
-                timeout=timeout_seconds,
-            ),
-            timeout=timeout_seconds,
-        )
+            )
         cid = _research_chat_id(response=response)
         operation_id = None
         if cid:
@@ -379,13 +367,10 @@ def register_research_tools(mcp: MCPServer):
             text += f"\n\nOperation handle: {operation_id}"
         return domain_text(operation_result, text, use_result_data=True)
 
-    def _deep_research_timeout_error(timeout_seconds: int) -> TextContent:
+    def _deep_research_transport_timeout_error() -> TextContent:
         return TextContent(
             type="text",
-            text=f"❌ Deep Research 超时（{timeout_seconds}秒）。\n\n"
-            "请确认：\n1. 您的账户是否有 AI Plus 订阅？\n"
-            "2. 网络和认证状态是否正常？\n"
-            "3. 研究主题是否适合在较短超时时间内完成？"
+            text="Deep Research 连接等待超时。请保留原任务句柄并检查结果。",
         )
 
     def _deep_research_generic_error(e: BaseException) -> TextContent:
@@ -401,7 +386,6 @@ def register_research_tools(mcp: MCPServer):
         query: str,
         model: str = "flash",
         thinking_level: str = "standard",
-        timeout_seconds: int = 600,
         poll_interval_seconds: int = 10,
         wait_for_completion: bool = False,
         retain_chat: bool = False,
@@ -417,7 +401,6 @@ def register_research_tools(mcp: MCPServer):
         参数:
         - query: 研究主题或问题
         - model: 模型选择 (thinking/pro)
-        - timeout_seconds: 超时时间（默认10分钟）
         - poll_interval_seconds: 研究状态轮询间隔（默认10秒）
         - background: 默认 True，提交后台任务并用返回的 operation_id 查询状态与结果
         - wait_for_completion: True 时显式等待最终报告；该选择优先于后台默认值
@@ -438,7 +421,7 @@ def register_research_tools(mcp: MCPServer):
         if background and not wait_for_completion:
             from ..services.background import submit_research
             result = await submit_research(ResearchRequest(
-                query=query, model=model, thinking_level=thinking_level, timeout_seconds=timeout_seconds,
+                query=query, model=model, thinking_level=thinking_level,
                 retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
                 operation="gemini_deep_research", operation_id=operation_id,
             ))
@@ -457,12 +440,12 @@ def register_research_tools(mcp: MCPServer):
             if _has_native_research_api(client):
                 return await _run_native_deep_research(
                     client, query, model, model_name, research_model,
-                    thinking_level, model_note, timeout_seconds, poll_interval,
+                    thinking_level, model_note, poll_interval,
                     wait_for_completion, retain_chat, delete_after_seconds,
                 )
             return await _run_fallback_deep_research(
                 client, query, model, model_name, thinking_level,
-                model_note, timeout_seconds, retain_chat, delete_after_seconds,
+                model_note, retain_chat, delete_after_seconds,
             )
 
         except asyncio.TimeoutError:
@@ -473,7 +456,7 @@ def register_research_tools(mcp: MCPServer):
             )
             return domain_text(
                 _research_domain_result(data),
-                _deep_research_timeout_error(timeout_seconds).text,
+                _deep_research_transport_timeout_error().text,
                 use_result_data=True,
             )
         except Exception as e:
@@ -679,56 +662,30 @@ async def _wait_for_deep_research_by_chat(
     chat,
     start_output,
     poll_interval: int,
-    timeout: int,
 ):
     """Fallback for Gemini Web responses that omit research_id in the plan."""
     cid = getattr(chat, "cid", "") or getattr(plan, "cid", "")
-    started = asyncio.get_running_loop().time()
+    fetch = getattr(client, "fetch_latest_chat_response", None)
+    if not cid or not callable(fetch):
+        return SimpleNamespace(
+            plan=plan, start_output=start_output, final_output=None, statuses=[],
+            done=False, poll_count=0,
+        )
+
     checks = 0
-    latest_output = None
-
-    while (asyncio.get_running_loop().time() - started) < timeout:
-        if cid and hasattr(client, "fetch_latest_chat_response"):
-            latest_output = await client.fetch_latest_chat_response(cid, limit=100, match=has_ready_research_report)
-            if has_ready_research_report(latest_output):
-                return SimpleNamespace(
-                    plan=plan,
-                    start_output=start_output,
-                    final_output=latest_output,
-                    statuses=[
-                        SimpleNamespace(
-                            state="completed",
-                            done=True,
-                            notes=[f"chat history contained a ready research document after {checks + 1} checks"],
-                        )
-                    ],
-                    done=True,
-                    poll_count=checks + 1,
-                )
+    while True:
+        latest_output = await fetch(cid, limit=100, match=has_ready_research_report)
         checks += 1
-        elapsed = asyncio.get_running_loop().time() - started
-        remaining = max(0.0, timeout - elapsed)
-        await asyncio.sleep(min(poll_interval, remaining))
-
-    return SimpleNamespace(
-        plan=plan,
-        start_output=start_output,
-        final_output=None,
-        statuses=[
-            SimpleNamespace(
-                state="unknown",
-                done=False,
-                notes=[
-                    (
-                        "research_id was not present in Gemini's plan; "
-                        f"checked chat history {checks} times"
-                    )
-                ],
+        if has_ready_research_report(latest_output):
+            return SimpleNamespace(
+                plan=plan,
+                start_output=start_output,
+                final_output=latest_output,
+                statuses=[SimpleNamespace(state="completed", done=True, notes=[])],
+                done=True,
+                poll_count=checks,
             )
-        ],
-        done=False,
-        poll_count=checks,
-    )
+        await asyncio.sleep(poll_interval)
 
 
 def _is_research_start_message(text: str) -> bool:
@@ -771,7 +728,8 @@ async def _request_completed_research_report(chat):
         "不要只说已经完成。"
     )
     try:
-        return await _await_before_deadline(chat.send_message(prompt), timeout=180)
+        with model_policy_scope("research"):
+            return await chat.send_message(prompt)
     except Exception as e:
         logger.warning("Failed to retrieve completed Deep Research report by follow-up: error_type=%s", type(e).__name__)
         return None

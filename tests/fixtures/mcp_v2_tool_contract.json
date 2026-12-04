@@ -153,7 +153,7 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "35fbbfab60503d8c01ba7b4d73a799d7cdad6b48d30de2fce8cab295a5106159",
+        "input_schema_sha256": "1c1f6a825ca286a4dceb0cada740da2164798f332166a2d7500b323ce0b15b4a",
         "name": "gemini_research",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -207,55 +207,55 @@
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "6c27a9d88cc075f43b899884d7a5c997b944cc592f10212c351d30461dc9f6db",
         "name": "ask-gemini",
-        "output_schema_sha256": "3ec3fa52366887650d1303844135e83923afe5067e4f192b55c46b18a2ea425d"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
         "name": "check-quota",
-        "output_schema_sha256": "b0e0beb7ab67b68735b362a79d372259099fb6bc1dd3e881c1086fd8e335de77"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "609bd3f62cf987eca9282471d0b25a65b195b5036d01739e9facf6a15d72429e",
+        "input_schema_sha256": "775d15f9f7c20d5d1517593ca459f8c32602dd268b9e7a8f8cb2075c5f982aee",
         "name": "generate-image",
-        "output_schema_sha256": "fe2661d319292b9e43a18e8462cc57b8617ec398107861f24f757e0a2a145d28"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "880180d3dc9ac7203e85a4958ed85fe1736be223cac9582bc12949ec62a8435d",
+        "input_schema_sha256": "6e9004d390a3fa755bf7c69f370549d64b294ef38175255b09a33dae469683e1",
         "name": "generate-music",
-        "output_schema_sha256": "cbedf28da01d17424ed9e4f6695b8180cf68420b3dc747ba0360699b64ab3310"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "4abef0ffc2a798b882f4d644fb4daedd57da9bce4e464d669eb9624242273765",
+        "input_schema_sha256": "8378f5870e349e1a76ee63b056fa6a6b701e767fc64085bfd052d8da0a059689",
         "name": "generate-video",
-        "output_schema_sha256": "71c05dbb66358c1ffcaa14e4f4a6c5ea321c59ce1e7c07b94cf4922ab8e64ab6"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "da2530b8e83bb5435774eeb2b005607d6113ddc4c04e91e8c051e5766660cfc8",
         "name": "get-operation",
-        "output_schema_sha256": "1ad1c722fa430a2b43c63336d88771aa17cc35414c1ea11daff4a6a41daabe97"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "ee516ff68bc653905dda8cda9983dec81d6034f5201316a21c2a3dcf8ea7528e",
+        "input_schema_sha256": "37ee9b11ca8192425cde5eeba113a873faa79a6f1e8160c3be9ea62c210b15f9",
         "name": "run-research",
-        "output_schema_sha256": "fbd7b84c21f912c9258a0fad38d83478b9577a87ecb1741f6b577620d157bd82"
+        "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "9ea8c16e7f1bb8af46ea81592f7824eea977afa353f13be6d61240839fd4fb2c",
+        "input_schema_sha256": "6a58ba5132fee2d985d74d3dee5352b066fed3a415f6bc89064d7a0608e5eca3",
         "name": "run-task",
-        "output_schema_sha256": "ab97b9bf376d198a9abb6cedff5e809494d27d1496378eb8aca5eb20ef57d6b3"
+        "output_schema_sha256": null
       }
     ],
     "function-full": [
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "ddb2a0af3494788a3d44d6f0ea5ad6c6e9a02eb461a4d929e3250b7dfb9d7c58",
+        "input_schema_sha256": "6c201b129f6d7e0d3d1998c0b2bb6a8bc4beb1492245932ab36503f74bd134cf",
         "name": "gemini_ask",
         "output_schema_sha256": "78a2db7115c594273728e1b9f7dfc18b1d38d5b68f3013755783cb265b0e5299"
       },
@@ -267,25 +267,25 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "25e01fef576b2e11ab19e366f14024130666e1314cb8e04abd8a3115d83931d6",
+        "input_schema_sha256": "d7b646993297d66b922ed1b64aecf39aa7e8b1a1f24984e3a6f58a2d201706da",
         "name": "gemini_edit_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "7c98b60e0e6ab3e872e441992c8eba2d707781cc47ecd26e39baeb1b4fce85bb",
+        "input_schema_sha256": "1514638388b5082ba4563593c0b75f47682b5670a46ba4c7d5995a23e5f37f9e",
         "name": "gemini_generate_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "b076b48090849fbf72dbfe597befdc552615a2bcfbc5368076a902db8d437217",
+        "input_schema_sha256": "6f8efe83c966d8b8669547d7d645d7d519d0a6658bcabe7d63659822fab7dd72",
         "name": "gemini_generate_music",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "32efa08fb4b7d7f9c0230fbe36eab156def86b8cdcfe65286bfbf7aa610184a7",
+        "input_schema_sha256": "7ec59b9dfb2e9ec621886a71f7958fbcf03e430faac615da7527bd44e132ca77",
         "name": "gemini_generate_video",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -315,7 +315,7 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "35fbbfab60503d8c01ba7b4d73a799d7cdad6b48d30de2fce8cab295a5106159",
+        "input_schema_sha256": "1c1f6a825ca286a4dceb0cada740da2164798f332166a2d7500b323ce0b15b4a",
         "name": "gemini_research",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -327,7 +327,7 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "4fbe29b418006a904c78f7a201a5ee255a3fe8411bfc3aebf9689fceb7d886ca",
+        "input_schema_sha256": "66e4a5a1650e1f784421b2c7086a3f9055fb112e0b1070af7ece8413ba982c1d",
         "name": "gemini_run_task",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
