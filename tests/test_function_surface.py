@@ -62,6 +62,7 @@ def test_function_catalog_and_safety_annotations(full):
         assert tools["gemini_get_operation_result"].annotations.destructive_hint is True
         assert tools["gemini_run_task"].annotations.destructive_hint is True
         assert tools["gemini_run_task"].input_schema["properties"]["model"]["default"] == "flash"
+        assert "timeout_seconds" not in tools["gemini_run_task"].input_schema["properties"]
         assert tools["gemini_generate_video"].input_schema["properties"]["thinking_level"]["default"] == "standard"
         edit_tool = tools["gemini_edit_image"]
         assert {"image_path", "image_paths", "source_operation_id", "source_artifact_id"} <= edit_tool.input_schema["properties"].keys()
@@ -70,6 +71,8 @@ def test_function_catalog_and_safety_annotations(full):
         assert tools["run-task"].annotations.destructive_hint is True
         assert tools["run-task"].input_schema["properties"]["model"]["default"] == "hydrogen"
         assert tools["run-task"].input_schema["properties"]["thinking_level"]["default"] == "medium"
+        assert tools["run-task"].input_schema["properties"]["wait_seconds"]["default"] == 0
+        assert "timeout_seconds" not in tools["run-task"].input_schema["properties"]
         assert "model" not in tools["generate-video"].input_schema["properties"]
         assert "duration_seconds" in tools["generate-video"].input_schema["properties"]
         assert "aspect_ratio" in tools["generate-video"].input_schema["properties"]
@@ -228,7 +231,7 @@ def test_function_notebook_question_dispatches_background_chat_without_task(monk
     assert data["ok"] and data["data"]["execution_mode"] == "chat"
     submit.assert_awaited_once()
     assert submit.await_args.args[0]["notebook_ids"] == ["notebooks/id"]
-    assert submit.await_args.args[0]["timeout_seconds"] == 600
+    assert "timeout_seconds" not in submit.await_args.args[0]
 
 
 @pytest.mark.parametrize("legacy_arguments", [{"action": "result"}, {"action": "status"}, {"background": False}])
@@ -248,7 +251,7 @@ def test_lean_research_rejects_legacy_modes_before_submission(monkeypatch, legac
 
 def test_function_ask_keeps_plain_hydrogen_medium_and_observed_grounding(monkeypatch):
     reply = SimpleNamespace(
-        text="synthetic answer", citations=[{"url": "https://source.example/", "title": "Source"}],
+        text='synthetic answer\n\n<FollowUp label="More?" query="Next question" />', citations=[{"url": "https://source.example/", "title": "Source"}],
         metadata=["c_test", "r_test"], rcid="rc_test", images=[], videos=[], media=[],
     )
     generate = AsyncMock(return_value=DomainResult.success(
@@ -258,8 +261,12 @@ def test_function_ask_keeps_plain_hydrogen_medium_and_observed_grounding(monkeyp
     async def run():
         async with Client(function.mcp, mode="auto", cache=None) as client:
             return await client.call_tool("ask-gemini", {"prompt": "Use the web to find a source."})
-    result = domain_result_from_call(asyncio.run(run()))
-    assert result["ok"] and result["data"]["answer"] == "synthetic answer"
+    wire_result = asyncio.run(run())
+    assert wire_result.structured_content is None
+    assert len(wire_result.content) == 1
+    assert wire_result.content[0].text == "synthetic answer\n\nSources:\n- https://source.example/"
+    result = domain_result_from_call(wire_result)
+    assert result["ok"] and "answer" not in result["data"]
     assert result["data"]["grounding_state"] == "grounded"
     assert result["data"]["sources"][0]["url"] == "https://source.example/"
     assert "session_id" not in result["data"]
@@ -285,8 +292,11 @@ def test_function_understand_routes_mixed_inputs_and_retention_to_shared_underst
                 ],
                 "retain_chat": True,
             })
-    result = domain_result_from_call(asyncio.run(run()))
-    assert result["ok"] and result["data"]["analysis"] == "Compared [image] and [note]."
+    wire_result = asyncio.run(run())
+    assert wire_result.structured_content is None
+    assert wire_result.content[0].text.startswith("Compared [image] and [note].")
+    result = domain_result_from_call(wire_result)
+    assert result["ok"] and "analysis" not in result["data"]
     assert [(item["id"], item["outcome"]) for item in result["data"]["inputs"]] == [
         ("image", "analyzed"), ("note", "analyzed"),
     ]
@@ -367,7 +377,7 @@ def test_function_ask_rejects_conflicting_modes_before_dispatch(monkeypatch, arg
     notebook.assert_not_awaited()
 
 
-def test_function_split_media_tools_use_modality_wait_defaults_and_options(monkeypatch):
+def test_function_split_media_tools_return_handles_and_allow_optional_observation(monkeypatch):
     from src.tools import operations as op_tools
 
     submitted = []
@@ -396,16 +406,27 @@ def test_function_split_media_tools_use_modality_wait_defaults_and_options(monke
     monkeypatch.setattr(op_tools, "_service", lambda: FakeService())
 
     async def run():
+        for full in (False, True):
+            async with Client(function.build_server(full=full), mode="auto", cache=None) as client:
+                for schema in (await client.list_tools()).tools:
+                    if schema.name in {"gemini_generate_image", "gemini_edit_image", "gemini_generate_video",
+                                       "gemini_generate_music", "generate-image", "generate-video", "generate-music"}:
+                        assert "timeout_seconds" not in schema.input_schema["properties"]
+                        assert schema.annotations.read_only_hint is False
+                        if not full:
+                            assert schema.input_schema["properties"]["wait_seconds"]["default"] == 0
         async with Client(function.mcp, mode="auto", cache=None) as client:
-            await client.call_tool("generate-image", {"prompt": "landscape", "aspect_ratio": "16:9"})
-            await client.call_tool("generate-music", {
+            image = await client.call_tool("generate-image", {"prompt": "landscape", "aspect_ratio": "16:9"})
+            music = await client.call_tool("generate-music", {
                 "prompt": "folk tune", "duration": "short", "genre": "acoustic",
             })
-            await client.call_tool("generate-video", {"prompt": "waves", "duration_seconds": 10})
-            await client.call_tool("generate-music", {"prompt": "async", "wait_seconds": 0})
+            video = await client.call_tool("generate-video", {"prompt": "waves", "duration_seconds": 10})
+            for result in (image, music, video):
+                assert domain_result_from_call(result)["data"]["state"] == "accepted"
+            await client.call_tool("generate-music", {"prompt": "observe", "wait_seconds": 5})
 
     asyncio.run(run())
-    assert [(wait, has_cb) for _, wait, has_cb in waits] == [(120, True), (240, True), (300, True)]
+    assert [(wait, has_cb) for _, wait, has_cb in waits] == [(5, True)]
     assert submitted[0]["aspect_ratio"] == "16:9"
     assert submitted[1]["music_genre"] == "acoustic"
     assert len(submitted) == 4

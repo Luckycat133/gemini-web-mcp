@@ -1,0 +1,705 @@
+"""Unit tests for the lightweight Gemini Web HTTP API with sticky sessions."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from starlette.testclient import TestClient
+
+from src import http_api
+
+
+def _make_fake_client(calls: list[dict], *, images_on_turn: bool = False):
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+            self.model = model
+
+    class FakeImage:
+        title = "Render"
+
+        async def save(self, path="temp", filename=None, verbose=False, client=None):
+            target = Path(path) / (filename or "gen.png")
+            target.write_bytes(b"PNGDATA")
+            return str(target)
+
+    class FakeClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            chat = kwargs["chat"]
+            calls.append({**kwargs, "initial_metadata": list(chat.metadata)})
+            is_followup = bool(chat.metadata)
+            if not is_followup:
+                chat.metadata = ["c_sticky_1", "r_1", "rc_1"]
+                yield SimpleNamespace(
+                    thoughts_delta="plan...", thoughts="plan...", text_delta="Hello <Foll", text="Hello <Foll",
+                    metadata=chat.metadata, images=[],
+                )
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="plan...", text_delta='owUp label="Next" query="q"/>world',
+                    text='Hello <FollowUp label="Next" query="q"/>world',
+                    metadata=chat.metadata, images=[FakeImage()] if images_on_turn else [],
+                )
+            else:
+                chat.metadata = ["c_sticky_1", "r_2", "rc_2"]
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="", text_delta="Second turn!", text="Second turn!",
+                    metadata=chat.metadata, images=[],
+                )
+
+        async def generate_content(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                text="",
+                metadata=["c_img_only", "r_i", "rc_i"],
+                images=[FakeImage()],
+            )
+
+    return FakeClient()
+
+
+def test_http_api_health_hello_models_and_sticky_anthropic_reuse(monkeypatch, tmp_path):
+    calls: list[dict] = []
+    fake_client = _make_fake_client(calls, images_on_turn=True)
+    deleted: list[str] = []
+
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    with TestClient(http_api.create_app()) as tc:
+        assert tc.head("/api/hello").status_code == 200
+        assert tc.get("/api/hello").status_code == 200
+
+        h = tc.get("/health")
+        assert h.status_code == 200
+        h_json = h.json()
+        assert h_json["service"] == "gemini-web-api"
+        assert h_json["sticky_hits"] == 0 and h_json["sticky_misses"] == 0
+
+        models = tc.get("/v1/models").json()["data"]
+        assert [m["id"] for m in models] == ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
+        assert all(m["effort_levels"] == ["low", "medium", "high"] for m in models)
+
+        # Turn 1 (miss) + multimodal image input + generated image output + <FollowUp/> stripped
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        r1 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon[1m]",
+            "output_config": {"effort": "high"},
+            "system": [{"type": "text", "text": "Be concise", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+                {"type": "text", "text": "Turn one question"},
+            ]}],
+        })
+        assert r1.status_code == 200
+        assert r1.headers["x-gemini-sticky-session"] == "miss"
+        assert r1.headers["x-gemini-chat-id"] == "c_sticky_1"
+        body1 = r1.json()
+        assert body1["content"][0] == {"type": "thinking", "thinking": "plan...", "signature": "gemini-web"}
+        text1 = body1["content"][1]["text"]
+        assert "FollowUp" not in text1
+        assert "Hello world" in text1 and "/v1/media/" in text1
+        assert calls[0]["model"] == "neon" and calls[0]["thinking_level"] == "high"
+        assert calls[0]["timeout"] == 90.0
+        assert len(calls[0]["files"]) == 1
+
+        # Verify generated image downloadable via /v1/media/{filename}
+        media_name = text1.split("/v1/media/")[1].split(")")[0]
+        img_resp = tc.get(f"/v1/media/{media_name}")
+        assert img_resp.status_code == 200 and img_resp.content == b"PNGDATA"
+
+        # Turn 2 with prefix [U1, A1] -> sticky HIT, sends ONLY delta user prompt
+        r2 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "output_config": {"effort": "high"},
+            "system": "Be concise",
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+                    {"type": "text", "text": "Turn one question"},
+                ]},
+                {"role": "assistant", "content": [{"type": "text", "text": text1}]},
+                {"role": "user", "content": "Followup question"},
+            ],
+        })
+        assert r2.status_code == 200
+        assert r2.headers["x-gemini-sticky-session"] == "hit"
+        assert r2.headers["x-gemini-chat-id"] == "c_sticky_1"
+        assert calls[1]["prompt"] == "Followup question"
+        assert calls[1]["initial_metadata"] == ["c_sticky_1", "r_1", "rc_1"]
+        assert "Second turn!" in r2.json()["content"][0]["text"]
+
+        h2 = tc.get("/health").json()
+        assert h2["sticky_hits"] == 1 and h2["sticky_misses"] == 1 and h2["sticky_chats"] == 1
+
+    # Shutdown cleans up owned remote chat once
+    assert deleted == ["c_sticky_1"]
+
+
+def test_http_api_anthropic_sse_followup_strip_and_openai_routes(monkeypatch, tmp_path):
+    calls: list[dict] = []
+    fake_client = _make_fake_client(calls, images_on_turn=False)
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        # Anthropic SSE stream strips split <FollowUp .../> and includes signature_delta
+        sse_resp = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen-medium",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Stream test with 2 < 3 math"}],
+        })
+        assert sse_resp.status_code == 200
+        raw = sse_resp.text
+        assert "event: message_start" in raw
+        assert '"type": "thinking_delta"' in raw
+        assert '"type": "signature_delta"' in raw
+        assert '"type": "text_delta"' in raw
+        assert "FollowUp" not in raw
+        assert "event: message_stop" in raw
+
+        # OpenAI SSE stream + include_usage
+        oai = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-hydrogen",
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [{"role": "user", "content": "OpenAI stream"}],
+        })
+        assert oai.status_code == 200
+        assert "FollowUp" not in oai.text
+        assert "data: [DONE]" in oai.text
+        data_lines = [line[6:] for line in oai.text.splitlines() if line.startswith("data: ") and line != "data: [DONE]"]
+        parsed = [json.loads(item) for item in data_lines]
+        assert any(p["choices"][0]["delta"].get("content") for p in parsed if p["choices"])
+        assert any(p.get("usage", {}).get("prompt_tokens", 0) > 0 for p in parsed)
+
+        # OpenAI non-streaming has prompt_tokens > 0
+        oai_sync = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Count my prompt tokens please"}],
+        })
+        assert oai_sync.status_code == 200
+        assert oai_sync.json()["usage"]["prompt_tokens"] > 0
+
+        # OpenAI image generations
+        im = tc.post("/v1/images/generations", json={
+            "model": "gemini-4-hydrogen",
+            "prompt": "A small boat",
+            "response_format": "b64_json",
+        })
+        assert im.status_code == 200
+        assert calls[-1]["timeout"] == 45.0
+        im_data = im.json()["data"][0]
+        assert "/v1/media/" in im_data["url"]
+        assert base64.b64decode(im_data["b64_json"]) == b"PNGDATA"
+
+
+def test_http_api_tool_calling_anthropic_and_openai_sticky_reuse(monkeypatch, tmp_path):
+    calls: list[dict] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+            self.model = model
+
+    class FakeToolClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            chat = kwargs["chat"]
+            calls.append({**kwargs, "initial_metadata": list(chat.metadata)})
+            if not chat.metadata:
+                chat.metadata = ["c_tool_1", "r_t1", "rc_t1"]
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="",
+                    text_delta="Checking file now.\n<to",
+                    text="Checking file now.\n<to",
+                    metadata=chat.metadata, images=[],
+                )
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="",
+                    text_delta='ol_call>\n{"name": "Read", "arguments": {"file_path": "/tmp/a.txt"}}\n</tool_call>\n<FollowUp label="x" query="y"/>',
+                    text='Checking file now.\n<tool_call>\n{"name": "Read", "arguments": {"file_path": "/tmp/a.txt"}}\n</tool_call>\n<FollowUp label="x" query="y"/>',
+                    metadata=chat.metadata, images=[],
+                )
+            else:
+                chat.metadata = ["c_tool_1", "r_t2", "rc_t2"]
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="",
+                    text_delta='Done: version 0.24.10<FollowUp label="next" query="n"/>',
+                    text='Done: version 0.24.10<FollowUp label="next" query="n"/>',
+                    metadata=chat.metadata, images=[],
+                )
+
+    fake_client = FakeToolClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    tools = [{
+        "name": "Read",
+        "description": "Read a file from disk.",
+        "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]},
+    }]
+
+    with TestClient(http_api.create_app()) as tc:
+        # Anthropic SSE tool call Turn 1 -> tool_result Turn 2 (with base64 image)
+        r1 = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "stream": True,
+            "system": "Be helpful.",
+            "tools": tools,
+            "messages": [{"role": "user", "content": "Read /tmp/a.txt"}],
+        })
+        assert r1.status_code == 200
+        assert r1.headers["x-gemini-sticky-session"] == "miss"
+        sse_raw = r1.text
+        assert '"type": "tool_use"' in sse_raw
+        assert '"name": "Read"' in sse_raw
+        assert '"type": "input_json_delta"' in sse_raw
+        assert '"stop_reason": "tool_use"' in sse_raw
+        assert "<tool_call>" not in sse_raw
+        assert "FollowUp" not in sse_raw
+
+        # Extract tool_use id from SSE output
+        tool_id = None
+        for line in sse_raw.splitlines():
+            if line.startswith("data: ") and '"type": "tool_use"' in line:
+                tool_id = json.loads(line[6:])["content_block"]["id"]
+                break
+        assert tool_id
+
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        r2 = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "system": "Be helpful.",
+            "tools": tools,
+            "messages": [
+                {"role": "user", "content": "Read /tmp/a.txt"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "Checking file now."},
+                    {"type": "tool_use", "id": tool_id, "name": "Read", "input": {"file_path": "/tmp/a.txt"}},
+                ]},
+                {"role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_id,
+                    "content": [
+                        {"type": "text", "text": "0.24.10"},
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+                    ],
+                }]},
+            ],
+        })
+        assert r2.status_code == 200
+        assert r2.headers["x-gemini-sticky-session"] == "hit"
+        assert calls[1]["initial_metadata"] == ["c_tool_1", "r_t1", "rc_t1"]
+        assert calls[1]["prompt"] == f"[tool_result:{tool_id}] 0.24.10"
+        assert len(calls[1]["files"]) == 1
+        assert r2.json()["stop_reason"] == "end_turn"
+        assert "0.24.10" in r2.json()["content"][0]["text"]
+        assert "FollowUp" not in r2.json()["content"][0]["text"]
+
+        # OpenAI non-streaming tool call Turn 1 -> role=tool Turn 2 hits sticky
+        oai_tools = [{
+            "type": "function",
+            "function": {"name": "Read", "description": "Read a file", "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}}},
+        }]
+        o1 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-neon",
+            "tools": oai_tools,
+            "messages": [{"role": "user", "content": "OpenAI read /tmp/a.txt"}],
+        })
+        assert o1.status_code == 200
+        o1_body = o1.json()
+        assert o1_body["choices"][0]["finish_reason"] == "tool_calls"
+        oai_tc = o1_body["choices"][0]["message"]["tool_calls"][0]
+        assert oai_tc["function"]["name"] == "Read"
+
+        o2 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-neon",
+            "tools": oai_tools,
+            "messages": [
+                {"role": "user", "content": "OpenAI read /tmp/a.txt"},
+                o1_body["choices"][0]["message"],
+                {"role": "tool", "tool_call_id": oai_tc["id"], "content": "0.24.10"},
+            ],
+        })
+        assert o2.status_code == 200
+        assert o2.headers["x-gemini-sticky-session"] == "hit"
+        assert o2.json()["choices"][0]["finish_reason"] == "stop"
+        assert "0.24.10" in o2.json()["choices"][0]["message"]["content"]
+
+
+def test_stream_tag_filter_preserves_angle_brackets_and_invalid_tool_calls():
+    filt = http_api._StreamTagFilter({"Read"})
+    events = []
+    for piece in ["x < y and 1 <foo", " > 2\n", "<tool_call>", '{"name":"Unknown","arguments":{}}', "</tool_call>", "<FollowUp label='a'/>"]:
+        events.extend(filt.feed(piece))
+    events.extend(filt.finalize())
+    combined_text = "".join(payload for kind, payload in events if kind == "text")
+    assert "x < y and 1 <foo > 2" in combined_text
+    assert '{"name":"Unknown"' in combined_text
+    assert "FollowUp" not in combined_text
+    assert all(kind == "text" for kind, _ in events)
+
+
+def test_sticky_chat_store_checkpoint_cap(monkeypatch):
+    deleted: list[str] = []
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    async def _run() -> None:
+        store = http_api.StickyChatStore(max_sessions=32, max_checkpoints_per_chat=4)
+        for i in range(1, 7):
+            fps = [f"fp_{j}" for j in range(1, i + 1)]
+            await store.record(
+                model="hydrogen",
+                thinking_level="medium",
+                system_hash="sys",
+                fingerprints=fps,
+                metadata=["c_same", f"r_{i}", f"rc_{i}"],
+            )
+        assert store.active_count == 4
+        assert store.chat_count == 1
+        assert deleted == []
+        await store.close()
+        assert deleted == ["c_same"]
+
+    asyncio.run(_run())
+
+
+def test_mid_conversation_system_messages_preserve_sticky_hit(monkeypatch, tmp_path):
+    calls: list[dict] = []
+    fake_client = _make_fake_client(calls, images_on_turn=False)
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r1 = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "system": "Top invariant system",
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "system", "content": "SessionStart hook"},
+            ],
+        })
+        assert r1.status_code == 200
+        assert r1.headers["x-gemini-sticky-session"] == "miss"
+        assert "[System]\nSessionStart hook" in calls[0]["prompt"]
+        assistant_text = r1.json()["content"][1]["text"]
+
+        r2 = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "system": "Top invariant system",
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "system", "content": "SessionStart hook"},
+                {"role": "assistant", "content": [{"type": "text", "text": assistant_text}]},
+                {"role": "user", "content": "Followup"},
+                {"role": "system", "content": "Deferred tools"},
+            ],
+        })
+        assert r2.status_code == 200
+        assert r2.headers["x-gemini-sticky-session"] == "hit"
+        assert calls[1]["initial_metadata"] == ["c_sticky_1", "r_1", "rc_1"]
+        assert "[User]\nFollowup" in calls[1]["prompt"]
+        assert "[System]\nDeferred tools" in calls[1]["prompt"]
+        assert "SessionStart hook" not in calls[1]["prompt"]
+        h = tc.get("/health").json()
+        assert h["sticky_hits"] == 1 and h["sticky_chats"] == 1
+
+
+def test_compact_tool_signatures_and_short_utility_fast_path(monkeypatch, tmp_path):
+    calls: list[dict] = []
+    fake_client = _make_fake_client(calls, images_on_turn=False)
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        # Short utility request (max_tokens <= 128, no tools) resolves thinking_level=low
+        r_fast = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "Generate a 3-word title"}],
+        })
+        assert r_fast.status_code == 200
+        assert calls[0]["thinking_level"] == "low"
+
+        # Compact typed tool signature format avoids verbose JSON schema bloat
+        r_tool = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 2048,
+            "tools": [{
+                "name": "Read",
+                "description": "Read a file from disk.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {"type": "string"},
+                        "offset": {"type": "number"},
+                    },
+                    "required": ["file_path"],
+                },
+            }],
+            "messages": [{"role": "user", "content": "Inspect README"}],
+        })
+        assert r_tool.status_code == 200
+        prompt_sent = calls[1]["prompt"]
+        assert "Read(file_path: string, offset?: number) — Read a file from disk." in prompt_sent
+        assert '"input_schema"' not in prompt_sent
+
+
+def test_stream_tag_filter_strips_blank_lines_before_followup_and_keeps_paragraphs():
+    filt = http_api._StreamTagFilter(set())
+    out1 = "".join(p for k, p in (filt.feed("OK\n\n") + filt.feed('<FollowUp label="next" query="q"/>') + filt.finalize()) if k == "text")
+    assert out1 == "OK"
+
+    filt2 = http_api._StreamTagFilter(set())
+    out2 = "".join(p for k, p in (filt2.feed("Line 1\n\n") + filt2.feed("Line 2") + filt2.finalize()) if k == "text")
+    assert out2 == "Line 1\n\nLine 2"
+
+
+def test_non_streaming_upstream_error_returns_json_and_cleans_orphan_chat(monkeypatch, tmp_path):
+    deleted: list[str] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class FailingClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            kwargs["chat"].metadata = ["c_orphan_err", "r_o", "rc_o"]
+            yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="partial", text="partial", metadata=kwargs["chat"].metadata, images=[])
+            raise RuntimeError("upstream socket dropped")
+
+    fake_client = FailingClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    with TestClient(http_api.create_app()) as tc:
+        resp_ant = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert resp_ant.status_code == 502
+        assert resp_ant.json()["type"] == "error"
+        assert resp_ant.json()["error"]["message"]
+
+        resp_oai = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Hello again"}],
+        })
+        assert resp_oai.status_code == 502
+        assert resp_oai.json()["error"]["message"]
+
+    assert deleted == ["c_orphan_err", "c_orphan_err"]
+
+
+def test_generation_failure_reply_rejected_and_not_cached_in_sticky_store(monkeypatch, tmp_path):
+    deleted: list[str] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class CannedFailureClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            kwargs["chat"].metadata = ["c_poison_1", "r_p", "rc_p"]
+            err_msg = "I seem to be encountering an error. Can I try something else for you?"
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta=err_msg, text=err_msg,
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = CannedFailureClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r_sync = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert r_sync.status_code == 502
+        assert r_sync.json()["type"] == "error"
+        assert tc.get("/health").json()["sticky_chats"] == 0
+
+        r_stream = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hello stream"}],
+        })
+        assert r_stream.status_code == 200
+        assert "event: error" in r_stream.text
+        assert "event: message_stop" not in r_stream.text
+        assert tc.get("/health").json()["sticky_chats"] == 0
+
+    assert set(deleted) == {"c_poison_1"} and len(deleted) == 4
+
+
+def test_thinking_client_scoped_bounded_timeout(monkeypatch):
+    import pytest
+    from gemini_webapi import GeminiClient
+    from gemini_webapi.types import AvailableModel
+    from src.services.model_policy import model_policy_scope
+    from src.thinking_client import ThinkingLevelGeminiClient
+
+    observed_timeouts: list[tuple[float, float]] = []
+
+    class Transport:
+        def stream(self, *_args, **kwargs):
+            observed_timeouts.append((client.timeout, client.watchdog_timeout))
+            assert kwargs["timeout"] == 90.0
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
+    monkeypatch.setattr(GeminiClient, "close", AsyncMock())
+    client = ThinkingLevelGeminiClient()
+    client._model_registry = {"flash": AvailableModel(model_id="flash", model_name="gemini-flash", display_name="Flash", description="", capacity=1)}
+    client.client = Transport()
+    client._running = True
+    client.timeout = 30.0
+    client.watchdog_timeout = 30.0
+
+    async def _run() -> None:
+        with model_policy_scope("query"):
+            with pytest.raises(asyncio.CancelledError):
+                async for _ in client.generate_content_stream("hi", current_retry=0, timeout=90.0):
+                    pass
+
+    asyncio.run(_run())
+    assert observed_timeouts == [(90.0, 90.0)]
+    assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
+
+
+def test_context_file_spillover_and_timeout_scaling(monkeypatch, tmp_path):
+    monkeypatch.delenv("GEMINI_API_UPSTREAM_TIMEOUT", raising=False)
+    assert http_api._upstream_timeout("medium") == 45.0
+    assert http_api._upstream_timeout("low") == 45.0
+    assert http_api._upstream_timeout("high") == 90.0
+
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100")
+    large_prompt = ("System context\n" * 15) + "\nPlease reply READY_OK"
+    wrapper, ctx_path, ctx_tmp_dir = http_api._spill_large_prompt_to_file(large_prompt, "Please reply READY_OK")
+    try:
+        assert ctx_path is not None and ctx_path.is_file()
+        assert ctx_path.name == "message.txt"
+        assert ctx_path.read_text(encoding="utf-8") == large_prompt
+        assert "message.txt" in wrapper and "Please reply READY_OK" in wrapper
+    finally:
+        if ctx_tmp_dir is not None:
+            import shutil
+            shutil.rmtree(ctx_tmp_dir, ignore_errors=True)
+
+
+def test_pre_emission_retry_on_timeout_and_canned_refusal(monkeypatch, tmp_path):
+    from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
+
+    deleted: list[str] = []
+    calls: list[dict] = []
+    seen_files_during_call: list[bool] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class FlakyThenGoodClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            calls.append({**kwargs, "initial_metadata": list(kwargs["chat"].metadata)})
+            files = kwargs.get("files") or []
+            seen_files_during_call.append(any(Path(p).is_file() for p in files))
+            attempt_no = len(calls)
+            if attempt_no == 1:
+                kwargs["chat"].metadata = ["c_timeout_orphan", "r_0", "rc_0"]
+                raise SDKTimeoutError("Connection idle for 45.0s")
+            if attempt_no == 2:
+                kwargs["chat"].metadata = ["c_good_chat", "r_1", "rc_1"]
+                yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="RECOVERED_TIMEOUT", text="RECOVERED_TIMEOUT", metadata=kwargs["chat"].metadata, images=[])
+                return
+            if attempt_no == 3:
+                kwargs["chat"].metadata = ["c_refusal_orphan", "r_2", "rc_2"]
+                yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="由于程序代码的局限，我没法办到。", text="由于程序代码的局限，我没法办到。", metadata=kwargs["chat"].metadata, images=[])
+                return
+            kwargs["chat"].metadata = ["c_refusal_recovered", "r_3", "rc_3"]
+            yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="RECOVERED_REFUSAL", text="RECOVERED_REFUSAL", metadata=kwargs["chat"].metadata, images=[])
+
+    fake_client = FlakyThenGoodClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "50")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r_timeout = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "stream": True,
+            "system": "A long enough system prompt to trigger message.txt spillover",
+            "messages": [{"role": "user", "content": "Say RECOVERED_TIMEOUT"}],
+        })
+        assert r_timeout.status_code == 200
+        assert "RECOVERED_TIMEOUT" in r_timeout.text
+        assert "event: message_stop" in r_timeout.text
+        assert "event: error" not in r_timeout.text
+        # Spillover temp file existed during both calls, and is cleaned up afterward
+        assert all(seen_files_during_call)
+        for c in calls:
+            for f in (c.get("files") or []):
+                assert not Path(f).exists()
+
+        r_refusal = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Say RECOVERED_REFUSAL"}],
+        })
+        assert r_refusal.status_code == 200
+        assert r_refusal.json()["content"][0]["text"] == "RECOVERED_REFUSAL"
+
+    assert "c_timeout_orphan" in deleted
+    assert "c_refusal_orphan" in deleted

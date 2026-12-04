@@ -12,7 +12,7 @@ from gemini_webapi.types.video import GeneratedMedia, GeneratedVideo
 from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.artifacts import response_image_items
 from src.services.media_generation import (
-    MediaGenerationProgress, VideoModeUnavailable, compose_media_prompt, generate_media_response, media_timeout_scope,
+    MediaGenerationProgress, VideoModeUnavailable, compose_media_prompt, generate_media_response,
 )
 from src.client_wrapper import ScheduledCleanupChatId
 from src.domain import CleanupObservation, CleanupState
@@ -47,9 +47,9 @@ def test_stream_interruption_keeps_first_observed_cid_durable(tmp_path, failure)
     with pytest.raises(failure):
         asyncio.run(run())
     restarted = RemoteChatCleanupManager(store_path=db, account_key_provider=lambda: "test-account")
-    pending = restarted.list_pending_cleanup()
-    assert "c_live" in pending
-    assert pending["c_live"].source == "test_music:in_progress"
+    assert restarted.list_pending_cleanup() == {}
+    observation = restarted.get_cleanup_observation("c_live")
+    assert observation.state == CleanupState.RETAINED and observation.source == "test_music:in_progress"
 
 
 def test_stream_merges_only_matching_turn_and_selected_candidate():
@@ -82,7 +82,7 @@ def test_stream_merges_only_matching_turn_and_selected_candidate():
     assert [item.mp3_url for item in result.media] == [music.mp3_url]
     assert [item.url for item in response_image_items(result, generated_only=True)] == [image.url]
     assert len(scheduled) == 1
-    assert scheduled[0][1]["delete_after_seconds"] == 1800
+    assert scheduled[0][1]["retain_chat"] is True and scheduled[0][1]["delete_after_seconds"] is None
 
 
 def test_sdk_video_in_early_frame_is_not_lost_or_mixed_with_other_candidates():
@@ -171,7 +171,7 @@ def test_media_prompt_composition_is_idempotent(kind):
 
 
 @pytest.mark.parametrize("cancel_first", [False, True])
-def test_overlapping_main_and_compact_timeout_leases_do_not_restore_early(monkeypatch, cancel_first):
+def test_overlapping_main_and_compact_generation_do_not_mutate_shared_timeout(monkeypatch, cancel_first):
     class Client:
         timeout = 30.0
         watchdog_timeout = 30.0
@@ -181,7 +181,8 @@ def test_overlapping_main_and_compact_timeout_leases_do_not_restore_early(monkey
             self.release = [asyncio.Event(), asyncio.Event()]
             self.calls = 0
 
-        async def generate_content_stream(self, **_kwargs):
+        async def generate_content_stream(self, **kwargs):
+            assert kwargs["timeout"] == 0
             index = self.calls
             self.calls += 1
             self.entered[index].set()
@@ -206,7 +207,7 @@ def test_overlapping_main_and_compact_timeout_leases_do_not_restore_early(monkey
         await client.entered[0].wait()
         second = asyncio.create_task(skill_server.create(background=False, prompt="b", type="music"))
         await client.entered[1].wait()
-        assert (client.timeout, client.watchdog_timeout) == (600.0, 600.0)
+        assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
         if cancel_first:
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -214,41 +215,13 @@ def test_overlapping_main_and_compact_timeout_leases_do_not_restore_early(monkey
         else:
             client.release[0].set()
             await first
-        # A non-media observer and the remaining request still see a valid lease.
-        assert (client.timeout, client.watchdog_timeout) == (600.0, 600.0)
+        assert not second.done()
+        assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
         client.release[1].set()
         await second
         assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
 
     asyncio.run(run())
-
-
-def test_media_timeout_lease_never_shortens_existing_nonmedia_watchdog():
-    client = SimpleNamespace(timeout=400.0, watchdog_timeout=400.0)
-    with media_timeout_scope(client, 180):
-        assert (client.timeout, client.watchdog_timeout) == (400.0, 400.0)
-    assert (client.timeout, client.watchdog_timeout) == (400.0, 400.0)
-
-
-def test_media_timeout_lease_preserves_explicit_external_change():
-    client = SimpleNamespace(timeout=30.0, watchdog_timeout=30.0)
-    with media_timeout_scope(client, 600):
-        client.timeout = 45.0
-        client.watchdog_timeout = 45.0
-    assert (client.timeout, client.watchdog_timeout) == (45.0, 45.0)
-
-
-def test_media_timeout_leases_recompute_remaining_request_on_out_of_order_exit():
-    client = SimpleNamespace(timeout=30.0, watchdog_timeout=30.0)
-    long_request = media_timeout_scope(client, 600)
-    short_request = media_timeout_scope(client, 180)
-    long_request.__enter__()
-    short_request.__enter__()
-    assert (client.timeout, client.watchdog_timeout) == (600.0, 600.0)
-    long_request.__exit__(None, None, None)
-    assert (client.timeout, client.watchdog_timeout) == (180.0, 180.0)
-    short_request.__exit__(None, None, None)
-    assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
 
 
 def test_failed_cleanup_registration_retries_on_next_frame():
@@ -365,7 +338,7 @@ def test_both_media_surfaces_record_cid_before_cancel(monkeypatch, tmp_path, sur
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(run())
     restarted = RemoteChatCleanupManager(store_path=db, account_key_provider=lambda: "test-account")
-    assert "c_running" in restarted.list_pending_cleanup()
+    assert restarted.get_cleanup_observation("c_running").state == CleanupState.RETAINED
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])

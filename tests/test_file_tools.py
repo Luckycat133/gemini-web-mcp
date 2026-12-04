@@ -4,7 +4,7 @@
 路径遍历与 URL 格式无效的早退），关键行为契约零断言：
 
 - gemini_upload_file：generate_content 入参（位置 prompt + files=[safe_path] +
-  model/thinking_level/timeout=60）、analysis_prompt 默认值、response.images
+  model/thinking_level/timeout=0）、analysis_prompt 默认值、response.images
   拼接、remote_chat_id 拼接、返回前缀 "✅ Successfully analyzed {filename}"、
   asyncio.TimeoutError 分支、通用 Exception 分支、schedule cleanup 入参
 - gemini_analyze_url：_validate_url 早退、prompt 构造（有/无 analysis_prompt）、
@@ -14,8 +14,7 @@
 mock 边界：与 chat 同构——patch get_gemini_client / initialize_client /
 cleanup_due_remote_chats / schedule_remote_chat_cleanup_from_response。
 generate_content 是位置参数调用（prompt 位置 + files/model/thinking_level/
-timeout 关键字），FakeClient 用 *args + **kwargs 捕获。包在 asyncio.wait_for
-里，故 timeout=60 既传给 client.generate_content 也传给 wait_for。
+timeout 关键字），FakeClient 用 *args + **kwargs 捕获。timeout=0 禁用 SDK 生成限时。
 """
 
 import asyncio
@@ -126,8 +125,10 @@ def test_file_response_interruption_persists_cleanup(monkeypatch, tmp_path, tool
             asyncio.run(run())
     else:
         asyncio.run(run())
-    assert scheduled == [("c_file1", {"retain_chat": False, "delete_after_seconds": 1800,
-                                      "source": f"{tool}:in_progress", "_owner_account": "test-account"})]
+    assert scheduled == [
+        ("c_file1", {"retain_chat": True, "source": f"{tool}:in_progress", "_owner_account": "test-account"}),
+        ("c_file1", {"delete_after_seconds": 1800, "source": f"{tool}:interrupted", "_owner_account": "test-account"}),
+    ]
 
 
 def test_cancelled_file_result_leaves_durable_cleanup_after_loop_exit(monkeypatch, tmp_path):
@@ -199,7 +200,7 @@ def test_upload_file_passes_positional_prompt_and_files_to_client(monkeypatch, t
     assert client.captured_kwargs["files"] == [str(target.resolve())]
     assert client.captured_kwargs["model"] == "gemini-3-pro"
     assert client.captured_kwargs["thinking_level"] == "extended"
-    assert client.captured_kwargs["timeout"] == 60
+    assert client.captured_kwargs["timeout"] == 0
 
 
 def test_upload_file_uses_custom_analysis_prompt_when_provided(monkeypatch, tmp_path):
@@ -486,7 +487,7 @@ def test_analyze_url_custom_prompt_has_exact_url_structure(monkeypatch):
 
 
 def test_analyze_url_passes_model_and_thinking_level_to_client(monkeypatch):
-    """generate_content 收到 model_name + thinking_level + timeout=60（无 files）。"""
+    """generate_content 收到 model_name + thinking_level + timeout=0（无 files）。"""
     client = _FakeFileClient()
     _patch_file_client_env(monkeypatch, client)
 
@@ -500,7 +501,7 @@ def test_analyze_url_passes_model_and_thinking_level_to_client(monkeypatch):
     asyncio.run(run())
     assert client.captured_kwargs["model"] == "gemini-3-pro"
     assert client.captured_kwargs["thinking_level"] == "extended"
-    assert client.captured_kwargs["timeout"] == 60
+    assert client.captured_kwargs["timeout"] == 0
     assert "files" not in client.captured_kwargs  # analyze_url 不传 files
 
 
@@ -674,6 +675,7 @@ def test_early_identity_survives_sdk_rollback_and_failure(monkeypatch, tmp_path,
             calls.append('sent')
             chat = kwargs['chat']
             chat.cid = 'c_early'
+            assert manager.get_cleanup_observation(chat.cid).state == CleanupState.RETAINED
             chat.cid = ''  # SDK rolls metadata back before propagating.
             raise failure('synthetic')
     _patch_file_client_env(monkeypatch, Client())
@@ -721,7 +723,7 @@ def test_early_identity_remains_bound_to_request_account_after_switch(monkeypatc
     monkeypatch.setattr(file_tools, 'finalize_remote_chat_cleanup_from_response', finalizer)
     result = asyncio.run(_call_tool(_make_mcp(), 'gemini_analyze_url', url='https://example.test/'))
     assert result[0].meta['domain_result']['error']['code'] == 'AUTH_REQUIRED'
-    assert len(records) == 1 and records[0][1]['_owner_account'] == 'account-a'
+    assert len(records) == 2 and {kwargs['_owner_account'] for _, kwargs in records} == {'account-a'}
     finalizer.assert_not_awaited()
 
 
