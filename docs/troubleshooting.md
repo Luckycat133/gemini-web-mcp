@@ -107,14 +107,9 @@ mcp dev src/server.py
 
 ## 工具调用失败
 
-### Deep Research 超时
+### Deep Research 报告尚未就绪
 
-1. `timeout_seconds` 调大：默认 600s，复杂主题给 `1200` 或 `1800`
-2. `poll_interval_seconds` 不要小于 3（已被 `max(3, ...)` 钳制）
-3. 确认账号有 **AI Plus** 订阅——免费账号无法用 Deep Research
-4. 缩小研究主题范围，避免一轮要跑几十次搜索
-5. 看 `gemini_deep_research` 返回的错误文本，它会区分"超时"和"功能不可用"
-6. 检查 `_meta.domain_result.data.upstream_chat_id`；若 `continuation_possible=true`，上游研究可能仍在运行，可稍后读取（建议启动时用 `retain_chat=true`）
+用原 `operation_id` 查状态或报告。若返回 `verification_status=wait_elapsed`，当前查询的等待已经结束，上游仍可能在运行。连接中断后也沿用原句柄。若返回功能不可用，检查该账号的研究功能权限。
 
 ### 媒体生成失败
 
