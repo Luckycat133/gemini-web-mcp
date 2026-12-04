@@ -2,27 +2,22 @@
 会话和 Gem 管理 MCP 工具
 """
 
-import json
-import inspect
-from functools import wraps
-from ..adapters import attach_domain_result, domain_text, exception_text
-from ..adapters.mcp_sdk import MCPServer, TextContent
 from collections.abc import Coroutine
-from typing import Any, Callable, Literal, Optional, TypeVar, cast
+from functools import wraps
+import inspect
+import json
 import logging
+from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from gemini_webapi.exceptions import APIError
+
+from ..adapters import attach_domain_result, domain_text, exception_text
+from ..adapters.mcp_sdk import MCPServer, TextContent
 from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
-from ..client_wrapper import (
-    get_gemini_client,
-    initialize_client,
-)
+from ..client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult
 from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.rpc_contracts import (
-    RawRPCData as _RawRPCData,
-    get_contract,
-)
+from ..infrastructure.rpc_contracts import RawRPCData as _RawRPCData, get_contract
 from ..infrastructure.rpc_parsers import (
     extract_rpc_bodies as extract_registered_rpc_bodies,
     parse_conversation_metadata as parse_registered_conversation_metadata,
@@ -33,12 +28,20 @@ from ..infrastructure.rpc_parsers import (
     parse_remy_goal_entry as parse_registered_remy_goal,
     parse_scheduled_action_create_body as parse_registered_scheduled_create,
     parse_scheduled_action_task_entry as parse_registered_scheduled_task,
-    scheduled_task_state as registered_scheduled_task_state,
     parse_tool_mode_entry as parse_registered_tool_mode,
     parse_usage_entry as parse_registered_usage,
+    scheduled_entry_from_body,
+    scheduled_task_state as registered_scheduled_task_state,
     summarize_rpc_response as summarize_registered_rpc_response,
 )
-from ..services.account import inspect_account_status_compat
+from ..services.account import (
+    fetch_library_capability_entries,
+    fetch_public_link_entries,
+    fetch_tool_mode_entries,
+    fetch_usage_probe_entries,
+    inspect_account_status_compat,
+    probe_single_web_feature,
+)
 from ..services.cleanup import (
     cleanup_test_artifacts_payload as cleanup_test_artifacts_payload_service,
     format_cleanup_markdown,
@@ -51,14 +54,16 @@ from ..services.gems import (
     _find_gem_by_id as registered_find_gem_by_id,
     _gem_field as registered_gem_field,
     create_gem as create_gem_service,
-    read_custom_gems,
     delete_gem as delete_gem_service,
     iter_gem_values as registered_iter_gems,
+    read_custom_gems,
     update_gem as update_gem_service,
 )
 from ..services.history import (
-    account_read_scope, bind_account_read_client, check_account_read,
+    account_read_scope,
+    bind_account_read_client,
     chat_to_dict,
+    check_account_read,
     clamp_int,
     conversation_history_payload as registered_conversation_history_payload,
     delete_chat_result,
@@ -98,6 +103,29 @@ from .annotations import (
     READ_ONLY_REMOTE,
     READS_PRIVATE_REMOTE,
 )
+from .manage_formatters import (
+    format_account_inspection_markdown,
+    format_chat_list_markdown,
+    format_chat_read_markdown,
+    format_chat_search_markdown,
+    format_delete_chat_outcome,
+    format_feature_probes_markdown,
+    format_gems_list_markdown,
+    format_library_capabilities_markdown,
+    format_move_chat_to_notebook_text,
+    format_native_notebooks_markdown,
+    format_notebook_chats_markdown,
+    format_public_links_markdown,
+    format_runtime_models_markdown,
+    format_scan_history_markdown as _format_scan_history_markdown,
+    format_scheduled_create_text,
+    format_scheduled_delete_text,
+    format_scheduled_get_markdown,
+    format_scheduled_list_markdown,
+    format_tool_modes_markdown,
+    format_usage_limits_markdown,
+    summarize_scan_sources as _summarize_scan_sources,
+)
 from .manifest_data import WEB_FEATURE_PROBES
 
 # TypeVar for the @_tool decorator: preserves the wrapped function's declared
@@ -106,15 +134,8 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 logger = logging.getLogger(__name__)
 
-
-async def _ensure_manage_client(operation: str) -> Optional[list[TextContent]]:
-    """Initialize the client for manage tools, turning auth/rate-limit bounds into structured errors."""
-    try:
-        await initialize_client()
-    except (ClientAuthenticationRequired, ClientRateLimited) as error:
-        return exception_text(error, logger=logger, operation=operation)
-    return None
-
+_ACCOUNT_CHANGED_MESSAGE = "Gemini account changed or is unavailable."
+_AUTH_REQUIRED_MESSAGE = "Gemini authentication is required."
 
 ResponseFormat = Literal["markdown", "json"]
 HistoryResponseFormat = Literal["compact", "markdown", "json"]
@@ -205,14 +226,90 @@ CONVERSATION_HISTORY_FILTERS: tuple[dict[str, Any], ...] = (
 )
 
 
+def _text_response(text: str) -> list[TextContent]:
+    return [TextContent(type="text", text=text)]
+
+
 def _json_response(payload: Any) -> list[TextContent]:
     """Serialize payload as a single JSON TextContent (for response_format='json')."""
-    return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
+    return _text_response(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
+def _json_or_markdown(
+    payload: Any,
+    response_format: ResponseFormat,
+    render_markdown: Callable[[], str],
+    *,
+    domain_result: DomainResult[Any] | None = None,
+) -> list[TextContent]:
+    if response_format == "json":
+        content = _json_response(payload)
+        return attach_domain_result(content, domain_result, use_result_data=True) if domain_result is not None else content
+    text = render_markdown()
+    return domain_text(domain_result, text, use_result_data=True) if domain_result is not None else _text_response(text)
 
 
+def _auth_failure_response(message: str = _ACCOUNT_CHANGED_MESSAGE) -> list[TextContent]:
+    return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, message), message)
 
+
+def _invalid_arg_response(domain_message: str, display_message: Optional[str] = None) -> list[TextContent]:
+    return domain_text(
+        DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, domain_message),
+        display_message if display_message is not None else domain_message,
+    )
+
+
+def _logged_manage_error(log_prefix: str, user_prefix: str, exc: Exception) -> list[TextContent]:
+    logger.error(f"{log_prefix}: {exc}")
+    return _text_response(f"{user_prefix}: {str(exc)}")
+
+
+async def _ensure_manage_client(operation: str) -> Optional[list[TextContent]]:
+    """Initialize the client for manage tools, turning auth/rate-limit bounds into structured errors."""
+    try:
+        await initialize_client()
+    except (ClientAuthenticationRequired, ClientRateLimited) as error:
+        return exception_text(error, logger=logger, operation=operation)
+    return None
+
+
+async def _prepare_manage_client(
+    operation: str,
+    *,
+    unsupported_rpc_message: str | None = None,
+    bind_read_scope: bool = False,
+) -> tuple[Any, Optional[list[TextContent]]]:
+    """Initialize and return a ready client (or structured error content)."""
+    if bind_read_scope:
+        if (init_err := await _ensure_manage_client(operation)) is not None:
+            return None, init_err
+        client = bind_account_read_client(get_gemini_client())
+    else:
+        client = get_gemini_client()
+        if (init_err := await _ensure_manage_client(operation)) is not None:
+            return None, init_err
+    if unsupported_rpc_message and not hasattr(client, "_batch_execute"):
+        return None, _text_response(unsupported_rpc_message)
+    return client, None
+
+
+async def _prepare_fenced_manage_client(
+    operation: str,
+    *,
+    unsupported_rpc_message: str | None = None,
+) -> tuple[Any, str, Optional[list[TextContent]]]:
+    """Initialize client and verify account-owner continuity before remote mutations."""
+    initial_owner = current_account_key()
+    client = get_gemini_client()
+    if (init_err := await _ensure_manage_client(operation)) is not None:
+        return None, "", init_err
+    current_owner = current_account_key()
+    if not current_owner or (initial_owner and current_owner != initial_owner):
+        return None, "", _auth_failure_response()
+    if unsupported_rpc_message and not hasattr(client, "_batch_execute"):
+        return None, "", _text_response(unsupported_rpc_message)
+    return client, current_owner, None
 
 
 def _get_probe(surface: str, name: str) -> dict[str, str]:
@@ -230,7 +327,13 @@ async def _execute_observed_rpc(client, probe: dict[str, str]):
     )
 
 
-
+def _client_rpc_context_diagnostic(client: Any) -> dict[str, Any]:
+    return {
+        "client_language": getattr(client, "language", None),
+        "client_build_label": getattr(client, "build_label", None),
+        "has_session_id": bool(getattr(client, "session_id", None)),
+        "account_status": str(getattr(client, "account_status", "")),
+    }
 
 
 async def _fetch_scheduled_registry(client, max_chars: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -247,10 +350,7 @@ async def _fetch_scheduled_registry(client, max_chars: int) -> tuple[list[dict[s
         "response_length": len(getattr(response, "text", "") or ""),
         "body_present": bool(bodies),
         "raw_entry_count": len(raw_entries),
-        "client_language": getattr(client, "language", None),
-        "client_build_label": getattr(client, "build_label", None),
-        "has_session_id": bool(getattr(client, "session_id", None)),
-        "account_status": str(getattr(client, "account_status", "")),
+        **_client_rpc_context_diagnostic(client),
     }
     if not entries:
         diagnostic["empty_hint"] = (
@@ -261,15 +361,7 @@ async def _fetch_scheduled_registry(client, max_chars: int) -> tuple[list[dict[s
     return entries, diagnostic
 
 
-def _get_scheduled_task_entry_from_body(body: Any) -> Any:
-    if not isinstance(body, list) or not body:
-        return None
-    first = body[0]
-    if isinstance(first, list) and first and isinstance(first[0], str):
-        return first
-    if isinstance(first, str):
-        return body
-    return None
+_get_scheduled_task_entry_from_body = scheduled_entry_from_body
 
 
 async def _fetch_scheduled_task_by_id(
@@ -298,10 +390,7 @@ async def _fetch_scheduled_task_by_id(
         "raw_body_type": type(body).__name__,
         "raw_top_level_count": len(body) if isinstance(body, list) else None,
         "matched_task": matched_task,
-        "client_language": getattr(client, "language", None),
-        "client_build_label": getattr(client, "build_label", None),
-        "has_session_id": bool(getattr(client, "session_id", None)),
-        "account_status": str(getattr(client, "account_status", "")),
+        **_client_rpc_context_diagnostic(client),
     }
     if entry and not matched_task:
         diagnostic["returned_id"] = entry.get("id", "")
@@ -313,25 +402,27 @@ async def _fetch_scheduled_task_by_id(
     return (entry if matched_task else None), diagnostic
 
 
-
-
-
 async def _fetch_native_notebooks(client, locale: str = "zh-CN") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     return await fetch_native_notebooks_service(client, locale)
 
 
-
-
-
-async def _fetch_conversation_metadata_source(
-    client,
+async def _crawl_paginated_rpc_source(
+    client: Any,
+    *,
+    contract_key: str,
     source_name: str,
-    filter_payload: list[Any],
     max_items: int,
-    page_size: int = 100,
-    max_pages: int = 50,
+    page_size: int,
+    max_pages: int,
+    build_payload: Callable[[int, str | None], str],
+    entries_index: int,
+    parse_entry: Callable[[Any], dict[str, Any]],
+    include_edge_item_meta: bool = False,
+    extra_diagnostic: dict[str, Any] | None = None,
+    extra_top_level: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    contract = get_contract("history.page")
+    """Shared bounded pagination loop for conversation metadata and Remy goal sources."""
+    contract = get_contract(contract_key)
     safe_page_size = clamp_int(page_size, default=100, minimum=1, maximum=100)
     safe_max_pages = clamp_int(max_pages, default=50, minimum=1, maximum=200)
     safe_max_items = clamp_int(max_items, default=5000, minimum=1, maximum=10000)
@@ -344,7 +435,7 @@ async def _fetch_conversation_metadata_source(
 
     for page_index in range(safe_max_pages):
         response = await client._batch_execute(
-            [_RawRPCData(contract.rpc_id, _conversation_history_payload(filter_payload, safe_page_size, next_page_token))],
+            [_RawRPCData(contract.rpc_id, build_payload(safe_page_size, next_page_token))],
             source_path=contract.source_path,
             close_on_error=False,
         )
@@ -352,8 +443,12 @@ async def _fetch_conversation_metadata_source(
         response_length += len(response_text)
         bodies = _extract_rpc_bodies(response_text, contract.rpc_id)
         body = bodies[0] if bodies else []
-        raw_entries = body[2] if isinstance(body, list) and len(body) > 2 and isinstance(body[2], list) else []
-        parsed_entries = [_parse_conversation_metadata(item) for item in raw_entries]
+        raw_entries = (
+            body[entries_index]
+            if isinstance(body, list) and len(body) > entries_index and isinstance(body[entries_index], list)
+            else []
+        )
+        parsed_entries = [parse_entry(item) for item in raw_entries]
         new_unique_count = 0
         for item in parsed_entries:
             item_id = item.get("id")
@@ -367,19 +462,19 @@ async def _fetch_conversation_metadata_source(
                 break
 
         next_page_token = body[1] if isinstance(body, list) and len(body) > 1 and isinstance(body[1], str) else None
-        pages.append(
-            {
-                "page": page_index + 1,
-                "raw_count": len(raw_entries),
-                "new_unique_count": new_unique_count,
-                "unique_so_far": len(items),
-                "next_page_token_present": bool(next_page_token),
-                "response_length": len(response_text),
-                "first_id": parsed_entries[0].get("id") if parsed_entries else "",
-                "last_id": parsed_entries[-1].get("id") if parsed_entries else "",
-                "last_title": parsed_entries[-1].get("title") if parsed_entries else "",
-            }
-        )
+        page_record: dict[str, Any] = {
+            "page": page_index + 1,
+            "raw_count": len(raw_entries),
+            "new_unique_count": new_unique_count,
+            "unique_so_far": len(items),
+            "next_page_token_present": bool(next_page_token),
+            "response_length": len(response_text),
+        }
+        if include_edge_item_meta:
+            page_record["first_id"] = parsed_entries[0].get("id") if parsed_entries else ""
+            page_record["last_id"] = parsed_entries[-1].get("id") if parsed_entries else ""
+            page_record["last_title"] = parsed_entries[-1].get("title") if parsed_entries else ""
+        pages.append(page_record)
 
         if len(items) >= safe_max_items:
             stopped_reason = "max_items"
@@ -394,28 +489,52 @@ async def _fetch_conversation_metadata_source(
             stopped_reason = "no_new_unique_items"
             break
 
+    diagnostic: dict[str, Any] = {
+        "source_rpc": contract.rpc_id,
+        "contract_key": contract.key,
+        "observed": contract.observed,
+        **(extra_diagnostic or {}),
+        "page_size": safe_page_size,
+        "max_pages": safe_max_pages,
+        "max_items": safe_max_items,
+        "page_count": len(pages),
+        "fetched_count": len(items),
+        "response_length": response_length,
+        "next_page_token_present": bool(next_page_token),
+        "stopped_reason": stopped_reason,
+        "pages": pages,
+    }
     return {
         "name": source_name,
         "rpcid": contract.rpc_id,
-        "filter_payload": filter_payload,
+        **(extra_top_level or {}),
         "items": items,
-        "diagnostic": {
-            "source_rpc": contract.rpc_id,
-            "contract_key": contract.key,
-            "observed": contract.observed,
-            "filter_name": source_name,
-            "filter_payload": filter_payload,
-            "page_size": safe_page_size,
-            "max_pages": safe_max_pages,
-            "max_items": safe_max_items,
-            "page_count": len(pages),
-            "fetched_count": len(items),
-            "response_length": response_length,
-            "next_page_token_present": bool(next_page_token),
-            "stopped_reason": stopped_reason,
-            "pages": pages,
-        },
+        "diagnostic": diagnostic,
     }
+
+
+async def _fetch_conversation_metadata_source(
+    client,
+    source_name: str,
+    filter_payload: list[Any],
+    max_items: int,
+    page_size: int = 100,
+    max_pages: int = 50,
+) -> dict[str, Any]:
+    return await _crawl_paginated_rpc_source(
+        client,
+        contract_key="history.page",
+        source_name=source_name,
+        max_items=max_items,
+        page_size=page_size,
+        max_pages=max_pages,
+        build_payload=lambda size, token: _conversation_history_payload(filter_payload, size, token),
+        entries_index=2,
+        parse_entry=_parse_conversation_metadata,
+        include_edge_item_meta=True,
+        extra_diagnostic={"filter_name": source_name, "filter_payload": filter_payload},
+        extra_top_level={"filter_payload": filter_payload},
+    )
 
 
 async def _collect_notebook_chat_sources(
@@ -427,6 +546,7 @@ async def _collect_notebook_chat_sources(
     diagnostic: dict[str, Any] | None = None
     source_blocks: list[dict[str, Any]] = []
     notebooks, diagnostic = await _fetch_native_notebooks(client)
+    chats_contract = get_contract("notebooks.chats")
     for notebook in notebooks:
         notebook_id = notebook.get("id", "")
         if not notebook_id:
@@ -434,10 +554,10 @@ async def _collect_notebook_chat_sources(
         notebook_items: list[dict[str, Any]] = []
         notebook_pages: list[dict[str, Any]] = []
         next_offset = 0
+        source_name = f"notebook:{notebook.get('title') or notebook_id}"
         while len(notebook_items) < safe_max_items:
             batch_limit = min(100, safe_max_items - len(notebook_items))
             page_items, page_payload = await _fetch_notebook_chats(client, notebook_id, batch_limit, next_offset)
-            source_name = f"notebook:{notebook.get('title') or notebook_id}"
             for item in page_items:
                 item["history_source"] = source_name
             notebook_items.extend(page_items)
@@ -465,12 +585,12 @@ async def _collect_notebook_chat_sources(
         )
         source_blocks.append(
             {
-                "name": f"notebook:{notebook.get('title') or notebook_id}",
-                "rpcid": get_contract("notebooks.chats").rpc_id,
+                "name": source_name,
+                "rpcid": chats_contract.rpc_id,
                 "items": notebook_items,
                 "diagnostic": {
-                    "source_rpc": get_contract("notebooks.chats").rpc_id,
-                    "observed": get_contract("notebooks.chats").observed,
+                    "source_rpc": chats_contract.rpc_id,
+                    "observed": chats_contract.observed,
                     "notebook_id": notebook_id,
                     "notebook_title": notebook.get("title", ""),
                     "fetched_count": len(notebook_items),
@@ -479,58 +599,6 @@ async def _collect_notebook_chat_sources(
             }
         )
     return summary, diagnostic, source_blocks
-
-
-def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    source_diagnostics = [
-        {
-            "name": block.get("name"),
-            "rpcid": block.get("rpcid"),
-            "fetched_count": len(block.get("items", [])),
-            "diagnostic": block.get("diagnostic", {}),
-        }
-        for block in source_blocks
-    ]
-    coverage_warnings = []
-    for block in source_diagnostics:
-        stopped_reason = block.get("diagnostic", {}).get("stopped_reason")
-        if stopped_reason in {"max_items", "max_pages"}:
-            coverage_warnings.append(
-                {
-                    "source": block.get("name"),
-                    "stopped_reason": stopped_reason,
-                    "message": "This source may have more remote items than this scan fetched.",
-                }
-            )
-    return source_diagnostics, coverage_warnings
-
-
-def _format_scan_history_markdown(payload: dict[str, Any], page: list[dict[str, Any]]) -> str:
-    lines = [
-        "## Gemini 历史对话深度扫描",
-        f"合并唯一对话: {payload['total_count']}；当前 offset={payload['offset']} count={payload['count']}",
-        "",
-        "### 来源计数",
-    ]
-    for name, count in payload["source_counts"].items():
-        lines.append(f"- {name}: {count}")
-    if payload["coverage_warnings"]:
-        lines.extend(["", "### 覆盖警告"])
-        for warning in payload["coverage_warnings"]:
-            lines.append(f"- {warning['source']}: {warning['stopped_reason']}")
-    lines.extend(["", "### 当前页"])
-    for idx, item in enumerate(page, payload["offset"] + 1):
-        pin = " 📌" if item.get("is_pinned") else ""
-        time_text = f" · {item['time']}" if item.get("time") else ""
-        sources = ", ".join(item.get("sources", []))
-        lines.append(f"{idx}. {item.get('title') or '(untitled)'}{pin} (ID: {item.get('id', '')}){time_text}")
-        if sources:
-            lines.append(f"   sources: {sources}")
-        if item.get("project_id"):
-            lines.append(f"   project_id: {item['project_id']}")
-    if payload["has_more"]:
-        lines.append(f"\n下一页: offset={payload['next_offset']}")
-    return "\n".join(lines)
 
 
 async def _fetch_conversation_metadata_sources(
@@ -555,7 +623,9 @@ async def _fetch_conversation_metadata_sources(
     return sources
 
 
-def _merge_conversation_source_items(source_blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+def _merge_conversation_source_items(
+    source_blocks: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     by_id: dict[str, dict[str, Any]] = {}
     sources_by_id: dict[str, set[str]] = {}
     for block in source_blocks:
@@ -564,23 +634,18 @@ def _merge_conversation_source_items(source_blocks: list[dict[str, Any]]) -> tup
             item_id = item.get("id")
             if not item_id:
                 continue
-            sources_set = sources_by_id.setdefault(item_id, set())
-            sources_set.add(source_name)
+            sources_by_id.setdefault(item_id, set()).add(source_name)
             if item_id not in by_id:
-                merged_item = dict(item)
-                by_id[item_id] = merged_item
+                by_id[item_id] = dict(item)
                 continue
-
             existing = by_id[item_id]
-            if not existing.get("project_id") and item.get("project_id"):
-                existing["project_id"] = item["project_id"]
-            if not existing.get("bot_id") and item.get("bot_id"):
-                existing["bot_id"] = item["bot_id"]
+            for key in ("project_id", "bot_id"):
+                if not existing.get(key) and item.get(key):
+                    existing[key] = item[key]
             if not existing.get("time") and item.get("time"):
                 existing["time"] = item["time"]
                 existing["timestamp"] = item.get("timestamp")
 
-    # Materialize ordered source lists for the public output shape.
     sources_output: dict[str, list[str]] = {
         item_id: sorted(sources) for item_id, sources in sources_by_id.items()
     }
@@ -594,9 +659,6 @@ def _merge_conversation_source_items(source_blocks: list[dict[str, Any]]) -> tup
     ), sources_output
 
 
-
-
-
 async def _fetch_remy_goal_conversation_refs(
     client,
     max_items: int,
@@ -604,86 +666,17 @@ async def _fetch_remy_goal_conversation_refs(
     max_pages: int = 50,
 ) -> dict[str, Any]:
     contract = get_contract("history.remy_goals")
-    safe_page_size = clamp_int(page_size, default=100, minimum=1, maximum=100)
-    safe_max_pages = clamp_int(max_pages, default=50, minimum=1, maximum=200)
-    safe_max_items = clamp_int(max_items, default=5000, minimum=1, maximum=10000)
-    items: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    next_page_token: str | None = None
-    pages: list[dict[str, Any]] = []
-    response_length = 0
-    stopped_reason = "max_pages"
-
-    for page_index in range(safe_max_pages):
-        response = await client._batch_execute(
-            [_RawRPCData(contract.rpc_id, contract.build_payload(page_size=safe_page_size, next_page_token=next_page_token))],
-            source_path=contract.source_path,
-            close_on_error=False,
-        )
-        response_text = getattr(response, "text", "") or ""
-        response_length += len(response_text)
-        bodies = _extract_rpc_bodies(response_text, contract.rpc_id)
-        body = bodies[0] if bodies else []
-        raw_entries = body[0] if isinstance(body, list) and body and isinstance(body[0], list) else []
-        parsed_entries = [_parse_remy_goal_entry(item) for item in raw_entries]
-        new_unique_count = 0
-        for item in parsed_entries:
-            item_id = item.get("id")
-            if not item_id or item_id in seen:
-                continue
-            seen.add(item_id)
-            item["history_source"] = "remy_goals"
-            items.append(item)
-            new_unique_count += 1
-            if len(items) >= safe_max_items:
-                break
-
-        next_page_token = body[1] if isinstance(body, list) and len(body) > 1 and isinstance(body[1], str) else None
-        pages.append(
-            {
-                "page": page_index + 1,
-                "raw_count": len(raw_entries),
-                "new_unique_count": new_unique_count,
-                "unique_so_far": len(items),
-                "next_page_token_present": bool(next_page_token),
-                "response_length": len(response_text),
-            }
-        )
-        if len(items) >= safe_max_items:
-            stopped_reason = "max_items"
-            break
-        if not raw_entries:
-            stopped_reason = "empty_page"
-            break
-        if not next_page_token:
-            stopped_reason = "no_next_page_token"
-            break
-        if new_unique_count == 0:
-            stopped_reason = "no_new_unique_items"
-            break
-
-    return {
-        "name": "remy_goals",
-        "rpcid": contract.rpc_id,
-        "items": items,
-        "diagnostic": {
-            "source_rpc": contract.rpc_id,
-            "contract_key": contract.key,
-            "observed": contract.observed,
-            "page_size": safe_page_size,
-            "max_pages": safe_max_pages,
-            "max_items": safe_max_items,
-            "page_count": len(pages),
-            "fetched_count": len(items),
-            "response_length": response_length,
-            "next_page_token_present": bool(next_page_token),
-            "stopped_reason": stopped_reason,
-            "pages": pages,
-        },
-    }
-
-
-
+    return await _crawl_paginated_rpc_source(
+        client,
+        contract_key="history.remy_goals",
+        source_name="remy_goals",
+        max_items=max_items,
+        page_size=page_size,
+        max_pages=max_pages,
+        build_payload=lambda size, token: contract.build_payload(page_size=size, next_page_token=token),
+        entries_index=0,
+        parse_entry=_parse_remy_goal_entry,
+    )
 
 
 async def _fetch_notebook_chats(
@@ -710,7 +703,9 @@ async def _fetch_recent_conversation_metadata(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     contract = get_contract("history.page")
     safe_target = clamp_int(target_count, default=50, minimum=1, maximum=5000)
-    source_filters = tuple(source for source in CONVERSATION_HISTORY_FILTERS if source["name"] in {"ui_pinned", "ui_recent"})
+    source_filters = tuple(
+        source for source in CONVERSATION_HISTORY_FILTERS if source["name"] in {"ui_pinned", "ui_recent"}
+    )
     sources = await _fetch_conversation_metadata_sources(
         client,
         source_filters,
@@ -732,12 +727,6 @@ async def _fetch_recent_conversation_metadata(
             pinned_diag.get("next_page_token_present") or recent_diag.get("next_page_token_present")
         ),
     }
-
-
-
-
-
-
 
 
 _split_cleanup_markers = split_cleanup_markers
@@ -767,7 +756,6 @@ async def _cleanup_test_artifacts_payload(
 
 
 _format_cleanup_markdown = format_cleanup_markdown
-
 
 # Central contract/parser implementations are rebound at the compatibility
 # boundary so existing tests and in-process imports retain their historical
@@ -799,7 +787,6 @@ _find_gem_by_id = registered_find_gem_by_id
 _gem_field = registered_gem_field
 
 
-
 _SCOPED_ACCOUNT_READ_TOOLS = {
     "gemini_history", "gemini_list_chats", "gemini_scan_chat_history_sources",
     "gemini_read_chat", "gemini_search_chats", "gemini_export_chat",
@@ -825,38 +812,32 @@ def _conditional_tool_decorator(mcp: MCPServer, enabled_tool_names: set[str]):
                     if ((tool_name in {"gemini_read_chat", "gemini_export_chat"} or
                          (tool_name == "gemini_history" and action in {"read", "export"}))
                             and not str(inputs.get("chat_id") or "").strip()):
-                        result: DomainResult[Any] = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id is required.")
                         text = "❌ 导出聊天需要提供 chat_id。" if tool_name == "gemini_export_chat" else "❌ 读取聊天需要提供 chat_id。"
-                        return domain_text(result, text)
+                        return _invalid_arg_response("chat_id is required.", text)
                     if ((tool_name == "gemini_search_chats" or
                          (tool_name == "gemini_history" and action == "search"))
                             and not str(inputs.get("query") or "").strip()):
-                        result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query is required.")
-                        return domain_text(result, "query is required.")
+                        return _invalid_arg_response("query is required.")
                     original = current_account_key()
                     try:
                         await initialize_client()
                     except ClientRateLimited as e:
                         return exception_text(e, logger=logger, operation=tool_name)
                     except PermissionError:
-                        result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini authentication is required.")
-                        return domain_text(result, "Gemini authentication is required.")
+                        return _auth_failure_response(_AUTH_REQUIRED_MESSAGE)
                     owner = current_account_key()
                     if not owner or (original and owner != original):
-                        result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-                        return domain_text(result, "Gemini account changed or is unavailable.")
+                        return _auth_failure_response()
                     try:
                         with account_read_scope(owner):
                             output = await func(*args, **kwargs)
                             check_account_read()
                             return output
                     except PermissionError:
-                        result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-                        return domain_text(result, "Gemini account changed or is unavailable.")
+                        return _auth_failure_response()
                     except Exception:
                         if current_account_key() != owner:
-                            result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-                            return domain_text(result, "Gemini account changed or is unavailable.")
+                            return _auth_failure_response()
                         raise
                 registered = scoped
             if tool_name in enabled_tool_names:
@@ -884,9 +865,9 @@ def _register_cleanup_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> Non
         默认 dry_run=true；只有显式 dry_run=false 才删除命中 marker 的聊天或定时任务。
         scan_turns=true 会读取最近聊天正文，仅在需要清理正文 marker 时使用。
         """
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_cleanup_test_artifacts")) is not None:
-            return init_err
+        client, err = await _prepare_manage_client("gemini_cleanup_test_artifacts")
+        if err is not None:
+            return err
         payload = await _cleanup_test_artifacts_payload(
             client,
             markers=markers,
@@ -895,12 +876,14 @@ def _register_cleanup_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> Non
             max_chats=max_chats,
             scan_turns=scan_turns,
         )
-        if response_format == "json":
-            return _json_response(payload)
-        return [TextContent(type="text", text=_format_cleanup_markdown(payload))]
+        return _json_or_markdown(payload, response_format, lambda: _format_cleanup_markdown(payload))
 
 
-def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+def _register_history_scan_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_list_chats", READS_PRIVATE_REMOTE)
@@ -910,9 +893,9 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini 历史对话记录元数据，支持分页。"""
-        if (init_err := await _ensure_manage_client("gemini_list_chats")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
+        client, err = await _prepare_manage_client("gemini_list_chats", bind_read_scope=True)
+        if err is not None:
+            return err
 
         try:
             if hasattr(client, "_batch_execute"):
@@ -921,8 +904,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 )
                 items, diagnostic = await _fetch_recent_conversation_metadata(client, target_count)
             else:
-                chats = client.list_chats() or []
-                items = list(chats)
+                items = list(client.list_chats() or [])
                 diagnostic = {"source": "client_cache", "fetched_count": len(items), "has_remote_more": False}
             result = list_chats_result(items, limit, offset, diagnostic=diagnostic, max_limit=50)
             assert result.data is not None
@@ -930,22 +912,12 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             page = payload["items"]
             if not page:
                 return domain_text(result, "暂无历史对话。", use_result_data=True)
-
-            if response_format == "json":
-                return attach_domain_result(_json_response(payload), result, use_result_data=True)
-
-            chat_list = [
-                "## 📜 历史对话",
-                f"共 {payload['total_count']} 条；当前 {payload['offset']}..{payload['offset'] + payload['count'] - 1}",
-            ]
-            for i, chat in enumerate(page, payload["offset"] + 1):
-                pin = " 📌" if chat["is_pinned"] else ""
-                time_text = f" · {chat['time']}" if chat["time"] else ""
-                chat_list.append(f"{i}. {chat['title']}{pin} (ID: {chat['id']}){time_text}")
-            if payload["has_more"]:
-                chat_list.append(f"\n下一页: offset={payload['next_offset']}")
-            return domain_text(result, "\n".join(chat_list), use_result_data=True)
-
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_chat_list_markdown(payload, page),
+                domain_result=result,
+            )
         except Exception as e:
             return exception_text(
                 e,
@@ -972,11 +944,13 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         只读：合并前端已观测的 ListConversations 过滤器、原生 notebook 对话列表，
         以及 Remy goals 中携带的 conversationId 引用。不读取 turn 正文，不删除或移动聊天。
         """
-        if (init_err := await _ensure_manage_client("gemini_scan_chat_history_sources")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Web RPC 深度扫描。")]
+        client, err = await _prepare_manage_client(
+            "gemini_scan_chat_history_sources",
+            unsupported_rpc_message="❌ 当前客户端不支持 Gemini Web RPC 深度扫描。",
+            bind_read_scope=True,
+        )
+        if err is not None:
+            return err
 
         try:
             safe_max_items = clamp_int(max_items_per_source, default=5000, minimum=1, maximum=10000)
@@ -1036,18 +1010,21 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 "coverage_warnings": coverage_warnings,
                 "note": "This is metadata-only and does not read chat turns. Use read/export tools only for selected chat IDs.",
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            return [TextContent(type="text", text=_format_scan_history_markdown(payload, page))]
+            return _json_or_markdown(payload, response_format, lambda: _format_scan_history_markdown(payload, page))
         except Exception as e:
-            logger.error(f"深度扫描聊天历史失败: {e}")
-            return [TextContent(type="text", text=f"❌ 深度扫描失败: {str(e)}")]
+            return _logged_manage_error("深度扫描聊天历史失败", "❌ 深度扫描失败", e)
+
     tool_functions.update(
         gemini_list_chats=gemini_list_chats,
         gemini_scan_chat_history_sources=gemini_scan_chat_history_sources,
     )
-def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+
+def _register_history_read_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_read_chat", READS_PRIVATE_REMOTE)
@@ -1058,29 +1035,30 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         max_chars_per_turn: int = 4000,
     ) -> list[TextContent]:
         """读取指定 Gemini 历史对话内容。会返回私人聊天文本，请只在用户需要时调用。"""
-        if (init_err := await _ensure_manage_client("gemini_read_chat")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
+        client, err = await _prepare_manage_client("gemini_read_chat", bind_read_scope=True)
+        if err is not None:
+            return err
 
         try:
             safe_chars = min(max(max_chars_per_turn, 200), 20000)
             result = await read_chat_result(client, chat_id, limit, safe_chars, max_limit=100)
             if not result.ok:
-                if result.error_code == "INVALID_ARGUMENT":
-                    return domain_text(result, "❌ 读取聊天需要提供 chat_id。")
-                return domain_text(result, "❌ 当前 gemini-webapi 不支持 read_chat。")
+                fallback = (
+                    "❌ 读取聊天需要提供 chat_id。"
+                    if result.error_code == "INVALID_ARGUMENT"
+                    else "❌ 当前 gemini-webapi 不支持 read_chat。"
+                )
+                return domain_text(result, fallback)
             assert result.data is not None
             payload = result.data
             if not result.meta.details.get("found"):
                 return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
-
-            if response_format == "json":
-                return attach_domain_result(_json_response(payload), result, use_result_data=True)
-
-            lines = [f"## 💬 聊天记录: {payload['chat_id']}", f"返回 {payload['count']} 条 turn"]
-            for idx, turn in enumerate(payload["turns"], 1):
-                lines.extend(["", f"### {idx}. {turn['role']}", turn["text"]])
-            return domain_text(result, "\n".join(lines), use_result_data=True)
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_chat_read_markdown(payload),
+                domain_result=result,
+            )
         except Exception as e:
             return exception_text(
                 e,
@@ -1105,9 +1083,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
 
         默认只搜索标题/ID；只有 scan_turns=true 时才读取聊天正文进行内容匹配。
         """
-        if (init_err := await _ensure_manage_client("gemini_search_chats")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
+        client, err = await _prepare_manage_client("gemini_search_chats", bind_read_scope=True)
+        if err is not None:
+            return err
 
         needle = (query or "").strip()
         if not needle or (scan_turns and not hasattr(client, "read_chat")):
@@ -1152,36 +1130,14 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             )
             assert result.data is not None
             payload = result.data
-            matches = payload["matches"]
-
-            if response_format == "json":
-                return attach_domain_result(_json_response(payload), result, use_result_data=True)
-
-            lines = [
-                "## Gemini 历史搜索",
-                f"Query: {needle}",
-                f"Scanned: {payload['scanned_count']}/{payload['total_count']} · Matches: {payload['match_count']}",
-            ]
-            if not matches:
-                lines.append("未在当前页找到匹配项。")
-            for idx, match in enumerate(matches, 1):
-                fields_str = ", ".join(match["matched_fields"])
-                time_text = f" · {match['time']}" if match.get("time") else ""
-                lines.append(f"{idx}. {match['title']} (ID: {match['id']}) · fields={fields_str}{time_text}")
-                for snippet in match.get("snippets", []):
-                    if snippet.get("error"):
-                        lines.append(f"   - read error: {snippet['error']}")
-                    else:
-                        text = snippet.get("text", "").replace("\n", " ")
-                        lines.append(f"   - turn {snippet.get('turn_index')} {snippet.get('role')}: {text}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            if not scan_turns:
-                lines.append("\n说明: 当前只搜索标题/ID；如需正文匹配，传入 scan_turns=true。")
-            return domain_text(result, "\n".join(lines), use_result_data=True)
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_chat_search_markdown(payload, needle=needle, scan_turns=scan_turns),
+                domain_result=result,
+            )
         except Exception as e:
-            logger.error(f"搜索聊天失败: {e}")
-            return [TextContent(type="text", text=f"❌ 搜索失败: {str(e)}")]
+            return _logged_manage_error("搜索聊天失败", "❌ 搜索失败", e)
 
     @_tool("gemini_export_chat", READS_PRIVATE_REMOTE)
     async def gemini_export_chat(
@@ -1192,9 +1148,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         include_metadata: bool = True,
     ) -> list[TextContent]:
         """导出指定 Gemini Web 历史对话为 Markdown 或 JSON。会返回私人聊天文本。"""
-        if (init_err := await _ensure_manage_client("gemini_export_chat")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
+        client, err = await _prepare_manage_client("gemini_export_chat", bind_read_scope=True)
+        if err is not None:
+            return err
 
         try:
             async def _load_export_metadata() -> list[object]:
@@ -1225,21 +1181,29 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             if not result.meta.details.get("found"):
                 return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
             payload = result.data
-            if response_format == "json":
-                return attach_domain_result(_json_response(payload), result, use_result_data=True)
-            return domain_text(result, format_chat_export_markdown(payload), use_result_data=True)
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_chat_export_markdown(payload),
+                domain_result=result,
+            )
         except Exception as e:
-            logger.error(f"导出聊天失败: {e}")
-            return [TextContent(type="text", text=f"❌ 导出失败: {str(e)}")]
+            return _logged_manage_error("导出聊天失败", "❌ 导出失败", e)
+
     tool_functions.update(
         gemini_search_chats=gemini_search_chats,
         gemini_read_chat=gemini_read_chat,
         gemini_export_chat=gemini_export_chat,
     )
+
+
 def _register_history_facade_tools(
-    mcp: MCPServer, enabled_tool_names: set[str],
-    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]], *,
-    default_response_format: HistoryResponseFormat = "markdown", default_max_chars_per_turn: int = 4000,
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+    *,
+    default_response_format: HistoryResponseFormat = "markdown",
+    default_max_chars_per_turn: int = 4000,
 ) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
@@ -1270,6 +1234,7 @@ def _register_history_facade_tools(
         from ..adapters.history import compact_history_content
 
         transport_format = "json" if response_format == "compact" else response_format
+
         def present(content: list[TextContent]) -> list[TextContent]:
             return compact_history_content(action, content) if response_format == "compact" else content
 
@@ -1311,47 +1276,22 @@ def _register_history_facade_tools(
                 max_chars_per_turn=max_chars_per_turn,
                 include_metadata=include_metadata,
             ))
-        return [TextContent(type="text", text=f"❌ 不支持的 history action: {action}")]
+        return _text_response(f"❌ 不支持的 history action: {action}")
 
     @_tool("gemini_delete_chat", DESTRUCTIVE_REMOTE)
     async def gemini_delete_chat(chat_id: str) -> list[TextContent]:
         """删除指定 Gemini 历史对话。该操作会修改远端聊天记录。"""
-        owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_delete_chat")) is not None:
-            return init_err
-        current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
-        owner = current_owner
+        client, owner, err = await _prepare_fenced_manage_client("gemini_delete_chat")
+        if err is not None:
+            return err
 
         try:
             result = await delete_chat_result(client, chat_id, expected_account=owner, reconcile_owned_cleanup=True)
-            if not result.ok:
-                if result.error_code == "AUTH_REQUIRED":
-                    return domain_text(result, "Gemini account changed or is unavailable.")
-                if result.error_code == "INVALID_ARGUMENT":
-                    return domain_text(result, "❌ 删除聊天需要提供 chat_id。")
-                if result.error_code == "CAPABILITY_UNAVAILABLE":
-                    return domain_text(result, "❌ 当前 gemini-webapi 不支持 delete_chat。")
-                assert result.data is not None
-                status = result.data["verification"]["status"]
-                if status == "still_present":
-                    text = f"删除未验证：聊天 {result.data['chat_id']} 仍可读取。"
-                else:
-                    text = f"已请求删除聊天 {result.data['chat_id']}，但回读验证失败。"
-                return domain_text(result, text, use_result_data=True)
-            assert result.data is not None
-            if result.data["deleted"] is True:
-                text = f"已删除并回读确认聊天不存在: {result.data['chat_id']}"
-            else:
-                text = f"已请求删除聊天 {result.data['chat_id']}；当前客户端无法独立回读验证。"
-            return domain_text(result, text, use_result_data=True)
+            text, use_data = format_delete_chat_outcome(result)
+            return domain_text(result, text, use_result_data=use_data)
         except Exception as e:
             if current_account_key() != owner:
-                return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                                   "Gemini account changed or is unavailable.")
+                return _auth_failure_response()
             return exception_text(
                 e,
                 logger=logger,
@@ -1361,7 +1301,11 @@ def _register_history_facade_tools(
             )
 
 
-def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+def _register_account_probe_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_inspect_account", READS_PRIVATE_REMOTE)
@@ -1369,37 +1313,17 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """检查当前 Gemini 账号可用能力和 Web RPC 状态。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_inspect_account")) is not None:
-            return init_err
+        client, err = await _prepare_manage_client("gemini_inspect_account")
+        if err is not None:
+            return err
 
         try:
             sanitized = await inspect_account_status_compat(client)
             if sanitized is None:
-                return [TextContent(type="text", text="❌ 当前 gemini-webapi 不支持 inspect_account_status。")]
-            if response_format == "json":
-                return _json_response(sanitized)
-
-            summary = sanitized.get("summary", {})
-            lines = ["## Gemini 账号能力状态"]
-            if summary:
-                for key, value in summary.items():
-                    lines.append(f"- {key}: {value}")
-            rpc = sanitized.get("rpc", {})
-            if rpc:
-                lines.extend(["", "## Web RPC 探测"])
-                for name, payload in rpc.items():
-                    ok = "可用" if payload.get("ok") else "不可用"
-                    status_code = payload.get("status_code")
-                    reject_code = payload.get("reject_code")
-                    suffix = f" HTTP {status_code}" if status_code else ""
-                    if reject_code:
-                        suffix += f" reject={reject_code}"
-                    lines.append(f"- {name}: {ok}{suffix}")
-            return [TextContent(type="text", text="\n".join(lines))]
+                return _text_response("❌ 当前 gemini-webapi 不支持 inspect_account_status。")
+            return _json_or_markdown(sanitized, response_format, lambda: format_account_inspection_markdown(sanitized))
         except Exception as e:
-            logger.error(f"账号状态检查失败: {e}")
-            return [TextContent(type="text", text=f"❌ 检查失败: {str(e)}")]
+            return _logged_manage_error("账号状态检查失败", "❌ 检查失败", e)
 
     @_tool("gemini_probe_web_features", READ_ONLY_REMOTE)
     async def gemini_probe_web_features(
@@ -1411,12 +1335,12 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
 
         这个工具只返回 HTTP/RPC 状态和 reject code，不返回响应正文或账号内容。
         """
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_probe_web_features")) is not None:
-            return init_err
-
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持底层 batch RPC 探测。")]
+        client, err = await _prepare_manage_client(
+            "gemini_probe_web_features",
+            unsupported_rpc_message="❌ 当前客户端不支持底层 batch RPC 探测。",
+        )
+        if err is not None:
+            return err
 
         selected = [
             probe
@@ -1425,35 +1349,20 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
         ]
         results = []
         for probe in selected:
+            base_meta = {
+                "surface": probe["surface"],
+                "name": probe["name"],
+                "rpcid": probe["rpcid"],
+                "source_path": probe["source_path"],
+                "observed": probe["observed"],
+            }
             try:
-                response = await client._batch_execute(
-                    [_RawRPCData(probe["rpcid"], probe["payload"])],
-                    source_path=probe["source_path"],
-                    close_on_error=False,
-                )
-                summary = _summarize_probe_response(response.text, probe["rpcid"])
-                reject_code = summary.get("reject_code")
-                ok = response.status_code == 200 and reject_code is None
-                results.append(
-                    {
-                        "surface": probe["surface"],
-                        "name": probe["name"],
-                        "rpcid": probe["rpcid"],
-                        "source_path": probe["source_path"],
-                        "observed": probe["observed"],
-                        "ok": ok,
-                        "status_code": response.status_code,
-                        **summary,
-                    }
-                )
+                status = await probe_single_web_feature(client, probe, summarize_fn=_summarize_probe_response)
+                results.append({**base_meta, **status})
             except Exception as e:
                 results.append(
                     {
-                        "surface": probe["surface"],
-                        "name": probe["name"],
-                        "rpcid": probe["rpcid"],
-                        "source_path": probe["source_path"],
-                        "observed": probe["observed"],
+                        **base_meta,
                         "ok": False,
                         "error_code": sanitized_error_code(e),
                         "error_type": sanitized_error_type(e),
@@ -1467,34 +1376,19 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
             "results": results,
             "note": "Probe output intentionally omits raw response bodies and account content.",
         }
+        return _json_or_markdown(payload, response_format, lambda: format_feature_probes_markdown(payload, surface))
 
-        if response_format == "json":
-            return _json_response(payload)
-
-        lines = [
-            "## Gemini Web 功能探测",
-            f"范围: {surface}",
-            f"可用: {payload['ok_count']}/{payload['count']}",
-        ]
-        grouped: dict[str, list[dict]] = {}
-        for item in results:
-            grouped.setdefault(item["surface"], []).append(item)
-        for group_name, items in grouped.items():
-            lines.extend(["", f"### {group_name}"])
-            for item in items:
-                status = "可达" if item.get("ok") else "不可达"
-                reject = item.get("reject_code")
-                suffix = f", reject={reject}" if reject is not None else ""
-                if item.get("error_code"):
-                    suffix += f", error={item['error_code']} ({item.get('error_type', 'Exception')})"
-                lines.append(f"- {item['name']} ({item['rpcid']}): {status}{suffix}")
-        lines.append("\n说明: 输出已省略原始响应正文和账号内容。")
-        return [TextContent(type="text", text="\n".join(lines))]
     tool_functions.update(
         gemini_inspect_account=gemini_inspect_account,
         gemini_probe_web_features=gemini_probe_web_features,
     )
-def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+
+def _register_manifest_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_get_web_capabilities", READ_ONLY_REMOTE)
@@ -1507,9 +1401,7 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         这是只读静态清单；实时 RPC 可达性请配合 gemini_probe_web_features 使用。
         """
         payload = _web_capabilities_payload()
-        if response_format == "json":
-            return _json_response(payload)
-        return [TextContent(type="text", text=_format_web_capabilities_markdown(payload))]
+        return _json_or_markdown(payload, response_format, lambda: _format_web_capabilities_markdown(payload))
 
     @_tool("gemini_get_tool_manifest", READ_ONLY_LOCAL)
     async def gemini_get_tool_manifest(
@@ -1522,13 +1414,18 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         这是静态只读清单，不访问账号内容。
         """
         payload = _tool_manifest_payload(scope)
-        if response_format == "json":
-            return _json_response(payload)
-        return [TextContent(type="text", text=_format_tool_manifest_markdown(payload))]
+        return _json_or_markdown(payload, response_format, lambda: _format_tool_manifest_markdown(payload))
+
     tool_functions.update(
         gemini_get_web_capabilities=gemini_get_web_capabilities,
     )
-def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+
+def _register_account_inventory_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_account_inventory", READS_PRIVATE_REMOTE)
@@ -1564,19 +1461,9 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 return await tool_functions["gemini_get_usage_limits"](scope=usage_scope, response_format=response_format)
             if surface == "library":
                 return await tool_functions["gemini_list_library_capabilities"](limit=limit, offset=offset, response_format=response_format)
-            if surface == "notebooks":
+            if surface in {"notebooks", "notebook_chats"}:
                 return await tool_functions["gemini_notebooks"](
-                    action=notebook_action,
-                    notebook_id=notebook_id,
-                    notebook_title=notebook_title,
-                    limit=limit,
-                    offset=offset,
-                    locale=locale,
-                    response_format=response_format,
-                )
-            if surface == "notebook_chats":
-                return await tool_functions["gemini_notebooks"](
-                    action="chats",
+                    action="chats" if surface == "notebook_chats" else notebook_action,
                     notebook_id=notebook_id,
                     notebook_title=notebook_title,
                     limit=limit,
@@ -1595,7 +1482,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 return await tool_functions["gemini_get_tool_mode_status"](limit=limit, offset=offset, response_format=response_format)
             if surface == "models":
                 return await tool_functions["gemini_list_models"]()
-            return [TextContent(type="text", text=f"❌ 不支持的 account inventory surface: {surface}")]
+            return _text_response(f"❌ 不支持的 account inventory surface: {surface}")
         except Exception as e:
             return exception_text(e, logger=logger, operation="gemini_account_inventory")
 
@@ -1606,18 +1493,21 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini Web “你的公开链接”页面返回的公开链接条目。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_public_links")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持公开链接 RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_list_public_links",
+            unsupported_rpc_message="❌ 当前客户端不支持公开链接 RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
-            probe = _get_probe("sharing", "public_links_index")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            entries = bodies[0] if bodies and isinstance(bodies[0], list) else []
-            parsed_links = [_parse_public_link_entry(item) for item in entries]
+            probe, parsed_links = await fetch_public_link_entries(
+                client,
+                get_probe_fn=_get_probe,
+                execute_rpc_fn=_execute_observed_rpc,
+                extract_bodies_fn=_extract_rpc_bodies,
+                parse_entry_fn=_parse_public_link_entry,
+            )
             links, page_info = paginate_items(parsed_links, limit, offset)
             payload = {
                 **page_info,
@@ -1625,26 +1515,9 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 "source_rpc": probe["rpcid"],
                 "observed": probe["observed"],
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not links:
-                return [TextContent(type="text", text="暂无公开链接。")]
-            lines = [
-                "## Gemini 公开链接",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}",
-            ]
-            for idx, link in enumerate(links, payload["offset"] + 1):
-                title = link.get("title") or "(untitled)"
-                disabled = "禁用" if link.get("disabled") else "启用"
-                url = link.get("url") or "(no url)"
-                lines.append(f"{idx}. {title} [{disabled}]\n   ID: {link.get('id', '')}\n   URL: {url}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(payload, response_format, lambda: format_public_links_markdown(payload, links))
         except Exception as e:
-            logger.error(f"公开链接列表读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取公开链接失败: {str(e)}")]
+            return _logged_manage_error("公开链接列表读取失败", "❌ 读取公开链接失败", e)
 
     @_tool("gemini_get_usage_limits", READS_PRIVATE_REMOTE)
     async def gemini_get_usage_limits(
@@ -1652,11 +1525,12 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """读取 Gemini Web 用量限额页面返回的限额/模型状态结构。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_usage_limits")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持用量限额 RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_get_usage_limits",
+            unsupported_rpc_message="❌ 当前客户端不支持用量限额 RPC。",
+        )
+        if err is not None:
+            return err
 
         probe_names = []
         if scope in {"quota", "all"}:
@@ -1667,14 +1541,14 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
         results: list[dict[str, Any]] = []
         try:
             for name in probe_names:
-                probe = _get_probe("usage", name)
-                response = await _execute_observed_rpc(client, probe)
-                bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-                entries: list[dict[str, Any]] = []
-                if bodies and isinstance(bodies[0], list) and bodies[0]:
-                    first = bodies[0][0]
-                    if isinstance(first, list):
-                        entries = [_parse_usage_entry(item) for item in first]
+                probe, entries = await fetch_usage_probe_entries(
+                    client,
+                    name,
+                    get_probe_fn=_get_probe,
+                    execute_rpc_fn=_execute_observed_rpc,
+                    extract_bodies_fn=_extract_rpc_bodies,
+                    parse_entry_fn=_parse_usage_entry,
+                )
                 results.append(
                     {
                         "name": name,
@@ -1685,11 +1559,14 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 )
 
             usage_info: dict[str, Any] | None = None
+            quota_formatter: Callable[[dict[str, Any]], str] | None = None
             try:
-                from ..services.quota import format_quota_markdown, parse_usage_info_bodies
                 from gemini_webapi.constants import GRPC
                 from gemini_webapi.types import RPCData
 
+                from ..services.quota import format_quota_markdown, parse_usage_info_bodies
+
+                quota_formatter = format_quota_markdown
                 usage_resp = await client._batch_execute(
                     [RPCData(rpcid=GRPC.GET_USAGE_INFO, payload="[]")],
                     source_path="/usage",
@@ -1702,33 +1579,13 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
             payload: dict[str, Any] = {"scope": scope, "count": len(results), "results": results}
             if usage_info is not None:
                 payload["usage_info"] = usage_info
-            if response_format == "json":
-                return _json_response(payload)
-
-            lines = ["## Gemini 用量限额", f"范围: {scope}"]
-            if usage_info is not None:
-                lines.extend(["", format_quota_markdown(usage_info)])
-            for result in results:
-                lines.extend(["", f"### {result['name']}"])
-                if not result["entries"]:
-                    lines.append("- 暂无条目")
-                    continue
-                for item in result["entries"]:
-                    reset = f", reset={item['reset_time']}" if item.get("reset_time") else ""
-                    lines.append(
-                        "- key={key}, status={status}, tier={tier}, limit={limit}, remaining={remaining}{reset}".format(
-                            key=item.get("key"),
-                            status=item.get("status"),
-                            tier=item.get("tier"),
-                            limit=item.get("limit_value"),
-                            remaining=item.get("remaining_value"),
-                            reset=reset,
-                        )
-                    )
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_usage_limits_markdown(scope, results, usage_info, quota_formatter),
+            )
         except Exception as e:
-            logger.error(f"用量限额读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取用量限额失败: {str(e)}")]
+            return _logged_manage_error("用量限额读取失败", "❌ 读取用量限额失败", e)
 
     @_tool("gemini_list_library_capabilities", READ_ONLY_REMOTE)
     async def gemini_list_library_capabilities(
@@ -1737,21 +1594,21 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini Web Library 页面暴露的本地化能力/模板条目。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_library_capabilities")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Library RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_list_library_capabilities",
+            unsupported_rpc_message="❌ 当前客户端不支持 Library RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
-            probe = _get_probe("library", "library_locale_capabilities")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            entries = []
-            if bodies and isinstance(bodies[0], list) and bodies[0]:
-                first = bodies[0][0]
-                if isinstance(first, list):
-                    entries = [_parse_library_capability(item) for item in first]
+            probe, entries = await fetch_library_capability_entries(
+                client,
+                get_probe_fn=_get_probe,
+                execute_rpc_fn=_execute_observed_rpc,
+                extract_bodies_fn=_extract_rpc_bodies,
+                parse_entry_fn=_parse_library_capability,
+            )
             page, page_info = paginate_items(entries, limit, offset)
             payload = {
                 **page_info,
@@ -1759,25 +1616,10 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 "source_rpc": probe["rpcid"],
                 "observed": probe["observed"],
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not page:
-                return [TextContent(type="text", text="暂无 Library 能力条目。")]
-            lines = [
-                "## Gemini Library 能力",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}",
-            ]
-            for idx, item in enumerate(page, payload["offset"] + 1):
-                aliases = ", ".join(item.get("aliases", []))
-                details = f"\n   {item['details']}" if item.get("details") else ""
-                lines.append(f"{idx}. {item.get('name') or aliases}\n   {item.get('description', '')}{details}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(payload, response_format, lambda: format_library_capabilities_markdown(payload, page))
         except Exception as e:
-            logger.error(f"Library 能力读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取 Library 能力失败: {str(e)}")]
+            return _logged_manage_error("Library 能力读取失败", "❌ 读取 Library 能力失败", e)
+
     tool_functions.update(
         gemini_list_public_links=gemini_list_public_links,
         gemini_get_usage_limits=gemini_get_usage_limits,
@@ -1785,8 +1627,13 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
     )
 
 
-
-def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]], *, default_source: NotebookSource = "gemini") -> None:
+def _register_notebook_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+    *,
+    default_source: NotebookSource = "gemini",
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_list_notebooks", READS_PRIVATE_REMOTE)
@@ -1797,11 +1644,13 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini Notebook 项目视图中的笔记本元数据。只读。"""
-        if (init_err := await _ensure_manage_client("gemini_list_notebooks")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_list_notebooks",
+            unsupported_rpc_message="❌ 当前客户端不支持 Gemini Notebooks RPC。",
+            bind_read_scope=True,
+        )
+        if err is not None:
+            return err
 
         try:
             notebooks, diagnostic = await _fetch_native_notebooks(client, locale)
@@ -1815,25 +1664,9 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 "diagnostic": diagnostic,
                 "note": "This is the Gemini Notebook project metadata view; source-picker metadata is available with source=notebooklm.",
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not page:
-                return [TextContent(type="text", text="暂无 Gemini 原生笔记本。")]
-            lines = [
-                "## Gemini 原生笔记本",
-                f"共 {payload['total_count']} 个；当前 offset={payload['offset']} count={payload['count']}",
-            ]
-            for idx, item in enumerate(page, payload["offset"] + 1):
-                emoji = f"{item['emoji']} " if item.get("emoji") else ""
-                sources = f" · sources={item['source_count']}" if item.get("source_count") is not None else ""
-                lines.append(f"{idx}. {emoji}{item.get('title') or '(untitled)'}{sources}\n   ID: {item.get('id', '')}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(payload, response_format, lambda: format_native_notebooks_markdown(payload, page))
         except Exception as e:
-            logger.error(f"Gemini Notebooks 列表读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取 Gemini Notebooks 失败: {str(e)}")]
+            return _logged_manage_error("Gemini Notebooks 列表读取失败", "❌ 读取 Gemini Notebooks 失败", e)
 
     @_tool("gemini_list_notebook_chats", READS_PRIVATE_REMOTE)
     async def gemini_list_notebook_chats(
@@ -1845,52 +1678,47 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出某个 Gemini 原生笔记本内的最近对话元数据。"""
-        if (init_err := await _ensure_manage_client("gemini_list_notebook_chats")) is not None:
-            return init_err
-        client = bind_account_read_client(get_gemini_client())
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_list_notebook_chats",
+            unsupported_rpc_message="❌ 当前客户端不支持 Gemini Notebooks RPC。",
+            bind_read_scope=True,
+        )
+        if err is not None:
+            return err
 
         try:
             notebooks, diagnostic = await _fetch_native_notebooks(client, locale)
             notebook = _find_notebook(notebooks, notebook_id, notebook_title)
             if not notebook:
                 available = [item.get("title", "") for item in notebooks if item.get("title")]
-                payload: dict[str, Any] = {
+                missing_payload: dict[str, Any] = {
                     "ok": False,
                     "notebook_id": notebook_id,
                     "notebook_title": notebook_title,
                     "available_titles": available,
                     "diagnostic": diagnostic,
                 }
-                if response_format == "json":
-                    return _json_response(payload)
-                return [TextContent(type="text", text=f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}")]
+                return _json_or_markdown(
+                    missing_payload,
+                    response_format,
+                    lambda: f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}",
+                )
 
             items, page_payload = await _fetch_notebook_chats(client, notebook["id"], limit, offset)
+            chats_contract = get_contract("notebooks.chats")
             payload = {
                 "ok": True,
                 "notebook": notebook,
                 **page_payload,
                 "items": items,
-                "source_rpc": get_contract("notebooks.chats").rpc_id,
-                "observed": get_contract("notebooks.chats").observed,
+                "source_rpc": chats_contract.rpc_id,
+                "observed": chats_contract.observed,
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            lines = [
-                f"## Notebook Chats: {notebook.get('title') or notebook['id']}",
-                f"当前 offset={payload['offset']} count={payload['count']}；fetched={payload['diagnostic']['fetched_count']}",
-            ]
-            if not items:
-                lines.append("- 暂无最近对话。")
-            for idx, item in enumerate(items, payload["offset"] + 1):
-                time_text = f" · {item['time']}" if item.get("time") else ""
-                lines.append(f"{idx}. {item.get('title') or '(untitled)'} (ID: {item.get('id', '')}){time_text}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_notebook_chats_markdown(notebook, payload, items),
+            )
         except NotebookChatReadError as e:
             if response_format == "json":
                 return _json_response({
@@ -1898,7 +1726,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                     "verification_status": "read_back_unverified",
                     "diagnostic": {"parser_status": e.status},
                 })
-            return [TextContent(type="text", text=f"❌ Notebook 对话读取未验证: {e.status}")]
+            return _text_response(f"❌ Notebook 对话读取未验证: {e.status}")
         except Exception as e:
             logger.error(f"Gemini Notebook 对话读取失败: {e}")
             if response_format == "json":
@@ -1907,7 +1735,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                     "verification_status": "read_back_unverified",
                     "diagnostic": {"parser_status": "read_error"},
                 })
-            return [TextContent(type="text", text=f"❌ 读取 Gemini Notebook 对话失败: {str(e)}")]
+            return _text_response(f"❌ 读取 Gemini Notebook 对话失败: {str(e)}")
 
     @_tool("gemini_notebooks", READS_PRIVATE_REMOTE)
     async def gemini_notebooks(
@@ -1931,16 +1759,26 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         """
         if source == "notebooklm":
             from ..services.notebooklm import NotebookLMService, NotebookLMServiceDependencies, fetch_typed_notebooks
+
             result: DomainResult[Any]
             if action != "list":
-                result = DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
-                                               "Notebook source chats are not the legacy project-chat catalog.")
+                result = DomainResult.failure(
+                    DomainErrorCode.CAPABILITY_UNAVAILABLE,
+                    "Notebook source chats are not the legacy project-chat catalog.",
+                )
             else:
-                result = await NotebookLMService(NotebookLMServiceDependencies(
-                    client_initializer=initialize_client, client_provider=get_gemini_client,
-                    fetch_notebooks=fetch_typed_notebooks,
-                )).list_notebooks(query=query, limit=limit, offset=offset)
-            text = json.dumps(result.to_dict()["data"], ensure_ascii=False, separators=(",", ":")) if result.ok else "Notebook metadata could not be verified."
+                result = await NotebookLMService(
+                    NotebookLMServiceDependencies(
+                        client_initializer=initialize_client,
+                        client_provider=get_gemini_client,
+                        fetch_notebooks=fetch_typed_notebooks,
+                    )
+                ).list_notebooks(query=query, limit=limit, offset=offset)
+            text = (
+                json.dumps(result.to_dict()["data"], ensure_ascii=False, separators=(",", ":"))
+                if result.ok
+                else "Notebook metadata could not be verified."
+            )
             return domain_text(result, text, use_result_data=True)
         if action == "list":
             return await tool_functions["gemini_list_notebooks"](
@@ -1958,7 +1796,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 locale=locale,
                 response_format=response_format,
             )
-        return [TextContent(type="text", text=f"❌ 不支持的 notebook action: {action}")]
+        return _text_response(f"❌ 不支持的 notebook action: {action}")
 
     @_tool("gemini_move_chat_to_notebook", MUTATES_REMOTE)
     async def gemini_move_chat_to_notebook(
@@ -1971,21 +1809,16 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         """把已有 Gemini Web 对话移动到 Gemini 原生笔记本。该操作修改远端聊天元数据，但不删除聊天。"""
         clean_chat_id = chat_id.strip()
         if not clean_chat_id:
-            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id 不能为空。"), "❌ chat_id 不能为空。")
+            return _invalid_arg_response("chat_id 不能为空。", "❌ chat_id 不能为空。")
         if not notebook_id.strip() and not notebook_title.strip():
-            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "需要提供 notebook_id 或 notebook_title。"), "❌ 需要提供 notebook_id 或 notebook_title。")
+            return _invalid_arg_response("需要提供 notebook_id 或 notebook_title。", "❌ 需要提供 notebook_id 或 notebook_title。")
 
-        owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_move_chat_to_notebook")) is not None:
-            return init_err
-        current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
-        owner = current_owner
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
+        client, owner, err = await _prepare_fenced_manage_client(
+            "gemini_move_chat_to_notebook",
+            unsupported_rpc_message="❌ 当前客户端不支持 Gemini Notebooks RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
             payload = await move_chat_to_notebook_service(
@@ -1999,57 +1832,36 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 extract_bodies=_extract_rpc_bodies,
                 expected_account=owner,
             )
-            notebook = payload.get("notebook")
-            if not notebook:
+            if not payload.get("notebook"):
                 available = payload.get("available_titles", [])
-                if response_format == "json":
-                    return _json_response(payload)
-                return [TextContent(type="text", text=f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}")]
-            if response_format == "json":
-                return _json_response(payload)
-
-            if payload["ok"] and payload["verified_in_target_notebook"]:
-                return [
-                    TextContent(
-                        type="text",
-                        text=f"✅ 已移动聊天 {clean_chat_id} 到笔记本: {notebook.get('title')} ({notebook.get('id')})",
-                    )
-                ]
-            if payload.get("accepted"):
-                return [
-                    TextContent(
-                        type="text",
-                        text=(
-                            f"⚠️ Gemini 接受了移动请求，但目标笔记本最近对话列表未验证到 {clean_chat_id}。"
-                            "请稍后用 gemini_list_notebook_chats 复查。"
-                        ),
-                    )
-                ]
-            if payload.get("status_code") == 200:
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"⚠️ 移动请求未获确认: {clean_chat_id}；"
-                        f"RPC 解析状态: {payload['parser_status']}，读回状态: {payload['verification_status']}。"
-                        "请用 gemini_list_notebook_chats 复查。"
-                    ),
-                )]
-            return [TextContent(type="text", text=f"❌ 移动聊天失败: {clean_chat_id}")]
+                return _json_or_markdown(
+                    payload,
+                    response_format,
+                    lambda: f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}",
+                )
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_move_chat_to_notebook_text(clean_chat_id, payload),
+            )
         except PermissionError:
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
+            return _auth_failure_response()
         except Exception:
             logger.warning("Gemini Notebook move outcome could not be verified")
-            return [TextContent(type="text", text="❌ 移动结果未验证；请先检查目标笔记本，不要直接重试。") ]
+            return _text_response("❌ 移动结果未验证；请先检查目标笔记本，不要直接重试。")
+
     tool_functions.update(
         gemini_notebooks=gemini_notebooks,
-    )
-    tool_functions.update(
         gemini_list_notebooks=gemini_list_notebooks,
         gemini_list_notebook_chats=gemini_list_notebook_chats,
     )
 
-def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+def _register_scheduled_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_list_scheduled_actions", READS_PRIVATE_REMOTE)
@@ -2061,11 +1873,12 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         max_chars_per_field: int = 500,
     ) -> list[TextContent]:
         """列出 Gemini Web 定时操作页面返回的定时任务条目。只读，不创建/修改/删除任务。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_scheduled_actions")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_list_scheduled_actions",
+            unsupported_rpc_message="❌ 当前客户端不支持定时操作 RPC。",
+        )
+        if err is not None:
+            return err
 
         safe_chars = min(max(max_chars_per_field, 40), 4000)
         try:
@@ -2085,30 +1898,13 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "items": page,
             }
             payload = {"scope": scope, "count": 1, "results": [result]}
-            if response_format == "json":
-                return _json_response(payload)
-
-            lines = ["## Gemini 定时操作", f"范围: {scope}"]
-            lines.extend(["", f"### {result['name']}"])
-            if not result["items"]:
-                lines.append("- 暂无条目")
-                if diagnostic.get("empty_hint"):
-                    lines.append(f"- 诊断: {diagnostic['empty_hint']}")
-            for item in result["items"]:
-                enabled = item.get("enabled")
-                enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
-                label = f", label={item['schedule_label']}" if item.get("schedule_label") else ""
-                hour_text = f", hour={item['hour']}" if item.get("hour") is not None else ""
-                timezone_text = f", timezone={item['timezone_name']}" if item.get("timezone_name") else ""
-                lines.append(
-                    f"- {item.get('title') or '(untitled)'} ({item.get('id', '')}) [{enabled_text}]{label}{hour_text}{timezone_text}"
-                )
-            if result["has_more"] and result.get("next_offset") is not None:
-                lines.append(f"- 下一页: offset={result['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_scheduled_list_markdown(scope, result, diagnostic),
+            )
         except Exception as e:
-            logger.error(f"定时操作读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取定时操作失败: {str(e)}")]
+            return _logged_manage_error("定时操作读取失败", "❌ 读取定时操作失败", e)
 
     @_tool("gemini_get_scheduled_action", READS_PRIVATE_REMOTE)
     async def gemini_get_scheduled_action(
@@ -2119,13 +1915,14 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         """按 id 读取单个 Gemini Web 定时操作。只读，不修改任务状态。"""
         clean_id = action_id.strip()
         if not clean_id:
-            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "action_id 不能为空。"), "❌ action_id 不能为空。")
+            return _invalid_arg_response("action_id 不能为空。", "❌ action_id 不能为空。")
 
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_scheduled_action")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_get_scheduled_action",
+            unsupported_rpc_message="❌ 当前客户端不支持定时操作 RPC。",
+        )
+        if err is not None:
+            return err
 
         safe_chars = min(max(max_chars_per_field, 40), 4000)
         try:
@@ -2138,31 +1935,13 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "diagnostic": diagnostic,
                 "item": item,
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not item:
-                hint = f" {diagnostic['empty_hint']}" if diagnostic.get("empty_hint") else ""
-                return [TextContent(type="text", text=f"未读取到定时操作: {clean_id}.{hint}")]
-            enabled = item.get("enabled")
-            enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
-            label = f"\n计划: {item['schedule_label']}" if item.get("schedule_label") else ""
-            hour_text = f"\n小时: {item['hour']}" if item.get("hour") is not None else ""
-            timezone_text = f"\n时区: {item['timezone_name']}" if item.get("timezone_name") else ""
-            return [
-                TextContent(
-                    type="text",
-                    text=(
-                        f"## Gemini 定时操作\n"
-                        f"ID: {item.get('id', clean_id)}\n"
-                        f"标题: {item.get('title') or '(untitled)'}\n"
-                        f"状态: {enabled_text}{label}{hour_text}{timezone_text}"
-                    ),
-                )
-            ]
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_scheduled_get_markdown(clean_id, item, diagnostic),
+            )
         except Exception as e:
-            logger.error(f"定时操作按 ID 读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取定时操作失败: {str(e)}")]
+            return _logged_manage_error("定时操作按 ID 读取失败", "❌ 读取定时操作失败", e)
 
     @_tool("gemini_create_scheduled_action", MUTATES_REMOTE)
     async def gemini_create_scheduled_action(
@@ -2184,25 +1963,20 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         clean_timezone = timezone_name.strip()
         clean_locale = locale.strip() or "zh-CN"
         if not clean_title:
-            return [TextContent(type="text", text="❌ title 不能为空。")]
+            return _text_response("❌ title 不能为空。")
         if not clean_instructions:
-            return [TextContent(type="text", text="❌ instructions 不能为空。")]
+            return _text_response("❌ instructions 不能为空。")
         if hour < 0 or hour > 23:
-            return [TextContent(type="text", text="❌ hour 必须在 0 到 23 之间。")]
+            return _text_response("❌ hour 必须在 0 到 23 之间。")
         if not clean_timezone:
-            return [TextContent(type="text", text="❌ timezone_name 不能为空。")]
+            return _text_response("❌ timezone_name 不能为空。")
 
-        owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_create_scheduled_action")) is not None:
-            return init_err
-        current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
-        owner = current_owner
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
+        client, owner, err = await _prepare_fenced_manage_client(
+            "gemini_create_scheduled_action",
+            unsupported_rpc_message="❌ 当前客户端不支持定时操作 RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
             payload = await create_daily_action_service(
@@ -2220,45 +1994,12 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 payload_builder=_scheduled_daily_payload,
                 expected_account=owner,
             )
-            if response_format == "json":
-                return _json_response(payload)
-
-            if payload["ok"]:
-                label = f" ({payload['schedule_label']})" if payload.get("schedule_label") else ""
-                if payload["visible_in_registry"]:
-                    return [TextContent(type="text", text=f"✅ 已创建 Gemini 定时操作: {payload['title']} [{payload['id']}]{label}")]
-                if payload["readable_by_id_after_create"]:
-                    return [TextContent(
-                        type="text",
-                        text=(
-                            f"✅ 已创建 Gemini 定时操作: {payload['title']} [{payload['id']}]{label}；"
-                            "按 ID 可读取，但当前 registry 未显示，请核对 Gemini 账号/profile 上下文。"
-                        ),
-                    )]
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"⚠️ 创建请求返回定时操作 ID {payload['id']}，但读回尚未证实创建；"
-                        f"校验状态: {payload['verification_status']}。"
-                        "请用 gemini_list_scheduled_actions 核对 cookie/session 的账号上下文。"
-                    ),
-                )]
-            return [
-                TextContent(
-                    type="text",
-                    text=(
-                        "⚠️ 创建请求未获确认；"
-                        + ("未在响应中解析到定时操作 id。" if not payload["id"] else f"响应中返回 ID {payload['id']}。")
-                        + "请用 gemini_list_scheduled_actions 核对。"
-                    ),
-                )
-            ]
+            return _json_or_markdown(payload, response_format, lambda: format_scheduled_create_text(payload))
         except PermissionError:
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
+            return _auth_failure_response()
         except Exception:
             logger.warning("Scheduled action creation outcome could not be verified")
-            return [TextContent(type="text", text="❌ 创建结果未验证，请先检查计划列表，不要直接重试。")]
+            return _text_response("❌ 创建结果未验证，请先检查计划列表，不要直接重试。")
 
     @_tool("gemini_delete_scheduled_action", DESTRUCTIVE_REMOTE)
     async def gemini_delete_scheduled_action(
@@ -2268,19 +2009,14 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         """按 id 删除 Gemini Web 定时操作。不会删除由该定时操作产生的历史对话。"""
         clean_id = action_id.strip()
         if not clean_id:
-            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "action_id 不能为空。"), "❌ action_id 不能为空。")
+            return _invalid_arg_response("action_id 不能为空。", "❌ action_id 不能为空。")
 
-        owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_delete_scheduled_action")) is not None:
-            return init_err
-        current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
-        owner = current_owner
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
+        client, owner, err = await _prepare_fenced_manage_client(
+            "gemini_delete_scheduled_action",
+            unsupported_rpc_message="❌ 当前客户端不支持定时操作 RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
             payload = await delete_action_service(
@@ -2292,38 +2028,23 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 extract_bodies=_extract_rpc_bodies,
                 expected_account=owner,
             )
-            if response_format == "json":
-                return _json_response(payload)
-
-            if payload["ok"]:
-                if payload["deleted_by_id_after_delete"] is True:
-                    return [TextContent(type="text", text=f"✅ 已删除 Gemini 定时操作: {clean_id}；按 ID 校验状态为 deleted。")]
-                if payload["verification_status"] == "not_visible_not_readable_by_id":
-                    return [TextContent(type="text", text=f"✅ 已删除 Gemini 定时操作: {clean_id}；列表和按 ID 读回均未找到。")]
-                if payload["readable_by_id_after_delete"] is True:
-                    return [
-                        TextContent(
-                            type="text",
-                            text=(
-                                f"⚠️ 删除 RPC 已被 Gemini 接受: {clean_id}；"
-                                f"但按 ID 仍可读取，校验状态: {payload['verification_status']}。请在 Gemini UI 中核对。"
-                            ),
-                        )
-                    ]
-                if payload["verification_status"] in {"registry_empty_unverified", "registry_empty_not_readable_by_id"}:
-                    return [TextContent(type="text", text=f"⚠️ 删除请求已被 Gemini 接受: {clean_id}；当前 registry 为空，按 ID 校验状态: {payload['verification_status']}。")]
-                return [TextContent(type="text", text=f"⚠️ 删除请求已被 Gemini 接受: {clean_id}；校验状态: {payload['verification_status']}")]
-            return [TextContent(type="text", text=f"⚠️ 删除请求已发送，但响应无法确认: {clean_id}；校验状态: {payload['verification_status']}")]
+            return _json_or_markdown(payload, response_format, lambda: format_scheduled_delete_text(clean_id, payload))
         except PermissionError:
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
+            return _auth_failure_response()
         except Exception:
             logger.warning("Scheduled action deletion outcome could not be verified")
-            return [TextContent(type="text", text="❌ 删除结果未验证，请先检查计划状态，不要直接重试。")]
+            return _text_response("❌ 删除结果未验证，请先检查计划状态，不要直接重试。")
+
     tool_functions.update(
         gemini_list_scheduled_actions=gemini_list_scheduled_actions,
     )
-def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+
+def _register_tool_mode_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_get_tool_mode_status", READ_ONLY_REMOTE)
@@ -2338,25 +2059,22 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         返回 mode_id、available、quota/state 等结构化字段；这些数字枚举来自 Web RPC，
         部分语义尚未稳定命名，因此不会伪装成完整模式 CRUD。
         """
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_tool_mode_status")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持工具模式状态 RPC。")]
+        client, err = await _prepare_manage_client(
+            "gemini_get_tool_mode_status",
+            unsupported_rpc_message="❌ 当前客户端不支持工具模式状态 RPC。",
+        )
+        if err is not None:
+            return err
 
         try:
-            probe = _get_probe("tool_modes", "tool_mode_status")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            body = bodies[0] if bodies else []
-            entries = []
-            leading_enabled = None
-            if isinstance(body, list):
-                leading_enabled = body[0] if body and isinstance(body[0], bool) else None
-                if len(body) > 1 and isinstance(body[1], list):
-                    entries = [_parse_tool_mode_entry(item) for item in body[1]]
+            probe, leading_enabled, entries = await fetch_tool_mode_entries(
+                client,
+                get_probe_fn=_get_probe,
+                execute_rpc_fn=_execute_observed_rpc,
+                extract_bodies_fn=_extract_rpc_bodies,
+                parse_entry_fn=_parse_tool_mode_entry,
+            )
             page, page_info = paginate_items(entries, limit, offset, max_limit=100)
-
             payload = {
                 **page_info,
                 "leading_enabled": leading_enabled,
@@ -2365,64 +2083,29 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "observed": probe["observed"],
                 "note": "mode_id semantics are Web-internal and may drift; use this as a read-only availability/status surface.",
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not page:
-                return [TextContent(type="text", text="暂无工具模式状态条目。")]
-            lines = [
-                "## Gemini 工具/模式状态",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}；leading_enabled={leading_enabled}",
-            ]
-            for item in page:
-                lines.append(
-                    "- mode_id={mode_id}, available={available}, quota={quota}, used={used}, state={state}".format(
-                        mode_id=item.get("mode_id"),
-                        available=item.get("available"),
-                        quota=item.get("quota_value"),
-                        used=item.get("used_value"),
-                        state=item.get("state"),
-                    )
-                )
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            lines.append("\n说明: mode_id 是 Gemini Web 内部枚举，语义可能漂移。")
-            return [TextContent(type="text", text="\n".join(lines))]
+            return _json_or_markdown(
+                payload,
+                response_format,
+                lambda: format_tool_modes_markdown(payload, page, leading_enabled),
+            )
         except Exception as e:
-            logger.error(f"工具模式状态读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取工具模式状态失败: {str(e)}")]
+            return _logged_manage_error("工具模式状态读取失败", "❌ 读取工具模式状态失败", e)
+
     tool_functions.update(
         gemini_get_tool_mode_status=gemini_get_tool_mode_status,
     )
-def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
+
+
+def _register_model_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_list_models", READS_PRIVATE_REMOTE)
     async def gemini_list_models() -> list[TextContent]:
         """列出所有可用模型及其说明"""
-        aliases = """🤖 Gemini Web 模型目录:
-
-1. hydrogen → gemini-4-hydrogen (4 Hydrogen, 默认)
-   - 日常对话、网页检索、多模态理解与分析
-
-2. neon → gemini-neon (4 Neon)
-   - 更深入的分析与复杂推理
-
-3. carbon → gemini-carbon (4 Carbon)
-   - 代码与高复杂度工程工作
-
-4. auto → gemini-自动
-   - 由 Gemini Web 自动匹配响应模型
-
-5. thinking_level 思考强度: low / medium (默认) / high
-
-多模态与异步工具:
-- `ask-gemini` (对话与图像/文件/URL 多模态分析)、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`
-
----
-
-运行时模型:
-"""
         try:
             client = get_gemini_client()
             await initialize_client()
@@ -2430,26 +2113,13 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
         except Exception as e:
             logger.warning(f"运行时模型发现失败: {e}")
             models = None
+        return _text_response(format_runtime_models_markdown(models))
 
-        if not models:
-            return [
-                TextContent(
-                    type="text",
-                    text=aliases + "- 暂无运行时模型注册表；请确认 Cookie 和账户状态后重试。",
-                )
-            ]
-
-        model_lines = [aliases]
-        for model in models:
-            display_name = getattr(model, "display_name", "") or "Unnamed"
-            model_name = getattr(model, "model_name", "") or "unknown"
-            available = "可用" if getattr(model, "is_available", True) else "不可用"
-            description = getattr(model, "description", "") or "无描述"
-            model_lines.append(f"- {display_name}: {model_name} ({available})\n  {description}")
-        return [TextContent(type="text", text="\n".join(model_lines))]
     tool_functions.update(
         gemini_list_models=gemini_list_models,
     )
+
+
 def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
@@ -2464,7 +2134,7 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
         """
         管理用户自建 Gemini Gems。list 只返回自建 Gem 元数据，不含预置项或指令正文。
         创建、修改和删除只有独立读回核验后才报告成功。
-        
+
         参数:
         - action: list, create, update, delete
         - gem_id: 需要时指定 Gem ID
@@ -2472,15 +2142,9 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
         - description: 创建/更新时描述
         - instructions: 创建/更新时系统指令
         """
-        owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_manage_gems")) is not None:
-            return init_err
-        current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
-        owner = current_owner
+        client, owner, err = await _prepare_fenced_manage_client("gemini_manage_gems")
+        if err is not None:
+            return err
 
         try:
             if action == "list":
@@ -2488,20 +2152,12 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                 if current_account_key() != owner:
                     raise PermissionError
                 if not gems:
-                    return [TextContent(type="text", text="暂无保存的 Gems。")]
+                    return _text_response("暂无保存的 Gems。")
+                return _text_response(format_gems_list_markdown(_iter_gem_values(gems)))
 
-                gem_list = ["## 💎 Gems 列表"]
-                for i, gem in enumerate(_iter_gem_values(gems), 1):
-                    gem_name = getattr(gem, "name", "Untitled")
-                    gem_id_val = getattr(gem, "id", "")
-                    gem_desc = getattr(gem, "description", "")[:30]
-                    gem_list.append(f"{i}. {gem_name} (ID: {gem_id_val})\n   {gem_desc}")
-                
-                return [TextContent(type="text", text="\n".join(gem_list))]
-
-            elif action == "create":
+            if action == "create":
                 if not name:
-                    return [TextContent(type="text", text="❌ 创建 Gem 需要提供名称。")]
+                    return _text_response("❌ 创建 Gem 需要提供名称。")
                 payload = await create_gem_service(
                     client,
                     name=name,
@@ -2509,17 +2165,13 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     instructions=instructions or "",
                     expected_account=owner,
                 )
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"✅ Gem 创建成功！\nID: {payload['id']}\n名称: {name}\n"
-                        f"读回校验: {payload['verification_status']}"
-                    ),
-                )]
+                return _text_response(
+                    f"✅ Gem 创建成功！\nID: {payload['id']}\n名称: {name}\n读回校验: {payload['verification_status']}"
+                )
 
-            elif action == "update":
+            if action == "update":
                 if not gem_id:
-                    return [TextContent(type="text", text="❌ 更新 Gem 需要提供 gem_id。")]
+                    return _text_response("❌ 更新 Gem 需要提供 gem_id。")
                 payload = await update_gem_service(
                     client,
                     gem_id=gem_id,
@@ -2529,31 +2181,29 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     expected_account=owner,
                 )
                 if payload.get("verification_status") == "target_not_found":
-                    return [
-                        TextContent(
-                            type="text",
-                            text="❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请提供完整 name、instructions 和 description 后重试。",
-                        )
-                    ]
+                    return _text_response(
+                        "❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请提供完整 name、instructions 和 description 后重试。"
+                    )
                 if not payload.get("ok"):
                     missing_fields = payload.get("missing_fields", [])
-                    return [TextContent(type="text", text=f"❌ 局部更新 Gem 缺少现有字段: {', '.join(missing_fields)}。请显式提供这些字段后重试。")]
-                return [TextContent(type="text", text=f"✅ Gem {gem_id} 更新成功。读回校验: {payload['verification_status']}")]
+                    return _text_response(
+                        f"❌ 局部更新 Gem 缺少现有字段: {', '.join(missing_fields)}。请显式提供这些字段后重试。"
+                    )
+                return _text_response(f"✅ Gem {gem_id} 更新成功。读回校验: {payload['verification_status']}")
 
-            elif action == "delete":
+            if action == "delete":
                 if not gem_id:
-                    return [TextContent(type="text", text="❌ 删除 Gem 需要提供 gem_id。")]
+                    return _text_response("❌ 删除 Gem 需要提供 gem_id。")
                 payload = await delete_gem_service(client, gem_id=gem_id, expected_account=owner)
-                return [TextContent(type="text", text=f"✅ Gem {gem_id} 删除成功。读回校验: {payload['verification_status']}")]
+                return _text_response(f"✅ Gem {gem_id} 删除成功。读回校验: {payload['verification_status']}")
 
-            return [TextContent(type="text", text="❌ 无效的 action。")]
+            return _text_response("❌ 无效的 action。")
 
         except ClientRateLimited as e:
             return exception_text(e, logger=logger, operation="gemini_manage_gems")
         except Exception as e:
             if current_account_key() != owner or isinstance(e, PermissionError):
-                return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                                   "Gemini account changed or is unavailable.")
+                return _auth_failure_response()
             logger.warning("Gem operation could not be verified: %s", type(e).__name__)
             if action in {"create", "update"} and isinstance(e, APIError):
                 return domain_text(
@@ -2572,11 +2222,16 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     "❌ 当前 Gemini 4 账号已将新建/编辑 Gem 迁移至 Gemini Skills；"
                     "已有 Gem 仍可通过 gem_id 调用，新建自定义指令请使用 gemini-web-cli skills create。",
                 )
-            if isinstance(e, GemMutationNotVerified) or (type(e) is ValueError and str(e) in {
-                "Gem name must not be empty.", "Gem name must not be blank when provided.", "Gem ID must not be empty.",
-            }):
-                return [TextContent(type="text", text=f"❌ 失败: {str(e)}")]
-            return [TextContent(type="text", text="❌ Gem 操作结果未验证；请先检查列表，不要直接重试。")]
+            if isinstance(e, GemMutationNotVerified) or (
+                type(e) is ValueError
+                and str(e) in {
+                    "Gem name must not be empty.",
+                    "Gem name must not be blank when provided.",
+                    "Gem ID must not be empty.",
+                }
+            ):
+                return _text_response(f"❌ 失败: {str(e)}")
+            return _text_response("❌ Gem 操作结果未验证；请先检查列表，不要直接重试。")
 
 
 def register_history_tools(mcp: MCPServer, enabled_tool_names: set[str] | None = None, *, compact: bool = False) -> None:
@@ -2586,9 +2241,13 @@ def register_history_tools(mcp: MCPServer, enabled_tool_names: set[str] | None =
     tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list[TextContent]]]] = {}
     _register_history_scan_tools(mcp, enabled_tool_names, tool_functions)
     _register_history_read_tools(mcp, enabled_tool_names, tool_functions)
-    _register_history_facade_tools(mcp, enabled_tool_names, tool_functions,
-                                   default_response_format="compact" if compact else "markdown",
-                                   default_max_chars_per_turn=800 if compact else 4000)
+    _register_history_facade_tools(
+        mcp,
+        enabled_tool_names,
+        tool_functions,
+        default_response_format="compact" if compact else "markdown",
+        default_max_chars_per_turn=800 if compact else 4000,
+    )
 
 
 def register_account_tools(mcp: MCPServer, enabled_tool_names: set[str] | None = None) -> None:
@@ -2616,8 +2275,12 @@ def register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str] | None
     _register_scheduled_tools(mcp, enabled_tool_names, tool_functions)
 
 
-def register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str] | None = None,
-                            *, default_source: NotebookSource = "gemini") -> None:
+def register_notebook_tools(
+    mcp: MCPServer,
+    enabled_tool_names: set[str] | None = None,
+    *,
+    default_source: NotebookSource = "gemini",
+) -> None:
     """注册笔记本工具（按需加载）。"""
     if enabled_tool_names is None:
         enabled_tool_names = set()
