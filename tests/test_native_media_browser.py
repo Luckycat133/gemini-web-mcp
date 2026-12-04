@@ -379,8 +379,9 @@ class _Chrome:
 def _submit(monkeypatch, chrome, on_chat=None, *, account_matches=lambda: True, timeout=1.0, **options):
     monkeypatch.setattr(browser, "_chrome_executable", lambda: "fixture-Chrome")
     monkeypatch.setattr(browser, "_open_browser", chrome.open)
+    monkeypatch.setattr(browser, "_UI_TIMEOUT", min(browser._UI_TIMEOUT, timeout))
     return asyncio.run(browser.run_native_media_browser(chrome.kind, _PROMPT, "Observed model",
-        {"__Secure-1PSID": "synthetic"}, timeout=timeout, on_chat=on_chat, account_matches=account_matches, **options))
+        {"__Secure-1PSID": "synthetic"}, on_chat=on_chat, account_matches=account_matches, **options))
 
 
 def test_cdp_call_preserves_caller_cancellation_on_simultaneous_completion():
@@ -839,11 +840,32 @@ def test_new_exact_music_refusal_does_not_wait_for_timeout(monkeypatch):
     assert result.stage == "observe" and result.chat_id == _CHAT
 
 
-def test_untrusted_media_and_preexisting_quota_banner_are_not_a_result(monkeypatch):
+def test_untrusted_media_and_preexisting_quota_banner_cannot_terminate_pending_generation(monkeypatch):
     fixture = _Chrome("video", "https://lh3.googleusercontent.com.invalid/video")
-    result = _submit(monkeypatch, fixture, timeout=0.1)
-    assert result.state == "unverified" and result.error_code == "TIMED_OUT" and result.submitted
-    assert not result.media and fixture.closed
+    monkeypatch.setattr(browser, "_chrome_executable", lambda: "fixture-Chrome")
+    monkeypatch.setattr(browser, "_open_browser", fixture.open)
+    monkeypatch.setattr(browser, "_POLL_INTERVAL", 0.01)
+
+    async def run():
+        submitted = asyncio.Event()
+
+        async def on_chat(cid):
+            assert cid == _CHAT
+            submitted.set()
+
+        generation = asyncio.create_task(browser.run_native_media_browser(
+            fixture.kind, _PROMPT, "Observed model", {"__Secure-1PSID": "synthetic"},
+            on_chat=on_chat, account_matches=lambda: True,
+        ))
+        await asyncio.wait_for(submitted.wait(), timeout=1)
+        await asyncio.sleep(0.15)
+        assert not generation.done() and not fixture.closed
+        fixture.url = _REMOTE
+        return await asyncio.wait_for(generation, timeout=1)
+
+    result = asyncio.run(run())
+    assert result.state == "ready" and result.submitted and fixture.closed
+    assert result.media[0]["url"] == _REMOTE and fixture.actions.count("submit") == 1
 
 
 _SCRIPT = Path(__file__).parents[1] / "src" / "data" / "native_media_browser.js"
