@@ -1,4 +1,4 @@
-"""Validate ordered local references and resolve a saved image by durable identity."""
+"""Validate ordered local references, common media options, and saved-image sources."""
 
 from __future__ import annotations
 
@@ -7,15 +7,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from ..infrastructure.account_identity import operation_account_matches
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from ..tools.utils import MAX_IMAGE_ATTACHMENT_BYTES
-from .media_storage import _decode_generated_image, verify_saved_media_file
+from .media_generation import MusicDuration, MusicGenre, MusicVocals, music_options_error, video_options_error
+from .media_storage import _decode_generated_image, _valid_media_filename, verify_saved_media_file
 
 
 class MediaSourceUnavailable(ValueError):
     pass
+
+
+MediaValidationKind = Literal["operation_id", "blank_field", "filename", "media_option"]
 
 
 def image_workflow_options_error(
@@ -32,6 +37,69 @@ def image_workflow_options_error(
         return "source_operation_id must be a valid media operation handle."
     if source_artifact_id is not None and (not source_operation_id or not source_artifact_id.strip()):
         return "source_artifact_id requires a source operation and a nonblank artifact ID."
+    return None
+
+
+def validate_media_generation_options(
+    *,
+    prompt: str,
+    media_type: str,
+    model: str | None = "flash",
+    thinking_level: str = "standard",
+    background: bool = True,
+    operation_id: str | None = None,
+    filename: str | None = None,
+    image_path: str | None = None,
+    require_image_path: bool = False,
+    duration_seconds: int | None = None,
+    delete_after_seconds: int | None = None,
+    aspect_ratio: str | None = None,
+    image_paths: list[str] | None = None,
+    source_operation_id: str | None = None,
+    source_artifact_id: str | None = None,
+    music_duration: MusicDuration | None = None,
+    music_vocals: MusicVocals | None = None,
+    music_genre: MusicGenre | None = None,
+    check_workflow_options: bool = True,
+) -> tuple[MediaValidationKind, str] | None:
+    """Validate common media generation/editing request arguments across MCP surfaces."""
+    if not background and operation_id is not None:
+        return ("operation_id", "operation_id requires background=true.")
+    if not prompt.strip():
+        return ("blank_field", "prompt must not be blank.")
+    if require_image_path and (image_path is None or not image_path.strip()):
+        return ("blank_field", "image_path must not be blank.")
+    if not _valid_media_filename(filename):
+        return ("filename", "filename must be a single non-empty file name.")
+    if not check_workflow_options:
+        return None
+    for error in (
+        video_options_error(
+            media_type=media_type,
+            model=model,
+            thinking_level=thinking_level,
+            duration_seconds=duration_seconds,
+            delete_after_seconds=delete_after_seconds,
+            background=background,
+            aspect_ratio=aspect_ratio,
+        ),
+        music_options_error(
+            media_type=media_type,
+            music_duration=music_duration,
+            music_vocals=music_vocals,
+            music_genre=music_genre,
+        ),
+        image_workflow_options_error(
+            media_type=media_type,
+            image_path=image_path,
+            image_paths=image_paths,
+            background=background,
+            source_operation_id=source_operation_id,
+            source_artifact_id=source_artifact_id,
+        ),
+    ):
+        if error:
+            return ("media_option", error)
     return None
 
 

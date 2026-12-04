@@ -10,7 +10,6 @@ from typing import Any, Callable, Literal, TypedDict
 from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
 from .artifacts import response_chat_id
-from .client_timeouts import client_timeout_scope
 from .cleanup_scope import observe_cleanup_frames
 from .model_policy import model_policy_scope
 
@@ -59,12 +58,6 @@ def compose_media_prompt(media_type: str, prompt: str) -> str:
     return stripped if stripped.startswith(prefix) else prefix + stripped
 
 
-def media_timeout(media_type: str, timeout_seconds: int | None = None) -> int:
-    if timeout_seconds and timeout_seconds > 0:
-        return timeout_seconds
-    return 180 if media_type == "image" else 600
-
-
 def video_options_error(
     *, media_type: str, model: str | None, thinking_level: str, duration_seconds: int | None,
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
@@ -105,8 +98,6 @@ def music_options_error(
         return f"music_genre must be one of {', '.join(MUSIC_GENRES)}."
     return None
 
-
-media_timeout_scope = client_timeout_scope
 
 class VideoModeUnavailable(RuntimeError):
     code = "MODEL_UNAVAILABLE"
@@ -264,9 +255,10 @@ async def generate_media_response(
             seen_cids.add(cid)
         if cid and cid not in observed:
             try:
+                protected_inline = checkpoint is None
                 registration = schedule_cleanup(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(delete_after_seconds if retain_chat else
+                    response, retain_chat=retain_chat or protected_inline,
+                    delete_after_seconds=(delete_after_seconds if retain_chat or protected_inline else
                                           max(IN_PROGRESS_CLEANUP_SECONDS, delete_after_seconds or 0)),
                     source=f"{source}:in_progress",
                 )
@@ -290,7 +282,7 @@ async def generate_media_response(
 
     from .native_media_generation import NativeMediaGenerationError, generate_native_media_response, native_media_enabled
 
-    arguments = dict(arguments)
+    arguments = {**arguments, "timeout": 0}
     transport = arguments.pop("web_media_transport", None)
     if music_options_error(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
@@ -387,3 +379,70 @@ async def generate_media_response(
     if not matches and (response_chat_id(final) or not metadata):
         return final
     return _ResponseView(final, matches, metadata)
+
+
+def video_empty_suggested_action(media_type: str, state: Any, source_chat_id: str | None) -> str | None:
+    """Build consistent empty-video guidance across primary and compact MCP adapters."""
+    from ..domain import ArtifactState
+
+    if media_type != "video" or state != ArtifactState.EMPTY:
+        return None
+    prefix = "Review the cleanup status before retrying. " if source_chat_id else "No upstream chat ID was observed. "
+    return prefix + "No usable video was returned. Do not duplicate the request until its state is known."
+
+
+async def settle_media_response_cleanup(
+    response: Any,
+    *,
+    state: Any,
+    has_save_failures: bool,
+    retain_chat: bool,
+    delete_after_seconds: int | None,
+    source: str,
+    result: DomainResult[Any],
+    progress: MediaGenerationProgress,
+    finalize_fn: Callable[..., Any],
+) -> DomainResult[Any]:
+    """Finalize remote chat cleanup for a completed synchronous media turn and attach evidence."""
+    from dataclasses import replace
+    from ..domain import ArtifactState
+
+    deferred = not retain_chat and (state == ArtifactState.QUEUED or has_save_failures)
+    cleanup = await finalize_fn(
+        response,
+        retain_chat=retain_chat or deferred,
+        delete_after_seconds=delete_after_seconds,
+        source=source + (":deferred" if deferred else ""),
+    )
+    updated = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
+    return add_media_cleanup_evidence(updated, progress, cleanup)
+
+
+def persist_interrupted_media_cleanup(
+    response: Any,
+    *,
+    retain_chat: bool,
+    delete_after_seconds: int | None,
+    source: str,
+    schedule_fn: Callable[..., Any],
+    is_queued_fn: Callable[[Any], bool],
+    logger: Any,
+    warning_message: str,
+    log_exception: bool = False,
+) -> None:
+    """Persist protective cleanup registration if synchronous media handling aborts mid-turn."""
+    if response is None:
+        return
+    try:
+        deferred = is_queued_fn(response) and not retain_chat
+        schedule_fn(
+            response,
+            retain_chat=True,
+            delete_after_seconds=delete_after_seconds,
+            source=f"{source}:interrupted" + (":deferred" if deferred else ""),
+        )
+    except Exception as cleanup_error:
+        if log_exception:
+            logger.exception(warning_message)
+        else:
+            logger.warning("%s error_type=%s", warning_message, type(cleanup_error).__name__)
