@@ -207,7 +207,7 @@ name = "browser-cookie3"
 version = "0.20.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "jeepney", marker = "sys_platform == 'linux' or 'bsd' in sys_platform" },
+    { name = "jeepney", marker = "'bsd' in sys_platform or sys_platform == 'linux'" },
     { name = "lz4" },
     { name = "pycryptodomex" },
     { name = "shadowcopy", marker = "sys_platform == 'win32'" },
@@ -482,6 +482,8 @@ dependencies = [
     { name = "mcp-types" },
     { name = "orjson" },
     { name = "pydantic" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -530,6 +532,8 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.0.0,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.0,<1" },
+    { name = "starlette", specifier = ">=0.27,<2" },
+    { name = "uvicorn", specifier = ">=0.31.1,<1" },
 ]
 provides-extras = ["browser", "image", "browser-control", "all", "dev"]
 

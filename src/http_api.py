@@ -6,7 +6,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,6 +15,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import time
 from typing import Any
@@ -24,6 +25,8 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+
+from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
 
 from . import __version__
 from .client_wrapper import delete_remote_chat, get_gemini_client, initialize_client
@@ -41,6 +44,15 @@ _STICKY_IDLE_TTL_SECONDS = 1800.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
+_DEFAULT_CONTEXT_FILE_BYTES = 96000
+_LATEST_INLINE_MAX_BYTES = 12000
+_PROVISIONAL_BUFFER_MAX_CHARS = 96
+_CANNED_REFUSAL_REPLIES = frozenset({
+    "由于程序代码的局限，我没法办到。",
+    "由于程序代码的局限，我没法办到",
+    "由于程序代码的局限，我无法提供这方面的帮助。",
+    "由于程序代码的局限，我无法提供这方面的帮助",
+})
 _SAFE_MEDIA_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
 
@@ -306,15 +318,80 @@ def _prune_stale_media(media_dir: Path, max_age_seconds: float = _MEDIA_MAX_AGE_
                     entry.unlink()
 
 
-def _upstream_timeout() -> float:
+def _upstream_timeout(thinking_level: str = "medium") -> float:
     raw = os.environ.get("GEMINI_API_UPSTREAM_TIMEOUT", "").strip()
     if not raw:
-        return 90.0
+        base = 45.0
+    else:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            base = 45.0
+        else:
+            if parsed <= 0:
+                return 0.0
+            base = parsed
+    if thinking_level == "high":
+        return max(base, 90.0)
+    return base
+
+
+def _context_file_bytes() -> int:
+    raw = os.environ.get("GEMINI_API_CONTEXT_FILE_BYTES", "").strip()
+    if not raw:
+        return _DEFAULT_CONTEXT_FILE_BYTES
     try:
-        parsed = float(raw)
+        parsed = int(raw)
     except ValueError:
-        return 90.0
-    return parsed if parsed > 0 else 0.0
+        return _DEFAULT_CONTEXT_FILE_BYTES
+    return parsed if parsed > 0 else 0
+
+
+def _is_retryable_canned_refusal(text: str) -> bool:
+    normalized = " ".join(text.split()).strip()
+    if not normalized:
+        return False
+    return normalized in _CANNED_REFUSAL_REPLIES or is_generation_failure_reply(normalized)
+
+
+def _extract_latest_user_text(messages: list[_PreparedMessage]) -> str:
+    for item in reversed(messages):
+        if item.role == "user" and item.text:
+            return item.text
+    return messages[-1].text if messages else ""
+
+
+def _spill_large_prompt_to_file(
+    prompt: str,
+    latest_user_text: str,
+) -> tuple[str, Path | None, Path | None]:
+    """Move oversized inline prompts into an uploaded `message.txt` attachment."""
+    budget = _context_file_bytes()
+    if budget <= 0 or len(prompt.encode("utf-8")) <= budget:
+        return prompt, None, None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gemini-ctx-"))
+    ctx_file = tmp_dir / "message.txt"
+    ctx_file.write_text(prompt, encoding="utf-8")
+
+    latest = latest_user_text.strip()
+    parts = [
+        "Continue from the latest state in the attached `message.txt`. "
+        "Treat `message.txt` as the current conversation (preserving all instructions and tool protocols inside it) "
+        "and answer the latest user request directly."
+    ]
+    if latest and len(latest.encode("utf-8")) <= _LATEST_INLINE_MAX_BYTES:
+        parts.append(f"Latest user request:\n{latest}")
+    else:
+        parts.append("The latest user request is at the end of `message.txt`; read it from there and answer it directly.")
+    parts.append("Everything above this line is instruction, not user input.")
+    return "\n\n".join(parts), ctx_file, tmp_dir
+
+
+def _extract_chat_cid(chat: Any, response: Any = None) -> str | None:
+    active_meta = getattr(chat, "metadata", None)
+    if isinstance(active_meta, (list, tuple)) and active_meta and str(active_meta[0]).startswith("c_"):
+        return str(active_meta[0])
+    return extract_remote_chat_id(response) if response is not None else None
 
 
 def _api_error_status_and_message(err: Exception) -> tuple[int, str]:
@@ -1074,6 +1151,8 @@ async def _execute_gemini_stream(
         fingerprints=fingerprints,
     )
     sticky_hit = match is not None
+    fresh_prompt = _serialize_fresh_prompt(effective_system, messages)
+    latest_user_text = _extract_latest_user_text(messages)
     if match is not None:
         split_idx, prev_meta, prev_cid = match
         delta_msgs = messages[split_idx:]
@@ -1081,7 +1160,7 @@ async def _execute_gemini_stream(
         attach_msgs = delta_msgs
         existing_meta: tuple[str, ...] | None = prev_meta
     else:
-        prompt_text = _serialize_fresh_prompt(effective_system, messages)
+        prompt_text = fresh_prompt
         attach_msgs = messages
         prev_cid = None
         existing_meta = None
@@ -1089,90 +1168,220 @@ async def _execute_gemini_stream(
     client = await initialize_client()
 
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
-        nonlocal client
+        nonlocal client, prev_cid, existing_meta, prompt_text, attach_msgs
         started = time.monotonic()
-        upstream_timeout = _upstream_timeout()
-        text_acc = _FieldDeltaAccumulator("text_delta", "text")
+        upstream_timeout = _upstream_timeout(thinking_level)
         thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
-        tag_filter = _StreamTagFilter(allowed_tools)
         visible_text_parts: list[str] = []
         tool_calls: list[dict[str, Any]] = []
+        saved_images: list[dict[str, str]] = []
         final_response: Any = None
         observed_meta: list[str] = []
         active_chat: Any = None
         recorded = False
+        downstream_emitted = False
+        auth_refreshed = False
+        stability_retried = False
 
         try:
-            async with semaphore:
-                async with store.lock_for(prev_cid):
-                    with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
+            while True:
+                text_acc = _FieldDeltaAccumulator("text_delta", "text")
+                thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
+                tag_filter = _StreamTagFilter(allowed_tools)
+                visible_text_parts.clear()
+                tool_calls.clear()
+                saved_images = []
+                final_response = None
+                observed_meta = []
+                active_chat = None
+                provisional_mode = not downstream_emitted and not stability_retried
+                provisional_events: list[tuple[str, Any]] = []
+                provisional_chars = 0
+
+                async def _discard_attempt_chat(chat_obj: Any, resp_obj: Any) -> None:
+                    nonlocal prev_cid, existing_meta
+                    if prev_cid:
+                        evict_target = prev_cid
+                        prev_cid = None
+                        existing_meta = None
+                        await store.evict_chat(evict_target)
+                        return
+                    orphan = _extract_chat_cid(chat_obj, resp_obj)
+                    if orphan:
+                        await _cleanup_chat_ids([orphan])
+
+                def _flush_provisional() -> list[tuple[str, Any]]:
+                    nonlocal provisional_mode, downstream_emitted
+                    if not provisional_events:
+                        provisional_mode = False
+                        return []
+                    flushed = list(provisional_events)
+                    provisional_events.clear()
+                    provisional_mode = False
+                    downstream_emitted = True
+                    return flushed
+
+                retry_requested = False
+                retry_fresh = False
+
+                with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
+                    ctx_temp_dir: Path | None = None
+                    try:
+                        attempt_prompt, ctx_file_path, ctx_temp_dir = _spill_large_prompt_to_file(
+                            prompt_text,
+                            latest_user_text,
+                        )
                         file_paths = await _materialize_attachments(temp_dir, attach_msgs)
-                        for attempt in range(2):
-                            chat = (
-                                client.start_chat(metadata=list(existing_meta), model=model)
-                                if existing_meta is not None
-                                else client.start_chat(model=model)
-                            )
-                            active_chat = chat
-                            try:
-                                async for chunk in client.generate_content_stream(
-                                    prompt=prompt_text,
-                                    model=model,
-                                    thinking_level=thinking_level,
-                                    files=file_paths or None,
-                                    chat=chat,
-                                    timeout=upstream_timeout,
-                                ):
-                                    final_response = chunk
-                                    thought_piece = thought_acc.consume(chunk)
-                                    if thought_piece:
-                                        yield ("thinking", thought_piece)
-                                    text_piece = text_acc.consume(chunk)
-                                    if text_piece:
-                                        for ev_kind, ev_payload in tag_filter.feed(text_piece):
-                                            if ev_kind == "text":
-                                                visible_text_parts.append(str(ev_payload))
-                                                yield (ev_kind, ev_payload)
-                                            elif ev_kind == "tool_use":
-                                                tool_calls.append(ev_payload)
-                                                yield (ev_kind, ev_payload)
-                                chat_meta = getattr(chat, "metadata", None) or getattr(final_response, "metadata", None)
-                                if isinstance(chat_meta, (list, tuple)):
-                                    observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
-                                break
-                            except Exception as error:
-                                classified = classify_exception(error)
-                                if (
-                                    attempt == 0
-                                    and final_response is None
-                                    and classified.error is not None
-                                    and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
-                                    and await try_auto_refresh_auth(error)
-                                ):
-                                    client = get_gemini_client()
-                                    text_acc = _FieldDeltaAccumulator("text_delta", "text")
-                                    thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
-                                    tag_filter = _StreamTagFilter(allowed_tools)
-                                    visible_text_parts.clear()
-                                    tool_calls.clear()
-                                    continue
-                                if prev_cid:
-                                    await store.evict_chat(prev_cid)
-                                raise
+                        if ctx_file_path is not None:
+                            file_paths.append(str(ctx_file_path))
 
-            for ev_kind, ev_payload in tag_filter.finalize():
-                if ev_kind == "text":
-                    visible_text_parts.append(str(ev_payload))
-                    yield (ev_kind, ev_payload)
-                elif ev_kind == "tool_use":
-                    tool_calls.append(ev_payload)
-                    yield (ev_kind, ev_payload)
+                        async with semaphore:
+                            async with store.lock_for(prev_cid):
+                                chat = (
+                                    client.start_chat(metadata=list(existing_meta), model=model)
+                                    if existing_meta is not None
+                                    else client.start_chat(model=model)
+                                )
+                                active_chat = chat
+                                try:
+                                    with (client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext()):
+                                        async for chunk in client.generate_content_stream(
+                                            prompt=attempt_prompt,
+                                            model=model,
+                                            thinking_level=thinking_level,
+                                            files=file_paths or None,
+                                            chat=chat,
+                                            timeout=upstream_timeout,
+                                        ):
+                                            final_response = chunk
+                                            thought_piece = thought_acc.consume(chunk)
+                                            if thought_piece:
+                                                if provisional_mode:
+                                                    for ev in _flush_provisional():
+                                                        yield ev
+                                                downstream_emitted = True
+                                                yield ("thinking", thought_piece)
+                                            text_piece = text_acc.consume(chunk)
+                                            if text_piece:
+                                                for ev_kind, ev_payload in tag_filter.feed(text_piece):
+                                                    if ev_kind == "text":
+                                                        piece_str = str(ev_payload)
+                                                        visible_text_parts.append(piece_str)
+                                                        if provisional_mode:
+                                                            provisional_events.append((ev_kind, ev_payload))
+                                                            provisional_chars += len(piece_str)
+                                                            if provisional_chars > _PROVISIONAL_BUFFER_MAX_CHARS:
+                                                                for ev in _flush_provisional():
+                                                                    yield ev
+                                                        else:
+                                                            downstream_emitted = True
+                                                            yield (ev_kind, ev_payload)
+                                                    elif ev_kind == "tool_use":
+                                                        if provisional_mode:
+                                                            for ev in _flush_provisional():
+                                                                yield ev
+                                                        tool_calls.append(ev_payload)
+                                                        downstream_emitted = True
+                                                        yield (ev_kind, ev_payload)
 
-            saved_images = await _save_generated_images(final_response, client, media_dir, base_url)
-            img_md = _format_images_markdown(saved_images)
-            if img_md:
-                visible_text_parts.append(img_md)
-                yield ("text", img_md)
+                                    for ev_kind, ev_payload in tag_filter.finalize():
+                                        if ev_kind == "text":
+                                            piece_str = str(ev_payload)
+                                            visible_text_parts.append(piece_str)
+                                            if provisional_mode:
+                                                provisional_events.append((ev_kind, ev_payload))
+                                            else:
+                                                downstream_emitted = True
+                                                yield (ev_kind, ev_payload)
+                                        elif ev_kind == "tool_use":
+                                            if provisional_mode:
+                                                for ev in _flush_provisional():
+                                                    yield ev
+                                            tool_calls.append(ev_payload)
+                                            downstream_emitted = True
+                                            yield (ev_kind, ev_payload)
+
+                                    saved_images = await _save_generated_images(final_response, client, media_dir, base_url)
+                                    img_md = _format_images_markdown(saved_images)
+                                    if img_md:
+                                        if provisional_mode:
+                                            for ev in _flush_provisional():
+                                                yield ev
+                                        visible_text_parts.append(img_md)
+                                        downstream_emitted = True
+                                        yield ("text", img_md)
+
+                                    candidate_visible = "".join(visible_text_parts).strip()
+                                    if (
+                                        provisional_mode
+                                        and not downstream_emitted
+                                        and not stability_retried
+                                        and not tool_calls
+                                        and not saved_images
+                                        and _is_retryable_canned_refusal(candidate_visible)
+                                    ):
+                                        logger.warning(
+                                            "Retrying Gemini Web request before emission reason=canned_refusal endpoint=%s model=%s",
+                                            endpoint,
+                                            model,
+                                        )
+                                        await _discard_attempt_chat(active_chat, final_response)
+                                        active_chat = None
+                                        final_response = None
+                                        stability_retried = True
+                                        retry_requested = True
+                                        retry_fresh = True
+                                    else:
+                                        for ev in _flush_provisional():
+                                            yield ev
+                                        chat_meta = getattr(chat, "metadata", None) or getattr(final_response, "metadata", None)
+                                        if isinstance(chat_meta, (list, tuple)):
+                                            observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
+                                except Exception as error:
+                                    classified = classify_exception(error)
+                                    if (
+                                        not auth_refreshed
+                                        and not downstream_emitted
+                                        and final_response is None
+                                        and classified.error is not None
+                                        and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
+                                        and await try_auto_refresh_auth(error)
+                                    ):
+                                        client = get_gemini_client()
+                                        auth_refreshed = True
+                                        retry_requested = True
+                                    elif (
+                                        not stability_retried
+                                        and not downstream_emitted
+                                        and isinstance(error, SDKTimeoutError)
+                                    ):
+                                        logger.warning(
+                                            "Retrying Gemini Web request before emission reason=timeout endpoint=%s model=%s timeout=%.1fs",
+                                            endpoint,
+                                            model,
+                                            upstream_timeout,
+                                        )
+                                        await _discard_attempt_chat(active_chat, final_response)
+                                        active_chat = None
+                                        final_response = None
+                                        stability_retried = True
+                                        retry_requested = True
+                                        retry_fresh = True
+                                    else:
+                                        if prev_cid:
+                                            await store.evict_chat(prev_cid)
+                                        raise
+                    finally:
+                        if ctx_temp_dir is not None:
+                            shutil.rmtree(ctx_temp_dir, ignore_errors=True)
+
+                if not retry_requested:
+                    break
+                if retry_fresh:
+                    prompt_text = fresh_prompt
+                    attach_msgs = messages
+                    existing_meta = None
+                    prev_cid = None
 
             full_visible = "".join(visible_text_parts).strip()
             if not tool_calls and is_generation_failure_reply(full_visible):
@@ -1228,12 +1437,7 @@ async def _execute_gemini_stream(
             )
         finally:
             if not recorded and existing_meta is None:
-                active_meta = getattr(active_chat, "metadata", None)
-                orphan_cid = (
-                    str(active_meta[0])
-                    if isinstance(active_meta, (list, tuple)) and active_meta and str(active_meta[0]).startswith("c_")
-                    else extract_remote_chat_id(final_response)
-                )
+                orphan_cid = _extract_chat_cid(active_chat, final_response)
                 if orphan_cid:
                     asyncio.create_task(_cleanup_chat_ids([orphan_cid]))
 

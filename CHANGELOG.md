@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+### Added
+
+- Local Anthropic/OpenAI HTTP API gateway (`gemini-web-cli serve`) with sticky same-context chat reuse, client tool-call XML bridge, generated media `/v1/media/{filename}` serving, SSE keepalives, and client warmup.
+- Paid-tier no-hang payload slot scope (`ThinkingLevelGeminiClient.no_hang_scope`), oversized prompt `message.txt` context spillover (`GEMINI_API_CONTEXT_FILE_BYTES`), tiered `45s`/`90s` upstream watchdog timeouts, and single pre-emission retry on timeout or canned refusal in `src/http_api.py`.
+- Direct runtime dependency declarations for `starlette` and `uvicorn` in `pyproject.toml` and `scripts/dependency_contract.py`.
+
 ## [0.24.10] - 2026-11-29
 
 ### Fixed

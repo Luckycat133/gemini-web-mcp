@@ -203,7 +203,7 @@ def test_http_api_anthropic_sse_followup_strip_and_openai_routes(monkeypatch, tm
             "response_format": "b64_json",
         })
         assert im.status_code == 200
-        assert calls[-1]["timeout"] == 90.0
+        assert calls[-1]["timeout"] == 45.0
         im_data = im.json()["data"][0]
         assert "/v1/media/" in im_data["url"]
         assert base64.b64decode(im_data["b64_json"]) == b"PNGDATA"
@@ -575,7 +575,7 @@ def test_generation_failure_reply_rejected_and_not_cached_in_sticky_store(monkey
         assert "event: message_stop" not in r_stream.text
         assert tc.get("/health").json()["sticky_chats"] == 0
 
-    assert deleted == ["c_poison_1", "c_poison_1"]
+    assert set(deleted) == {"c_poison_1"} and len(deleted) == 4
 
 
 def test_thinking_client_scoped_bounded_timeout(monkeypatch):
@@ -611,3 +611,95 @@ def test_thinking_client_scoped_bounded_timeout(monkeypatch):
     asyncio.run(_run())
     assert observed_timeouts == [(90.0, 90.0)]
     assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
+
+
+def test_context_file_spillover_and_timeout_scaling(monkeypatch, tmp_path):
+    monkeypatch.delenv("GEMINI_API_UPSTREAM_TIMEOUT", raising=False)
+    assert http_api._upstream_timeout("medium") == 45.0
+    assert http_api._upstream_timeout("low") == 45.0
+    assert http_api._upstream_timeout("high") == 90.0
+
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100")
+    large_prompt = ("System context\n" * 15) + "\nPlease reply READY_OK"
+    wrapper, ctx_path, ctx_tmp_dir = http_api._spill_large_prompt_to_file(large_prompt, "Please reply READY_OK")
+    try:
+        assert ctx_path is not None and ctx_path.is_file()
+        assert ctx_path.name == "message.txt"
+        assert ctx_path.read_text(encoding="utf-8") == large_prompt
+        assert "message.txt" in wrapper and "Please reply READY_OK" in wrapper
+    finally:
+        if ctx_tmp_dir is not None:
+            import shutil
+            shutil.rmtree(ctx_tmp_dir, ignore_errors=True)
+
+
+def test_pre_emission_retry_on_timeout_and_canned_refusal(monkeypatch, tmp_path):
+    from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
+
+    deleted: list[str] = []
+    calls: list[dict] = []
+    seen_files_during_call: list[bool] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class FlakyThenGoodClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            calls.append({**kwargs, "initial_metadata": list(kwargs["chat"].metadata)})
+            files = kwargs.get("files") or []
+            seen_files_during_call.append(any(Path(p).is_file() for p in files))
+            attempt_no = len(calls)
+            if attempt_no == 1:
+                kwargs["chat"].metadata = ["c_timeout_orphan", "r_0", "rc_0"]
+                raise SDKTimeoutError("Connection idle for 45.0s")
+            if attempt_no == 2:
+                kwargs["chat"].metadata = ["c_good_chat", "r_1", "rc_1"]
+                yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="RECOVERED_TIMEOUT", text="RECOVERED_TIMEOUT", metadata=kwargs["chat"].metadata, images=[])
+                return
+            if attempt_no == 3:
+                kwargs["chat"].metadata = ["c_refusal_orphan", "r_2", "rc_2"]
+                yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="由于程序代码的局限，我没法办到。", text="由于程序代码的局限，我没法办到。", metadata=kwargs["chat"].metadata, images=[])
+                return
+            kwargs["chat"].metadata = ["c_refusal_recovered", "r_3", "rc_3"]
+            yield SimpleNamespace(thoughts_delta="", thoughts="", text_delta="RECOVERED_REFUSAL", text="RECOVERED_REFUSAL", metadata=kwargs["chat"].metadata, images=[])
+
+    fake_client = FlakyThenGoodClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "50")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r_timeout = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "stream": True,
+            "system": "A long enough system prompt to trigger message.txt spillover",
+            "messages": [{"role": "user", "content": "Say RECOVERED_TIMEOUT"}],
+        })
+        assert r_timeout.status_code == 200
+        assert "RECOVERED_TIMEOUT" in r_timeout.text
+        assert "event: message_stop" in r_timeout.text
+        assert "event: error" not in r_timeout.text
+        # Spillover temp file existed during both calls, and is cleaned up afterward
+        assert all(seen_files_during_call)
+        for c in calls:
+            for f in (c.get("files") or []):
+                assert not Path(f).exists()
+
+        r_refusal = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Say RECOVERED_REFUSAL"}],
+        })
+        assert r_refusal.status_code == 200
+        assert r_refusal.json()["content"][0]["text"] == "RECOVERED_REFUSAL"
+
+    assert "c_timeout_orphan" in deleted
+    assert "c_refusal_orphan" in deleted

@@ -6,6 +6,7 @@ import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+import os
 import re
 from typing import Any, AsyncGenerator, Callable, Iterator
 
@@ -66,6 +67,7 @@ class WebRequestOptions:
     task_conversation_id: str | None = None
     task_action_choice_id: str | None = None
     notebooks: tuple[tuple[str, str], ...] = ()
+    apply_no_hang: bool = False
 
 
 @dataclass
@@ -100,6 +102,7 @@ _media_readback: ContextVar[_MediaReadback | None] = ContextVar("gemini_media_re
 _mutation_dispatch_owner: ContextVar[tuple[str, Callable[[], str | None]] | None] = ContextVar(
     "gemini_mutation_dispatch_owner", default=None
 )
+_no_hang_enabled: ContextVar[bool] = ContextVar("gemini_no_hang_enabled", default=False)
 
 
 @contextmanager
@@ -174,6 +177,36 @@ def _encode_learning_x9b(field_name: str, value: int) -> list[Any]:
 def _encode_learning_goa(mode_id: int) -> list[Any]:
     """Encode GOa.H4 selected companion ids in JSPB array form."""
     return [[mode_id]]
+
+
+def _apply_no_hang_slots(
+    inner_request: list[Any],
+    *,
+    mode_id: int | None,
+    level_id: int | None,
+) -> bool:
+    """Apply browser-captured inner-request slots that prevent silent hangs on paid accounts."""
+    if len(inner_request) > 49 and inner_request[49] is not None:
+        return False
+    changed = False
+    if mode_id == 8:
+        if len(inner_request) < 99:
+            inner_request.extend([None] * (99 - len(inner_request)))
+        inner_request[6] = [1]
+        inner_request[30] = []
+        inner_request[49] = 40
+        inner_request[68] = 2
+        inner_request[83] = 1
+        inner_request[91] = 1
+        inner_request[96] = 1
+        inner_request[98] = 1
+        changed = True
+    elif mode_id == 3 or (mode_id in {1, 6} and level_id != 2):
+        if len(inner_request) < 50:
+            inner_request.extend([None] * (50 - len(inner_request)))
+        inner_request[49] = 40
+        changed = True
+    return changed
 
 
 def inject_thinking_level(
@@ -253,7 +286,8 @@ def inject_web_request_options(
             raise WebWorkflowTransportChanged("Image generation requires an ordinary image request.")
         apply_image_generation_transport(inner_request)
 
-    if (len(inner_request) >= 81 and not (workflow or options.video_generation or options.learning_mode_id)
+    if (not options.apply_no_hang
+            and len(inner_request) >= 81 and not (workflow or options.video_generation or options.learning_mode_id)
             and type(inner_request[79]) is int and inner_request[79] > 0
             and type(inner_request[80]) is int and inner_request[80] == options.thinking_level_id):
         # The SDK already writes low and high to the ordinary request body.
@@ -301,6 +335,18 @@ def inject_web_request_options(
                                         action_choice_id=options.task_action_choice_id)
     if options.notebooks:
         apply_notebook_attachments(inner_request, options.notebooks, use_file_reference=not options.task_generation)
+    if options.apply_no_hang and not (workflow or options.video_generation or options.learning_mode_id):
+        effective_mode = (
+            inner_request[79]
+            if type(inner_request[79]) is int and inner_request[79] > 0
+            else options.thinking_mode_id
+        )
+        effective_level = (
+            options.thinking_level_id
+            if options.thinking_level_id is not None
+            else (inner_request[80] if type(inner_request[80]) is int else 1)
+        )
+        _apply_no_hang_slots(inner_request, mode_id=effective_mode, level_id=effective_level)
 
     patched = dict(request_data)
     outer_request[1] = orjson.dumps(inner_request).decode("utf-8")
@@ -464,6 +510,9 @@ class ThinkingLevelGeminiClient(GeminiClient):
             kwargs["extended_thinking"] = False
             if options is not None:
                 options = replace(options, thinking_mode_id=None, thinking_level_id=None, thinking_level_name=None)
+        no_hang_enabled = os.getenv("GEMINI_WEB_NO_HANG_SLOTS", "1").strip().lower() not in {"0", "false", "no", "off"}
+        if _no_hang_enabled.get() and no_hang_enabled and tier in {"plus", "pro", "ultra"} and not kwargs.get("deep_research"):
+            options = replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
         token = _web_request.set(options)
         selection = ModelSelection(requested_model=requested_name, effective_model=selected.model_name,
                                    fallback_reason=reason, thinking_selectable=selectable,
@@ -899,6 +948,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
             yield
         finally:
             _web_request.reset(token)
+
+    @contextmanager
+    def no_hang_scope(self, enabled: bool = True) -> Iterator[None]:
+        """Enable paid-tier no-hang payload slots within this context."""
+        token = _no_hang_enabled.set(enabled)
+        try:
+            yield
+        finally:
+            _no_hang_enabled.reset(token)
 
     @contextmanager
     def image_generation_scope(self, *, aspect_ratio: str | None = None) -> Iterator[None]:

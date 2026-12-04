@@ -26,6 +26,8 @@ dependencies = [
     "mcp-types>=2.0.0,<3",
     "orjson>=3.11.7,<4",
     "pydantic>=2.0.0,<3",
+    "starlette>=0.27,<2",
+    "uvicorn>=0.31.1,<1",
 ]
 
 [project.optional-dependencies]
