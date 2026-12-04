@@ -39,20 +39,6 @@ def summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[di
             "fetched_count": len(block.get("items", [])),
             "diagnostic": block.get("diagnostic", {}),
         }
-        else_unused if False else {
-            "name": block.get("name"),
-            "rpcid": block.get("rpcid"),
-            "fetched_count": len(block.get("items", [])),
-            "diagnostic": block.get("diagnostic", {}),
-        }
-        for block in source_blocks
-    ] if False else [
-        {
-            "name": block.get("name"),
-            "rpcid": block.get("rpcid"),
-            "fetched_count": len(block.get("items", [])),
-            "diagnostic": block.get("diagnostic", {}),
-        }
         for block in source_blocks
     ]
     coverage_warnings = []
