@@ -7,10 +7,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from mcp import Client
 
 from src.adapters.mcp_sdk import MCPServer
+from src.domain import DomainResult, LongOperationData, OperationState
+from src.domain.operations import OperationReadData
 from src.infrastructure.operation_store import OperationStore
+from src.services import background
 from src.services.research_result_storage import save_research_result
+from src.surfaces import assist
+from src.tools import operations
 import src.tools.research as research
 
 
@@ -115,4 +121,95 @@ def test_unsaved_report_handle_stays_partial_without_remote_or_cleanup(monkeypat
     payload = result.content[0].meta["domain_result"]
     assert payload["data"]["state"] == "partial" and payload["data"]["operation_id"] == "op_pending"
     assert store.get("op_pending").cleanup_protected
+    initialize.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_unified_research_start_exposes_operation_once(monkeypatch, mode):
+    handle = "op_" + "c" * 32
+    submit = AsyncMock(return_value=DomainResult.success(LongOperationData(
+        "gemini_research", OperationState.ACCEPTED, operation_id=handle,
+        upstream_chat_id="c_hidden", upstream_operation_id="r_hidden",
+    )))
+    monkeypatch.setattr(background, "submit_research", submit)
+    server = MCPServer("unified-research", strict_arguments=True)
+    assist.register_lean_assist_tools(server)
+
+    async def run():
+        async with Client(server, mode=mode, cache=None) as client:
+            tool = next(tool for tool in (await client.list_tools()).tools if tool.name == "run-research")
+            assert tool.output_schema is None
+            return await client.call_tool("run-research", {"query": "Test report", "operation_id": handle})
+
+    result = asyncio.run(run())
+    assert not result.is_error and result.structured_content is None
+    assert len(result.content) == 1
+    assert result.content[0].text == f"Operation {handle}: accepted."
+    assert result.content[0].meta["domain_result"]["data"]["operation_id"] == handle
+    assert submit.await_args.args[0].operation_id == handle
+    submit.assert_awaited_once()
+
+
+def test_unified_research_wait_returns_report_once_from_original_operation(monkeypatch):
+    handle = "op_" + "d" * 32
+    report = "Verified report body from the original operation."
+    submit = AsyncMock(return_value=DomainResult.success(LongOperationData(
+        "gemini_research", OperationState.ACCEPTED, operation_id=handle,
+    )))
+    read = AsyncMock(return_value=DomainResult.success(OperationReadData(
+        handle, "gemini_research", OperationState.COMPLETED, False, True, "verified", report=report,
+    )))
+    monkeypatch.setattr(background, "submit_research", submit)
+    monkeypatch.setattr(operations, "_service", lambda: SimpleNamespace(
+        store={handle: True}, get_result=read,
+    ))
+    server = MCPServer("unified-research", strict_arguments=True)
+    assist.register_lean_assist_tools(server)
+
+    async def run():
+        async with Client(server, mode="auto", cache=None) as client:
+            return await client.call_tool("run-research", {
+                "query": "Test report", "operation_id": handle, "wait_seconds": 1,
+            })
+
+    result = asyncio.run(run())
+    assert not result.is_error and result.structured_content is None
+    assert result.content[0].text.count(report) == 1
+    assert report not in str(result.content[0].meta)
+    submit.assert_awaited_once()
+    assert read.await_args.args == (handle,)
+    assert read.await_args.kwargs["wait_seconds"] == 1
+    read.assert_awaited_once()
+
+
+def test_unified_research_derivative_choices_and_artifact_need_no_metadata(saved_report, monkeypatch, tmp_path):
+    def no_remote():
+        raise AssertionError("Unified derivatives must not access Gemini for saved reports")
+
+    initialize = AsyncMock(side_effect=no_remote)
+    monkeypatch.setattr(assist, "initialize_client", initialize)
+    monkeypatch.setattr(assist, "get_gemini_client", no_remote)
+    server = MCPServer("unified-research", strict_arguments=True)
+    assist.register_lean_assist_tools(server)
+
+    async def run():
+        async with Client(server, mode="auto", cache=None) as client:
+            actions = await client.call_tool("run-research", {
+                "operation_id": "op_report", "report_action": "list_actions",
+            })
+            created = await client.call_tool("run-research", {
+                "operation_id": "op_report", "report_action": "webpage", "output_dir": str(tmp_path),
+            })
+            return actions, created
+
+    actions, created = asyncio.run(run())
+    assert actions.structured_content is None and created.structured_content is None
+    catalog = actions.content[0].text
+    assert "op_report" in catalog
+    assert all(f"`{action['type']}`" in catalog for action in research.RESEARCH_REPORT_ACTIONS)
+    assert "READ_CHAT" not in catalog
+    artifact = created.content[0].meta["domain_result"]["data"]["artifacts"][0]
+    assert created.content[0].text.count(artifact["local_path"]) == 1
+    assert artifact["id"] in created.content[0].text
+    assert "FULL_REPORT_TAIL_MARKER" in Path(artifact["local_path"]).read_text()
     initialize.assert_not_awaited()
