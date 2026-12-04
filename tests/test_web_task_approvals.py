@@ -434,11 +434,24 @@ def test_approve_web_task_browser_bounds_hang_and_verifies_continuation(watcher,
         AsyncMock(side_effect=[_turn(), _turn(), _turn(rid="r_running", status=2)]),
     )
 
-    async def hanging_generate(**kwargs):
-        await asyncio.Future()
+    async def exercise():
+        release = asyncio.Event()
 
-    client.generate_content.side_effect = hanging_generate
-    asyncio.run(run.scan(client, store))
+        async def hanging_generate(**kwargs):
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    # Simulate a blocking curl_cffi stream that suppresses cancellation until released.
+                    continue
+
+        client.generate_content.side_effect = hanging_generate
+        try:
+            await asyncio.wait_for(run.scan(client, store), timeout=1.0)
+        finally:
+            release.set()
+
+    asyncio.run(exercise())
 
     assert client.generate_content.await_count == 1
     assert run.last_scan_summary["approved"] == ["c_fixture"]

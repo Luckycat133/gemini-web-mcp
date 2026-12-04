@@ -714,15 +714,25 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
 async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
     from .client_wrapper import get_gemini_client, initialize_client
     from .infrastructure.operation_store import OperationStore
+    from .services.deadlines import await_before_deadline
     from .services.web_task_approvals import WebTaskApprovalWatcher, watch_web_task_approvals
 
     if watch:
         await watch_web_task_approvals()
         return {"ok": True, "command": "approve-tasks", "tool": None, "data": {"watched": True}, "text": None, "error": None}
     await initialize_client()
+    client = get_gemini_client()
     watcher = WebTaskApprovalWatcher()
-    await watcher.scan(get_gemini_client(), OperationStore())
-    summary = dict(watcher.last_scan_summary)
+    try:
+        await watcher.scan(client, OperationStore())
+        summary = dict(watcher.last_scan_summary)
+    finally:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            try:
+                await await_before_deadline(close_fn(), timeout=5.0)
+            except Exception:
+                pass
     return {
         "ok": True,
         "command": "approve-tasks",

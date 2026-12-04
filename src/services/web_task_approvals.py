@@ -181,7 +181,7 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
             if current_account_key() != owner:
                 return
             try:
-                await asyncio.wait_for(
+                await await_before_deadline(
                     client.generate_content(
                         prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
                     ),
