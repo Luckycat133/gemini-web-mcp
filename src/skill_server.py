@@ -5,12 +5,11 @@ Low-token, production-ready.
 """
 
 import asyncio
-import json
 import logging
 import os
-import threading
-from dataclasses import replace
 from pathlib import Path
+import threading
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Literal, Optional
 
 try:
@@ -21,17 +20,16 @@ except ImportError:
 
 from . import __version__
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
-from .adapters.artifacts import omit_saved_preview
 from .client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
+    finalize_remote_chat_cleanup,
+    finalize_remote_chat_cleanup_from_response,
     get_cookie_from_browser,
     get_cookie_status,
     get_gemini_client,
     init_startup_infrastructure,
     initialize_client,
-    finalize_remote_chat_cleanup_from_response,
-    finalize_remote_chat_cleanup,
     list_browser_cookie_profiles,
     list_sessions,
     lookup_session,
@@ -55,6 +53,10 @@ from .domain import (
     DomainResult,
     SessionLifecycleState,
 )
+from .infrastructure.account_identity import current_account_key
+from .infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData  # noqa: F401
+from .infrastructure.rpc_parsers import extract_rpc_bodies as _extract_rpc_bodies
+from .resources import default_prompts_resource
 from .services import (
     ChatRequest,
     ChatService,
@@ -67,40 +69,23 @@ from .services import (
     artifact_result,
     extract_response_artifacts,
     is_response_queued,
-    response_image_items,
+    merge_artifacts,
     observed_backend_from_response,
     response_chat_id,
-    merge_artifacts,
+    response_image_items,
 )
-from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
-from .services.media_generation import (
-    MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, media_timeout, media_timeout_scope, music_option_arguments, music_options_error,
-    video_options_error,
-)
-from .services.native_media_generation import native_media_enabled
-from .services.native_media_inline import submit_and_wait_native_media
-from .services.media_storage import (
-    _MediaSaveOutcome, _save_generated_media, _valid_media_filename, reconcile_remote_media_types,
-    classify_generated_media,
-)
-from types import SimpleNamespace
-from .tools.annotations import (
-    DESTRUCTIVE_LOCAL,
-    DESTRUCTIVE_REMOTE,
-    MUTATES_REMOTE,
-    READS_PRIVATE_REMOTE,
-)
-from .infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData
-from .infrastructure.rpc_parsers import extract_rpc_bodies as _extract_rpc_bodies
-from .resources import default_prompts_resource
 from .services.account import (
     execute_observed_rpc as _execute_observed_rpc,
+    fetch_library_capability_entries,
+    fetch_public_link_entries,
+    fetch_tool_mode_entries,
+    fetch_usage_probe_entries,
     get_probe as _get_probe,
     parse_library_capability as _parse_library_capability,
     parse_public_link_entry as _parse_public_link_entry,
     parse_tool_mode_entry as _parse_tool_mode_entry,
     parse_usage_entry as _parse_usage_entry,
+    probe_single_web_feature,
     summarize_rpc_response as _summarize_probe_response,
 )
 from .services.cleanup import (
@@ -111,10 +96,11 @@ from .services.doctor import (
     doctor_payload as _doctor_payload,
     format_doctor_markdown as _format_doctor_markdown,
 )
-from .infrastructure.account_identity import current_account_key
 from .services.history import (
-    account_read_scope, bind_account_read_client, check_account_read,
     _format_chat_export_markdown,
+    account_read_scope,
+    bind_account_read_client,
+    check_account_read,
     delete_chat_result as _delete_chat_result,
     export_chat_result as _export_chat_result,
     list_chats_result as _list_chats_result,
@@ -127,7 +113,30 @@ from .services.manifest import (
     tool_manifest_payload as _tool_manifest_payload,
     web_capabilities_payload as _web_capabilities_payload,
 )
+from .services.media_generation import (
+    MediaGenerationProgress,
+    MusicDuration,
+    MusicVocals,
+    add_media_cleanup_evidence,
+    compose_media_prompt,
+    generate_media_response,
+    music_option_arguments,
+    persist_interrupted_media_cleanup,
+    settle_media_response_cleanup,
+    video_empty_suggested_action,
+)
+from .services.media_inputs import MediaValidationKind, validate_media_generation_options
+from .services.media_storage import (
+    _MediaSaveOutcome,
+    _save_generated_media,
+    classify_generated_media,
+    reconcile_remote_media_types,
+)
+from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
+from .services.native_media_generation import native_media_enabled
+from .services.native_media_inline import submit_and_wait_native_media
 from .services.notebooks import fetch_native_notebooks as _fetch_native_notebooks
+from .services.prompt_store import PromptStore
 from .services.scheduled import (
     create_daily_action as _create_daily_action_service,
     delete_action as _delete_scheduled_action_service,
@@ -137,12 +146,17 @@ from .services.scheduled import (
     parse_scheduled_action_task_entry as _parse_scheduled_action_task_entry,
     scheduled_daily_payload as _scheduled_daily_payload,
 )
+from .tools.annotations import (
+    DESTRUCTIVE_LOCAL,
+    DESTRUCTIVE_REMOTE,
+    MUTATES_REMOTE,
+    READS_PRIVATE_REMOTE,
+)
 from .tools.utils import extract_remote_chat_id, validate_optional_image_path
-from .services.media_inputs import image_workflow_options_error
 
 logging.basicConfig(
     level=logging.WARNING,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
 
@@ -242,70 +256,11 @@ def _init_default_prompts() -> None:
         logger.info("Initialized default prompts")
 
 
-class PromptManager:
-    """Simple prompt storage manager."""
+class PromptManager(PromptStore):
+    """Prompt storage manager bound to the skill server config directory."""
 
     def __init__(self, file_path: Path):
-        self.file_path = file_path
-        self._data: dict[str, dict] = {}
-        self._load()
-
-    def _load(self) -> None:
-        """Load prompts from file."""
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._data = data.get("prompts", {})
-            except (json.JSONDecodeError, IOError) as e:
-                logger.error(f"Failed to load prompts: {e}")
-                self._data = {}
-
-    def _save(self) -> None:
-        """Save prompts to file."""
-        _ensure_config_dir()
-        try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"version": "1.0", "prompts": self._data},
-                    f,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-        except IOError as e:
-            logger.error(f"Failed to save prompts: {e}")
-
-    def list_all(self) -> list[dict]:
-        """List all prompts."""
-        return sorted(self._data.values(), key=lambda x: x.get("name", "").lower())
-
-    def get_by_name(self, name: str) -> Optional[dict]:
-        """Get prompt by name."""
-        for p in self._data.values():
-            if p.get("name", "").lower() == name.lower():
-                return p
-        return None
-
-    def create(self, name: str, content: str, category: str = "general") -> str:
-        """Create new prompt."""
-        prompt_id = name.lower().replace(" ", "_")
-        self._data[prompt_id] = {
-            "id": prompt_id,
-            "name": name,
-            "content": content,
-            "category": category,
-        }
-        self._save()
-        return prompt_id
-
-    def delete(self, name: str) -> bool:
-        """Delete prompt by name."""
-        prompt = self.get_by_name(name)
-        if prompt:
-            del self._data[prompt["id"]]
-            self._save()
-            return True
-        return False
+        super().__init__(file_path, ensure_dir=lambda: _ensure_config_dir())
 
 
 _prompt_manager: Optional[PromptManager] = None
@@ -337,6 +292,24 @@ def _error_text(e: Exception, tool_name: str) -> list[TextContent]:
 _invalid_argument_result = DomainResult[None].input_rejected
 
 
+def _validate_skill_image_input(image_path: Optional[str]) -> tuple[Optional[str], Optional[list[TextContent]]]:
+    valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
+    if not valid_image:
+        return None, domain_text(
+            _invalid_argument_result(image_error or "Invalid image path."),
+            f"Error: {image_error}",
+        )
+    return safe_image_path, None
+
+
+def _reject_skill_media_option(kind: MediaValidationKind, message: str) -> list[TextContent]:
+    if kind == "operation_id":
+        return domain_text(_invalid_argument_result(message), message)
+    if kind in {"blank_field", "filename"}:
+        return domain_text(_invalid_argument_result(message), f"Error: {message}")
+    return domain_text(_invalid_argument_result(message), message, use_result_data=True)
+
+
 def _session_not_found_result() -> DomainResult[None]:
     return DomainResult.failure(
         DomainErrorCode.SESSION_NOT_FOUND,
@@ -349,6 +322,22 @@ def _session_not_found_result() -> DomainResult[None]:
             )
         },
     )
+
+
+def _session_failure_text(result: DomainResult[Any], session_id: Optional[str]) -> list[TextContent]:
+    is_not_found = (
+        (result.error is not None and result.error.code is DomainErrorCode.SESSION_NOT_FOUND)
+        or result.error_code == DomainErrorCode.SESSION_NOT_FOUND
+    )
+    return domain_text(
+        result,
+        f"SESSION_NOT_FOUND: Invalid session: {session_id}" if is_not_found else domain_failure_text(result),
+    )
+
+
+def _account_changed_skill_text() -> list[TextContent]:
+    message = "Gemini account changed or is unavailable."
+    return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, message), message)
 
 
 def _schedule_skill_response_cleanup(response: Any, source: str, session: Any = None) -> None:
@@ -403,14 +392,8 @@ def _build_chat_service() -> ChatService:
             cleanup_due_remote_chats=lambda client: cleanup_due_remote_chats(client),
             create_session=lambda *args, **kwargs: create_session(*args, **kwargs),
             lookup_session=lambda session_id: lookup_session(session_id),
-            send_session_message=lambda *args, **kwargs: send_session_message(
-                *args,
-                **kwargs,
-            ),
-            send_session_message_stream=lambda *args, **kwargs: send_session_message_stream(
-                *args,
-                **kwargs,
-            ),
+            send_session_message=lambda *args, **kwargs: send_session_message(*args, **kwargs),
+            send_session_message_stream=lambda *args, **kwargs: send_session_message_stream(*args, **kwargs),
             schedule_response_cleanup=_schedule_compact_response_cleanup,
             schedule_chat_cleanup=_schedule_compact_chat_cleanup,
             finalize_response_cleanup=lambda *args, **kwargs: finalize_remote_chat_cleanup_from_response(
@@ -423,6 +406,46 @@ def _build_chat_service() -> ChatService:
 
 
 _chat_service = _build_chat_service()
+
+
+async def _dispatch_skill_session_message(
+    *,
+    session_id: str,
+    message: str,
+    files: tuple[str, ...],
+    learning_mode: Optional[str],
+    thinking_level: str,
+    cleanup_source: str,
+    retain_chat: Optional[bool] = None,
+    delete_after_seconds: Optional[int] = None,
+) -> list[TextContent]:
+    result = await _chat_service.send_session(
+        SessionMessageRequest(
+            session_id=session_id,
+            message=message,
+            files=files,
+            learning_mode=learning_mode,
+            thinking_level=thinking_level,
+            prepare_client=True,
+            include_temporary=False,
+            fallback_empty_thinking_level=True,
+            cleanup_strategy=CleanupStrategy.RESPONSE_THEN_SESSION,
+            cleanup_source=cleanup_source,
+            retain_chat=retain_chat,
+            delete_after_seconds=delete_after_seconds,
+        )
+    )
+    if not result.ok or result.data is None:
+        return _session_failure_text(result, session_id)
+    return attach_domain_result(
+        _format_response(result.data.response),
+        result,
+        data={
+            "session_id": session_id,
+            "model": result.data.requested_model,
+            "lifecycle": result.data.lifecycle,
+        },
+    )
 
 
 @_tool_if("chat", annotations=MUTATES_REMOTE)
@@ -438,75 +461,48 @@ async def chat(
 ) -> list[TextContent]:
     """Chat with Gemini - supports images and sessions."""
     try:
-        valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
-        if not valid_image:
-            return domain_text(
-                _invalid_argument_result(image_error or "Invalid image path."),
-                f"Error: {image_error}",
-            )
+        safe_image_path, image_err = _validate_skill_image_input(image_path)
+        if image_err is not None:
+            return image_err
 
         files = (safe_image_path,) if safe_image_path else ()
-
         if session_id:
-            result = await _chat_service.send_session(
-                SessionMessageRequest(
-                    session_id=session_id,
-                    message=message,
-                    files=files,
-                    learning_mode=learning_mode,
-                    thinking_level=thinking_level,
-                    prepare_client=True,
-                    include_temporary=False,
-                    fallback_empty_thinking_level=True,
-                    cleanup_strategy=CleanupStrategy.RESPONSE_THEN_SESSION,
-                    cleanup_source="skill_chat:session",
-                    retain_chat=retain_chat,
-                    delete_after_seconds=delete_after_seconds,
-                )
-            )
-            if not result.ok or result.data is None:
-                return domain_text(
-                    result,
-                    (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-                     if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
-                )
-        else:
-            result = await _chat_service.generate(
-                ChatRequest(
-                    message=message,
-                    model=model,
-                    thinking_level=thinking_level,
-                    learning_mode=learning_mode,
-                    files=files,
-                    retain_chat=bool(retain_chat),
-                    delete_after_seconds=delete_after_seconds,
-                    cleanup_source="skill_chat",
-                    include_gem_argument=False,
-                    include_temporary_argument=False,
-                )
+            return await _dispatch_skill_session_message(
+                session_id=session_id,
+                message=message,
+                files=files,
+                learning_mode=learning_mode,
+                thinking_level=thinking_level,
+                cleanup_source="skill_chat:session",
+                retain_chat=retain_chat,
+                delete_after_seconds=delete_after_seconds,
             )
 
+        result = await _chat_service.generate(
+            ChatRequest(
+                message=message,
+                model=model,
+                thinking_level=thinking_level,
+                learning_mode=learning_mode,
+                files=files,
+                retain_chat=bool(retain_chat),
+                delete_after_seconds=delete_after_seconds,
+                cleanup_source="skill_chat",
+                include_gem_argument=False,
+                include_temporary_argument=False,
+            )
+        )
         if not result.ok or result.data is None:
             return domain_text(result, domain_failure_text(result))
-
         return attach_domain_result(
             _format_response(result.data.response),
             result,
-            data=(
-                {
-                    "session_id": session_id,
-                    "model": result.data.requested_model,
-                    "lifecycle": result.data.lifecycle,
-                }
-                if session_id
-                else {
-                    "model": result.data.normalized_model,
-                    "resolved_model": result.data.effective_model,
-                    "lifecycle": result.data.lifecycle,
-                }
-            ),
+            data={
+                "model": result.data.normalized_model,
+                "resolved_model": result.data.effective_model,
+                "lifecycle": result.data.lifecycle,
+            },
         )
-
     except Exception as e:
         return exception_text(
             e,
@@ -518,15 +514,12 @@ async def chat(
 
 async def _history_list_text(client: object, limit: int, offset: int) -> list[TextContent]:
     chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
-    result = _list_chats_result(chats, limit, offset, max_limit=50)
+    result = _list_chats_result(chats or [], limit, offset, max_limit=50)
     assert result.data is not None
     page = result.data["items"]
     if not page:
         return domain_text(result, "No chats", use_result_data=True)
-    lines = []
-    for i, item in enumerate(page, result.data["offset"] + 1):
-        lines.append(f"{i}. {item['title']} ({item['id']})")
+    lines = [f"{i}. {item['title']} ({item['id']})" for i, item in enumerate(page, result.data["offset"] + 1)]
     if result.data["has_more"]:
         lines.append(f"next_offset={result.data['next_offset']}")
     return domain_text(result, "\n".join(lines), use_result_data=True)
@@ -549,13 +542,11 @@ async def _history_search_text(
             offset,
             scan_turns=scan_turns,
         )
-        fallback = "query required" if not needle else "read_chat unavailable"
-        return domain_text(result, fallback)
+        return domain_text(result, "query required" if not needle else "read_chat unavailable")
     chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
     result = await _search_chats_result(
         client,
-        chats,
+        chats or [],
         needle,
         limit,
         offset,
@@ -584,9 +575,8 @@ async def _history_search_text(
 async def _history_read_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
     result = await _read_chat_result(client, chat_id or "", limit, 2000, max_limit=50)
     if not result.ok:
-        if result.error_code == DomainErrorCode.INVALID_ARGUMENT.value:
-            return domain_text(result, "chat_id required")
-        return domain_text(result, "read_chat unavailable")
+        fallback = "chat_id required" if result.error_code == DomainErrorCode.INVALID_ARGUMENT.value else "read_chat unavailable"
+        return domain_text(result, fallback)
     assert result.data is not None
     if not result.data["turns"]:
         return domain_text(result, "No turns", use_result_data=True)
@@ -596,9 +586,7 @@ async def _history_read_text(client: object, chat_id: Optional[str], limit: int)
 
 async def _history_export_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
     async def _load_export_metadata() -> list[object]:
-        if not hasattr(client, "list_chats"):
-            return []
-        return list(client.list_chats() or [])
+        return list(client.list_chats() or []) if hasattr(client, "list_chats") else []
 
     result = await _export_chat_result(
         client,
@@ -618,11 +606,7 @@ async def _history_export_text(client: object, chat_id: Optional[str], limit: in
     assert result.data is not None
     if not result.meta.details.get("found"):
         return domain_text(result, f"No chat: {chat_id}", use_result_data=True)
-    return domain_text(
-        result,
-        _format_chat_export_markdown(result.data),
-        use_result_data=True,
-    )
+    return domain_text(result, _format_chat_export_markdown(result.data), use_result_data=True)
 
 
 async def _history_delete_text(client: object, chat_id: Optional[str]) -> list[TextContent]:
@@ -643,10 +627,11 @@ async def _history_delete_text(client: object, chat_id: Optional[str]) -> list[T
             use_result_data=True,
         )
     assert result.data is not None
-    if result.data["deleted"] is True:
-        text = f"Deleted and verified absent: {result.data['chat_id']}"
-    else:
-        text = f"Delete requested: {result.data['chat_id']} (not independently verified)"
+    text = (
+        f"Deleted and verified absent: {result.data['chat_id']}"
+        if result.data["deleted"] is True
+        else f"Delete requested: {result.data['chat_id']} (not independently verified)"
+    )
     return domain_text(result, text, use_result_data=True)
 
 
@@ -661,18 +646,15 @@ async def history(
 ) -> list[TextContent]:
     """Manage remote Gemini Web chat history."""
     if action in {"read", "export", "delete"} and not str(chat_id or "").strip():
-        result: DomainResult[Any] = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id is required.")
-        return domain_text(result, "chat_id required")
+        return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id is required."), "chat_id required")
     if action == "search" and not str(query or "").strip():
-        result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query is required.")
-        return domain_text(result, "query required")
+        return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query is required."), "query required")
     owner = current_account_key()
     try:
         await initialize_client()
         current_owner = current_account_key()
         if not current_owner or (owner and owner != current_owner):
-            result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-            return domain_text(result, "Gemini account changed or is unavailable.")
+            return _account_changed_skill_text()
         owner = current_owner
         with account_read_scope(owner):
             client = bind_account_read_client(get_gemini_client())
@@ -680,48 +662,41 @@ async def history(
             check_account_read()
             return output
     except PermissionError:
-        result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-        return domain_text(result, "Gemini account changed or is unavailable.")
+        return _account_changed_skill_text()
     except Exception as e:
         if owner and current_account_key() != owner:
-            result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
-            return domain_text(result, "Gemini account changed or is unavailable.")
+            return _account_changed_skill_text()
         return _error_text(e, "History")
 
 
-async def _history_dispatch(client: object, action: str, chat_id: Optional[str], query: Optional[str],
-                            limit: int, offset: int, scan_turns: bool) -> list[TextContent]:
-        if action == "list":
-            return await _history_list_text(client, limit, offset)
-        if action == "search":
-            return await _history_search_text(client, query, limit, offset, scan_turns)
-        if action == "read":
-            return await _history_read_text(client, chat_id, limit)
-        if action == "export":
-            return await _history_export_text(client, chat_id, limit)
-        if action == "delete":
-            return await _history_delete_text(client, chat_id)
-
-        return [TextContent(type="text", text="Invalid action")]
-
+async def _history_dispatch(
+    client: object,
+    action: str,
+    chat_id: Optional[str],
+    query: Optional[str],
+    limit: int,
+    offset: int,
+    scan_turns: bool,
+) -> list[TextContent]:
+    if action == "list":
+        return await _history_list_text(client, limit, offset)
+    if action == "search":
+        return await _history_search_text(client, query, limit, offset, scan_turns)
+    if action == "read":
+        return await _history_read_text(client, chat_id, limit)
+    if action == "export":
+        return await _history_export_text(client, chat_id, limit)
+    if action == "delete":
+        return await _history_delete_text(client, chat_id)
+    return [TextContent(type="text", text="Invalid action")]
 
 
 async def _account_capabilities() -> list[TextContent]:
-    return [
-        TextContent(
-            type="text",
-            text=_format_web_capabilities_markdown(_web_capabilities_payload()),
-        )
-    ]
+    return [TextContent(type="text", text=_format_web_capabilities_markdown(_web_capabilities_payload()))]
 
 
 async def _account_manifest() -> list[TextContent]:
-    return [
-        TextContent(
-            type="text",
-            text=_format_tool_manifest_markdown(_tool_manifest_payload("all")),
-        )
-    ]
+    return [TextContent(type="text", text=_format_tool_manifest_markdown(_tool_manifest_payload("all")))]
 
 
 async def _account_models(client: Any) -> list[TextContent]:
@@ -743,14 +718,8 @@ async def _account_features(client: Any) -> list[TextContent]:
 
     async def _probe_one(probe: dict[str, str]) -> str:
         try:
-            response = await client._batch_execute(
-                [_RawRPCData(probe["rpcid"], probe["payload"])],
-                source_path=probe["source_path"],
-                close_on_error=False,
-            )
-            summary = _summarize_probe_response(response.text, probe["rpcid"])
-            ok = response.status_code == 200 and summary.get("reject_code") is None
-            status = "ok" if ok else f"reject={summary.get('reject_code')}"
+            summary = await probe_single_web_feature(client, probe, summarize_fn=_summarize_probe_response)
+            status = "ok" if summary["ok"] else f"reject={summary.get('reject_code')}"
             return f"{probe['surface']}.{probe['name']}: {status}"
         except Exception as e:
             return f"{probe['surface']}.{probe['name']}: {type(e).__name__}"
@@ -761,11 +730,14 @@ async def _account_features(client: Any) -> list[TextContent]:
 
 
 async def _account_links(client: Any) -> list[TextContent]:
-    probe = _get_probe("sharing", "public_links_index")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    entries = bodies[0] if bodies and isinstance(bodies[0], list) else []
-    links = [_parse_public_link_entry(item) for item in entries[:20]]
+    _probe, links = await fetch_public_link_entries(
+        client,
+        limit=20,
+        get_probe_fn=_get_probe,
+        execute_rpc_fn=_execute_observed_rpc,
+        extract_bodies_fn=_extract_rpc_bodies,
+        parse_entry_fn=_parse_public_link_entry,
+    )
     if not links:
         return [TextContent(type="text", text="No public links")]
     lines = [
@@ -777,14 +749,14 @@ async def _account_links(client: Any) -> list[TextContent]:
 
 async def _account_usage(client: Any) -> list[TextContent]:
     async def _probe_one(probe_name: str) -> list[str]:
-        probe = _get_probe("usage", probe_name)
-        response = await _execute_observed_rpc(client, probe)
-        bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-        entries: list[dict[str, Any]] = []
-        if bodies and isinstance(bodies[0], list) and bodies[0]:
-            first = bodies[0][0]
-            if isinstance(first, list):
-                entries = [_parse_usage_entry(item) for item in first]
+        _probe, entries = await fetch_usage_probe_entries(
+            client,
+            probe_name,
+            get_probe_fn=_get_probe,
+            execute_rpc_fn=_execute_observed_rpc,
+            extract_bodies_fn=_extract_rpc_bodies,
+            parse_entry_fn=_parse_usage_entry,
+        )
         return [
             f"{probe_name}: key={item.get('key')} limit={item.get('limit_value')} "
             f"remaining={item.get('remaining_value')}"
@@ -795,21 +767,18 @@ async def _account_usage(client: Any) -> list[TextContent]:
     per_probe_lines = await asyncio.gather(
         *(_probe_one(name) for name in ("usage_quota", "usage_model_state"))
     )
-    lines: list[str] = []
-    for chunk in per_probe_lines:
-        lines.extend(chunk)
+    lines = [line for chunk in per_probe_lines for line in chunk]
     return [TextContent(type="text", text="\n".join(lines) or "No usage entries")]
 
 
 async def _account_library(client: Any) -> list[TextContent]:
-    probe = _get_probe("library", "library_locale_capabilities")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    entries = []
-    if bodies and isinstance(bodies[0], list) and bodies[0]:
-        first = bodies[0][0]
-        if isinstance(first, list):
-            entries = [_parse_library_capability(item) for item in first]
+    _probe, entries = await fetch_library_capability_entries(
+        client,
+        get_probe_fn=_get_probe,
+        execute_rpc_fn=_execute_observed_rpc,
+        extract_bodies_fn=_extract_rpc_bodies,
+        parse_entry_fn=_parse_library_capability,
+    )
     if not entries:
         return [TextContent(type="text", text="No library capabilities")]
     lines = [
@@ -845,13 +814,13 @@ async def _account_scheduled(client: Any) -> list[TextContent]:
 
 
 async def _account_modes(client: Any) -> list[TextContent]:
-    probe = _get_probe("tool_modes", "tool_mode_status")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    body = bodies[0] if bodies else []
-    entries = []
-    if isinstance(body, list) and len(body) > 1 and isinstance(body[1], list):
-        entries = [_parse_tool_mode_entry(item) for item in body[1]]
+    _probe, _leading, entries = await fetch_tool_mode_entries(
+        client,
+        get_probe_fn=_get_probe,
+        execute_rpc_fn=_execute_observed_rpc,
+        extract_bodies_fn=_extract_rpc_bodies,
+        parse_entry_fn=_parse_tool_mode_entry,
+    )
     if not entries:
         return [TextContent(type="text", text="No mode status entries")]
     lines = [
@@ -875,13 +844,11 @@ async def _account_status(client: Any) -> list[TextContent]:
     return [TextContent(type="text", text="\n".join(lines))]
 
 
-# Auth-free actions (no client initialization needed).
 _ACCOUNT_AUTH_FREE_ACTIONS: dict[str, Callable[[], Awaitable[list[TextContent]]]] = {
     "capabilities": _account_capabilities,
     "manifest": _account_manifest,
 }
 
-# Client-based actions; unknown action falls back to status.
 _ACCOUNT_CLIENT_ACTIONS: dict[str, Callable[[Any], Awaitable[list[TextContent]]]] = {
     "models": _account_models,
     "features": _account_features,
@@ -943,9 +910,7 @@ async def _scheduled_get(client: Any, action_id: str) -> list[TextContent]:
         return [TextContent(type="text", text="action_id required")]
     item, diagnostic = await _fetch_scheduled_task_by_id(client, clean_id, 500)
     if not item:
-        status = "not_found_or_wrong_account"
-        if diagnostic.get("matched_task") is False:
-            status = "not_readable_by_id"
+        status = "not_readable_by_id" if diagnostic.get("matched_task") is False else "not_found_or_wrong_account"
         return [TextContent(type="text", text=f"Get: {clean_id} ({status})")]
     enabled = item.get("enabled")
     enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
@@ -1083,40 +1048,232 @@ def _skill_media_result(
         observed_backend=observed_backend,
     )
     if recovered_media:
-        artifacts = merge_artifacts(artifacts, extract_response_artifacts(
-            SimpleNamespace(media=recovered_media, metadata=getattr(response, "metadata", [])),
-            media_type=media_type, requested_backend=requested_model, request_model=request_model,
-            effective_backend=effective_backend, observed_backend=observed_backend,
-        ))
+        artifacts = merge_artifacts(
+            artifacts,
+            extract_response_artifacts(
+                SimpleNamespace(media=recovered_media, metadata=getattr(response, "metadata", [])),
+                media_type=media_type,
+                requested_backend=requested_model,
+                request_model=request_model,
+                effective_backend=effective_backend,
+                observed_backend=observed_backend,
+            ),
+        )
     if saved_media:
-        artifacts = merge_artifacts(reconcile_remote_media_types(artifacts, saved_media.artifacts), saved_media.artifacts)
+        artifacts = merge_artifacts(
+            reconcile_remote_media_types(artifacts, saved_media.artifacts),
+            saved_media.artifacts,
+        )
+    source_chat_id = response_chat_id(response)
+    state = classify_generated_media(response, artifacts, media_type, saved_media.failures if saved_media else ())
     data = ArtifactResultData(
-        state=classify_generated_media(response, artifacts, media_type, saved_media.failures if saved_media else ()),
+        state=state,
         artifacts=artifacts,
         input_artifacts=input_artifacts,
         requested_model=requested_model,
         request_model=request_model,
         effective_backend=effective_backend,
         observed_backend=observed_backend,
-        source_chat_id=response_chat_id(response),
+        source_chat_id=source_chat_id,
         media_type=media_type,
-    )
-    video_empty_action = (
-        (
-            "Review the cleanup status before retrying. "
-            if data.source_chat_id
-            else "No upstream chat ID was observed. "
-        )
-        + "No usable video was returned. Do not duplicate the request until its state is known."
-        if media_type == "video" and data.state == ArtifactState.EMPTY
-        else None
     )
     return data, artifact_result(
         data,
         save_failures=saved_media.failures if saved_media else (),
-        empty_suggested_action=video_empty_action,
+        empty_suggested_action=video_empty_suggested_action(media_type, state, source_chat_id),
         empty_retryable=media_type != "video",
     )
+
+
+async def _execute_sync_skill_media(
+    *,
+    prompt: str,
+    generation_prompt: str,
+    requested_model: str,
+    thinking_level: str,
+    resolve_media_type: str,
+    artifact_media_type: str,
+    save_media_type: str,
+    format_media_type: str,
+    safe_image_path: Optional[str],
+    input_artifact_path: Optional[str],
+    retain_chat: bool,
+    delete_after_seconds: Optional[int],
+    output_dir: Optional[str],
+    filename: Optional[str],
+    cleanup_source: str,
+    error_label: str,
+    interrupted_log: str,
+    include_state_notice: bool,
+    native_request: Optional[dict[str, Any]] = None,
+    duration_seconds: Optional[int] = None,
+    aspect_ratio: Literal["16:9", "9:16"] | None = None,
+    music_duration: MusicDuration | None = None,
+    music_vocals: MusicVocals | None = None,
+    pass_media_generation_options: bool = False,
+) -> list[TextContent]:
+    """Shared synchronous media execution, artifact persistence, and cleanup lifecycle."""
+    request_model: str | None = None
+    effective_backend: str | None = None
+    input_artifacts: tuple[Artifact, ...] = ()
+    response = None
+    cleanup_finalized = False
+    progress = MediaGenerationProgress()
+    try:
+        client = get_gemini_client()
+        if native_request is not None and native_media_enabled(client, resolve_media_type):
+            waited = await submit_and_wait_native_media(native_request, operation="create")
+            inline_data = waited.data
+            summary = (
+                f"Media operation {inline_data.operation_id}: {inline_data.state.value}."
+                if inline_data and inline_data.operation_id
+                else ""
+            )
+            text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
+            content = domain_text(waited, text, use_result_data=True)
+            return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
+
+        await initialize_client()
+        await cleanup_due_remote_chats(client)
+
+        normalized_model = _normalize_model(requested_model)
+        media_request = resolve_media_request(normalized_model, resolve_media_type, thinking_level)
+        request_model = media_request["request_model"]
+        effective_backend = media_request["backend_label"]
+        files = [safe_image_path] if safe_image_path else None
+        input_artifacts = _skill_input_artifacts(
+            input_artifact_path, requested_model, request_model, effective_backend,
+        )
+
+        extra_gen_kwargs: dict[str, Any] = {}
+        if pass_media_generation_options:
+            extra_gen_kwargs = {
+                "media_type": resolve_media_type,
+                "duration_seconds": duration_seconds,
+                "aspect_ratio": aspect_ratio,
+                **music_option_arguments(music_duration, music_vocals),
+            }
+
+        response = await generate_media_response(
+            client,
+            arguments=dict(
+                prompt=generation_prompt,
+                files=files,
+                model=request_model,
+                thinking_level=thinking_level,
+            ),
+            schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+            retain_chat=retain_chat,
+            delete_after_seconds=delete_after_seconds,
+            source=cleanup_source,
+            progress=progress,
+            **extra_gen_kwargs,
+        )
+        observed_backend = observed_backend_from_response(response)
+        source_chat_id = response_chat_id(response)
+        input_artifacts = _skill_input_artifacts(
+            input_artifact_path,
+            requested_model,
+            request_model,
+            effective_backend,
+            observed_backend=observed_backend,
+            source_chat_id=source_chat_id,
+        )
+
+        recovered_media = []
+        if resolve_media_type == "music" and not getattr(response, "media", None):
+            cid, rid, rcid = music_response_identity(response)
+            if rid:
+                try:
+                    recovered_media = await fetch_music_media_from_chat(client, cid, rid=rid, rcid=rcid)
+                except Exception:
+                    logger.warning("Music read-back failed")
+
+        saved_media = await _save_generated_media(
+            response,
+            media_type=save_media_type,
+            output_dir=output_dir,
+            filename=filename,
+            prompt=prompt,
+            media_items=recovered_media or None,
+            requested_model=requested_model,
+            request_model=request_model,
+            effective_backend=effective_backend,
+            observed_backend=observed_backend,
+            source_chat_id=source_chat_id,
+        )
+        data, result = _skill_media_result(
+            response,
+            input_artifacts,
+            requested_model=requested_model,
+            request_model=request_model,
+            effective_backend=effective_backend,
+            media_type=artifact_media_type,
+            recovered_media=recovered_media or None,
+            saved_media=saved_media,
+        )
+        content = _format_response(
+            response,
+            format_media_type,
+            backend_label=effective_backend,
+            backend_note=media_request["note"],
+        )
+        if include_state_notice:
+            if data.state == ArtifactState.EMPTY:
+                content[0].text += "\n\nArtifact state: empty (no usable media URI was returned)."
+                if resolve_media_type == "video":
+                    content[0].text += " Review cleanup status before retrying."
+            elif data.state == ArtifactState.QUEUED:
+                content[0].text += "\n\nArtifact state: queued (no completed media is available yet)."
+        content = append_artifact_block(content, data.artifacts)
+        if saved_media.lines:
+            content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
+
+        settled_result = await settle_media_response_cleanup(
+            response,
+            state=data.state,
+            has_save_failures=bool(saved_media.failures),
+            retain_chat=retain_chat,
+            delete_after_seconds=delete_after_seconds,
+            source=cleanup_source,
+            result=result,
+            progress=progress,
+            finalize_fn=finalize_remote_chat_cleanup_from_response,
+        )
+        finalized = attach_domain_result(content, settled_result, use_result_data=True)
+        cleanup_finalized = True
+        return finalized
+    except Exception as e:
+        failure_data = ArtifactResultData(
+            state=ArtifactState.FAILED,
+            requested_model=requested_model,
+            request_model=request_model,
+            effective_backend=effective_backend,
+            input_artifacts=input_artifacts,
+            media_type=artifact_media_type,
+            source_chat_id=progress.last_chat_id,
+        )
+        result = artifact_exception_result(
+            e,
+            failure_data,
+            logger=logger,
+            operation=cleanup_source,
+        )
+        result = add_media_cleanup_evidence(result, progress)
+        return attach_domain_result(_error_text(e, error_label), result, use_result_data=True)
+    finally:
+        if not cleanup_finalized:
+            persist_interrupted_media_cleanup(
+                response,
+                retain_chat=retain_chat,
+                delete_after_seconds=delete_after_seconds,
+                source=cleanup_source,
+                schedule_fn=schedule_remote_chat_cleanup_from_response,
+                is_queued_fn=is_response_queued,
+                logger=logger,
+                warning_message=interrupted_log,
+                log_exception=True,
+            )
 
 
 @_tool_if("create", annotations=MUTATES_REMOTE)
@@ -1155,187 +1312,104 @@ async def create(
     Web music accepts music_duration (short, standard) and music_vocals
     (instrumental, vocals, auto).
     """
-    if not background and operation_id is not None:
-        return domain_text(_invalid_argument_result("operation_id requires background=true."),
-                           "operation_id requires background=true.")
-    if not prompt.strip():
-        return domain_text(_invalid_argument_result("prompt must not be blank."), "Error: prompt must not be blank.")
-    if not _valid_media_filename(filename):
-        return domain_text(_invalid_argument_result("filename must be a single non-empty file name."),
-                           "Error: filename must be a single non-empty file name.")
-    requested_model = model
     media_type = _normalize_media_type(type)
-    invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
-                                  duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                  background=background, aspect_ratio=aspect_ratio)
-    if invalid:
-        return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
-    invalid = music_options_error(media_type=media_type, music_duration=music_duration, music_vocals=music_vocals)
-    if invalid:
-        return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
-    invalid = image_workflow_options_error(
-        media_type=media_type, image_path=image_path, image_paths=image_paths, background=background,
-        source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
+    validation_error = validate_media_generation_options(
+        prompt=prompt,
+        media_type=media_type,
+        model=model,
+        thinking_level=thinking_level,
+        background=background,
+        operation_id=operation_id,
+        filename=filename,
+        image_path=image_path,
+        duration_seconds=duration_seconds,
+        delete_after_seconds=delete_after_seconds,
+        aspect_ratio=aspect_ratio,
+        image_paths=image_paths,
+        source_operation_id=source_operation_id,
+        source_artifact_id=source_artifact_id,
+        music_duration=music_duration,
+        music_vocals=music_vocals,
     )
-    if invalid:
-        return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
-    request_model: str | None = None
-    effective_backend: str | None = None
-    input_artifacts: tuple[Artifact, ...] = ()
-    response = None
-    cleanup_finalized = False
-    progress = MediaGenerationProgress()
+    if validation_error is not None:
+        return _reject_skill_media_option(*validation_error)
+
     try:
-        valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
-        if not valid_image:
+        safe_image_path, image_err = _validate_skill_image_input(image_path)
+    except Exception as e:
+        return await _execute_sync_skill_media_validation_failure(
+            e, requested_model=model, media_type=media_type, cleanup_source=f"skill_create:{media_type}", error_label="Create",
+        )
+    if image_err is not None:
+        return image_err
+
+    request = {
+        "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
+        "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
+        "retain_chat": retain_chat,
+        "delete_after_seconds": delete_after_seconds, "edit": False, "duration_seconds": duration_seconds,
+        "aspect_ratio": aspect_ratio,
+        "image_paths": image_paths, "source_operation_id": source_operation_id,
+        "source_artifact_id": source_artifact_id,
+        **music_option_arguments(music_duration, music_vocals),
+    }
+    if background:
+        try:
+            from .services.background import submit_media
+
+            submission = await submit_media(request, operation="create", operation_id=operation_id)
             return domain_text(
-                _invalid_argument_result(image_error or "Invalid image path."),
-                f"Error: {image_error}",
+                submission,
+                "Media task submitted." if submission.ok else "Media task submission failed.",
+                use_result_data=True,
+            )
+        except Exception as e:
+            return await _execute_sync_skill_media_validation_failure(
+                e, requested_model=model, media_type=media_type, cleanup_source=f"skill_create:{media_type}", error_label="Create",
             )
 
-        request = {
-            "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
-            "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
-            "timeout_seconds": None, "retain_chat": retain_chat,
-            "delete_after_seconds": delete_after_seconds, "edit": False, "duration_seconds": duration_seconds,
-            "aspect_ratio": aspect_ratio,
-            "image_paths": image_paths, "source_operation_id": source_operation_id,
-            "source_artifact_id": source_artifact_id,
-            **music_option_arguments(music_duration, music_vocals),
-        }
-        if background:
-            from .services.background import submit_media
-            submission = await submit_media(request, operation="create", operation_id=operation_id)
-            return domain_text(submission, "Media task submitted." if submission.ok else "Media task submission failed.",
-                               use_result_data=True)
+    return await _execute_sync_skill_media(
+        prompt=prompt,
+        generation_prompt=compose_media_prompt(media_type, prompt),
+        requested_model=model,
+        thinking_level=thinking_level,
+        resolve_media_type=media_type,
+        artifact_media_type=media_type,
+        save_media_type=media_type,
+        format_media_type=media_type,
+        safe_image_path=safe_image_path,
+        input_artifact_path=safe_image_path,
+        retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds,
+        output_dir=output_dir,
+        filename=filename,
+        cleanup_source=f"skill_create:{media_type}",
+        error_label="Create",
+        interrupted_log="Could not persist interrupted compact create cleanup",
+        include_state_notice=True,
+        native_request=request,
+        duration_seconds=duration_seconds,
+        aspect_ratio=aspect_ratio,
+        music_duration=music_duration,
+        music_vocals=music_vocals,
+        pass_media_generation_options=True,
+    )
 
-        client = get_gemini_client()
-        if native_media_enabled(client, media_type):
-            waited = await submit_and_wait_native_media(request, operation="create", timeout_seconds=media_timeout(media_type))
-            inline_data = waited.data
-            summary = (f"Media operation {inline_data.operation_id}: {inline_data.state.value}."
-                       if inline_data and inline_data.operation_id else "")
-            text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
-            content = domain_text(waited, text, use_result_data=True)
-            return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-        await initialize_client()
-        await cleanup_due_remote_chats(client)
 
-        model = _normalize_model(model)
-        media_request = resolve_media_request(model, media_type, thinking_level)
-        request_model = media_request["request_model"]
-        effective_backend = media_request["backend_label"]
-
-        media_prompt = compose_media_prompt(media_type, prompt)
-        files = [safe_image_path] if safe_image_path else None
-        input_artifacts = _skill_input_artifacts(safe_image_path, requested_model, request_model, effective_backend)
-
-        effective_timeout = media_timeout(media_type)
-        with media_timeout_scope(client, effective_timeout):
-            response = await asyncio.wait_for(generate_media_response(
-                client,
-                arguments=dict(prompt=media_prompt, files=files, model=request_model, thinking_level=thinking_level,
-                               timeout=effective_timeout),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source=f"skill_create:{media_type}",
-                media_type=media_type,
-                duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-                progress=progress,
-                **music_option_arguments(music_duration, music_vocals),
-            ), timeout=effective_timeout)
-        input_artifacts = _skill_input_artifacts(
-            safe_image_path,
-            requested_model,
-            request_model,
-            effective_backend,
-            observed_backend=observed_backend_from_response(response),
-            source_chat_id=response_chat_id(response),
-        )
-        recovered_media = []
-        if media_type == "music" and not getattr(response, "media", None):
-            cid, rid, rcid = music_response_identity(response)
-            if rid:
-                try:
-                    recovered_media = await fetch_music_media_from_chat(client, cid, rid=rid, rcid=rcid)
-                except Exception:
-                    logger.warning("Music read-back failed")
-        saved_media = await _save_generated_media(
-            response, media_type=media_type, output_dir=output_dir, filename=filename, prompt=prompt,
-            media_items=recovered_media or None, requested_model=requested_model, request_model=request_model,
-            effective_backend=effective_backend, observed_backend=observed_backend_from_response(response),
-            source_chat_id=response_chat_id(response),
-        )
-        data, result = _skill_media_result(
-            response,
-            input_artifacts,
-            requested_model=requested_model,
-            request_model=request_model,
-            effective_backend=effective_backend,
-            media_type=media_type,
-            recovered_media=recovered_media,
-            saved_media=saved_media,
-        )
-        content = _format_response(
-            response,
-            media_type,
-            backend_label=effective_backend,
-            backend_note=media_request["note"],
-        )
-        if data.state == ArtifactState.EMPTY:
-            content[0].text += "\n\nArtifact state: empty (no usable media URI was returned)."
-            if media_type == "video":
-                content[0].text += " Review cleanup status before retrying."
-        elif data.state == ArtifactState.QUEUED:
-            content[0].text += "\n\nArtifact state: queued (no completed media is available yet)."
-        content = append_artifact_block(content, data.artifacts)
-        if saved_media.lines:
-            content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
-        deferred = data.state == ArtifactState.QUEUED and not retain_chat
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat,
-            delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
-            source=f"skill_create:{media_type}" + (":deferred" if deferred else ""),
-        )
-        result = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
-        result = add_media_cleanup_evidence(result, progress, cleanup)
-        finalized = attach_domain_result(content, result, use_result_data=True)
-        cleanup_finalized = True
-        return finalized
-
-    except Exception as e:
-        data = ArtifactResultData(
-            state=ArtifactState.FAILED,
-            requested_model=requested_model,
-            request_model=request_model,
-            effective_backend=effective_backend,
-            input_artifacts=input_artifacts,
-            media_type=media_type,
-            source_chat_id=progress.last_chat_id,
-        )
-        result = artifact_exception_result(
-            e,
-            data,
-            logger=logger,
-            operation=f"skill_create:{media_type}",
-        )
-        result = add_media_cleanup_evidence(result, progress)
-        return attach_domain_result(
-            _error_text(e, "Create"),
-            result,
-            use_result_data=True,
-        )
-    finally:
-        if response is not None and not cleanup_finalized:
-            try:
-                deferred = is_response_queued(response) and not retain_chat
-                schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
-                    source=f"skill_create:{media_type}:interrupted" + (":deferred" if deferred else ""),
-                )
-            except Exception:
-                logger.exception("Could not persist interrupted compact create cleanup")
+async def _execute_sync_skill_media_validation_failure(
+    exc: Exception, *, requested_model: str, media_type: str, cleanup_source: str, error_label: str,
+) -> list[TextContent]:
+    failure_data = ArtifactResultData(
+        state=ArtifactState.FAILED,
+        requested_model=requested_model,
+        request_model=None,
+        effective_backend=None,
+        input_artifacts=(),
+        media_type=media_type,
+        source_chat_id=None,
+    )
+    result = artifact_exception_result(exc, failure_data, logger=logger, operation=cleanup_source)
+    return attach_domain_result(_error_text(exc, error_label), result, use_result_data=True)
 
 
 @_tool_if("edit", annotations=MUTATES_REMOTE)
@@ -1356,144 +1430,74 @@ async def edit(
     Use session(action="operation_status" or "operation_result", session_id=handle)
     to check the returned handle. Synchronous mode does not accept operation_id.
     """
-    if not background and operation_id is not None:
-        return domain_text(_invalid_argument_result("operation_id requires background=true."),
-                           "operation_id requires background=true.")
-    if not prompt.strip():
-        return domain_text(_invalid_argument_result("prompt must not be blank."), "Error: prompt must not be blank.")
-    if not image_path.strip():
-        return domain_text(_invalid_argument_result("image_path must not be blank."), "Error: image_path must not be blank.")
-    if not _valid_media_filename(filename):
-        return domain_text(_invalid_argument_result("filename must be a single non-empty file name."),
-                           "Error: filename must be a single non-empty file name.")
-    requested_model = model
-    request_model: str | None = None
-    effective_backend: str | None = None
-    input_artifacts: tuple[Artifact, ...] = ()
-    response = None
-    cleanup_finalized = False
-    progress = MediaGenerationProgress()
+    validation_error = validate_media_generation_options(
+        prompt=prompt,
+        media_type="image",
+        model=model,
+        thinking_level=thinking_level,
+        background=background,
+        operation_id=operation_id,
+        filename=filename,
+        image_path=image_path,
+        require_image_path=True,
+        check_workflow_options=False,
+    )
+    if validation_error is not None:
+        return _reject_skill_media_option(*validation_error)
+
     try:
-        valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
-        if not valid_image:
+        safe_image_path, image_err = _validate_skill_image_input(image_path)
+    except Exception as e:
+        return await _execute_sync_skill_media_validation_failure(
+            e, requested_model=model, media_type="image_edit", cleanup_source="skill_edit", error_label="Edit",
+        )
+    if image_err is not None:
+        return image_err
+
+    if background:
+        try:
+            from .services.background import submit_media
+
+            submission = await submit_media(
+                {
+                    "prompt": prompt, "media_type": "image", "model": model, "thinking_level": thinking_level,
+                    "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
+                    "retain_chat": retain_chat,
+                    "delete_after_seconds": delete_after_seconds, "edit": True,
+                },
+                operation="edit",
+                operation_id=operation_id,
+            )
             return domain_text(
-                _invalid_argument_result(image_error or "Invalid image path."),
-                f"Error: {image_error}",
+                submission,
+                "Media edit submitted." if submission.ok else "Media edit submission failed.",
+                use_result_data=True,
+            )
+        except Exception as e:
+            return await _execute_sync_skill_media_validation_failure(
+                e, requested_model=model, media_type="image_edit", cleanup_source="skill_edit", error_label="Edit",
             )
 
-        if background:
-            from .services.background import submit_media
-            submission = await submit_media({
-                "prompt": prompt, "media_type": "image", "model": model, "thinking_level": thinking_level,
-                "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
-                "timeout_seconds": None, "retain_chat": retain_chat,
-                "delete_after_seconds": delete_after_seconds, "edit": True,
-            }, operation="edit", operation_id=operation_id)
-            return domain_text(submission, "Media edit submitted." if submission.ok else "Media edit submission failed.",
-                               use_result_data=True)
-
-        client = get_gemini_client()
-        await initialize_client()
-        await cleanup_due_remote_chats(client)
-
-        model = _normalize_model(model)
-        media_request = resolve_media_request(model, "image", thinking_level)
-        request_model = media_request["request_model"]
-        effective_backend = media_request["backend_label"]
-        input_artifacts = _skill_input_artifacts(
-            safe_image_path or image_path,
-            requested_model,
-            request_model,
-            effective_backend,
-        )
-
-        effective_timeout = media_timeout("image")
-        with media_timeout_scope(client, effective_timeout):
-            response = await asyncio.wait_for(generate_media_response(
-                client,
-                arguments=dict(prompt=f"Edit this image: {prompt}", files=[safe_image_path], model=request_model,
-                               thinking_level=thinking_level, timeout=effective_timeout),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source="skill_edit",
-                progress=progress,
-            ), timeout=effective_timeout)
-        input_artifacts = _skill_input_artifacts(
-            safe_image_path or image_path,
-            requested_model,
-            request_model,
-            effective_backend,
-            observed_backend=observed_backend_from_response(response),
-            source_chat_id=response_chat_id(response),
-        )
-        saved_media = await _save_generated_media(
-            response, media_type="image", output_dir=output_dir, filename=filename, prompt=prompt,
-            requested_model=requested_model, request_model=request_model, effective_backend=effective_backend,
-            observed_backend=observed_backend_from_response(response), source_chat_id=response_chat_id(response),
-        )
-        data, result = _skill_media_result(
-            response,
-            input_artifacts,
-            requested_model=requested_model,
-            request_model=request_model,
-            effective_backend=effective_backend,
-            media_type="image_edit",
-            saved_media=saved_media,
-        )
-        content = _format_response(
-            response,
-            "image",
-            backend_label=effective_backend,
-            backend_note=media_request["note"],
-        )
-        content = append_artifact_block(content, data.artifacts)
-        if saved_media.lines:
-            content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
-        deferred = data.state == ArtifactState.QUEUED and not retain_chat
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat,
-            delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
-            source="skill_edit" + (":deferred" if deferred else ""),
-        )
-        result = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
-        result = add_media_cleanup_evidence(result, progress, cleanup)
-        finalized = attach_domain_result(content, result, use_result_data=True)
-        cleanup_finalized = True
-        return finalized
-
-    except Exception as e:
-        data = ArtifactResultData(
-            state=ArtifactState.FAILED,
-            requested_model=requested_model,
-            request_model=request_model,
-            effective_backend=effective_backend,
-            input_artifacts=input_artifacts,
-            media_type="image_edit",
-            source_chat_id=progress.last_chat_id,
-        )
-        result = artifact_exception_result(
-            e,
-            data,
-            logger=logger,
-            operation="skill_edit",
-        )
-        result = add_media_cleanup_evidence(result, progress)
-        return attach_domain_result(
-            _error_text(e, "Edit"),
-            result,
-            use_result_data=True,
-        )
-    finally:
-        if response is not None and not cleanup_finalized:
-            try:
-                deferred = is_response_queued(response) and not retain_chat
-                schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=retain_chat,
-                    delete_after_seconds=(1800 if deferred and delete_after_seconds is None else delete_after_seconds),
-                    source="skill_edit:interrupted" + (":deferred" if deferred else ""),
-                )
-            except Exception:
-                logger.exception("Could not persist interrupted compact edit cleanup")
+    return await _execute_sync_skill_media(
+        prompt=prompt,
+        generation_prompt=f"Edit this image: {prompt}",
+        requested_model=model,
+        thinking_level=thinking_level,
+        resolve_media_type="image",
+        artifact_media_type="image_edit",
+        save_media_type="image",
+        format_media_type="image",
+        safe_image_path=safe_image_path,
+        input_artifact_path=safe_image_path or image_path,
+        retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds,
+        output_dir=output_dir,
+        filename=filename,
+        cleanup_source="skill_edit",
+        error_label="Edit",
+        interrupted_log="Could not persist interrupted compact edit cleanup",
+        include_state_notice=False,
+    )
 
 
 async def _session_create(
@@ -1511,11 +1515,9 @@ async def _session_create(
     )
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result))
-    sid = result.data.session_id if result.data is not None else ""
-    normalized_model = result.data.normalized_model if result.data is not None else _normalize_model(model)
-    effective_model = (
-        result.data.effective_model if result.data is not None else resolve_model_name(normalized_model)
-    )
+    sid = result.data.session_id
+    normalized_model = result.data.normalized_model
+    effective_model = result.data.effective_model
     return domain_text(
         result,
         f"Session created: {sid}",
@@ -1523,9 +1525,7 @@ async def _session_create(
             "session_id": sid,
             "model": normalized_model,
             "resolved_model": effective_model,
-            "lifecycle": (
-                result.data.lifecycle if result.data is not None else None
-            ),
+            "lifecycle": result.data.lifecycle,
         },
     )
 
@@ -1543,34 +1543,13 @@ async def _session_send(
             _session_not_found_result(),
             f"SESSION_NOT_FOUND: Invalid session: {session_id}",
         )
-    result = await _chat_service.send_session(
-        SessionMessageRequest(
-            session_id=session_id,
-            message=message or "",
-            files=(safe_image_path,) if safe_image_path else (),
-            learning_mode=learning_mode,
-            thinking_level=thinking_level,
-            prepare_client=True,
-            include_temporary=False,
-            fallback_empty_thinking_level=True,
-            cleanup_strategy=CleanupStrategy.RESPONSE_THEN_SESSION,
-            cleanup_source="skill_session:send",
-        )
-    )
-    if not result.ok or result.data is None:
-        return domain_text(
-            result,
-            (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-             if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
-        )
-    return attach_domain_result(
-        _format_response(result.data.response),
-        result,
-        data={
-            "session_id": session_id,
-            "model": result.data.requested_model,
-            "lifecycle": result.data.lifecycle,
-        },
+    return await _dispatch_skill_session_message(
+        session_id=session_id,
+        message=message or "",
+        files=(safe_image_path,) if safe_image_path else (),
+        learning_mode=learning_mode,
+        thinking_level=thinking_level,
+        cleanup_source="skill_session:send",
     )
 
 
@@ -1591,38 +1570,21 @@ def _session_list() -> list[TextContent]:
             ],
         }
     )
-    if not items:
-        return domain_text(result, "No active sessions", use_result_data=True)
-    return domain_text(result, "\n".join(items), use_result_data=True)
+    return domain_text(result, "\n".join(items) if items else "No active sessions", use_result_data=True)
 
 
 async def _session_reset(session_id: Optional[str], *, reset_all: bool = False) -> list[TextContent]:
     if reset_all:
         reset_result = await reset_client_async()
         if isinstance(reset_result, DomainResult):
-            return domain_text(
-                reset_result,
-                "All sessions reset",
-                use_result_data=True,
-            )
-        return domain_text(
-            DomainResult.success({"scope": "all"}),
-            "All sessions reset",
-            use_result_data=True,
-        )
+            return domain_text(reset_result, "All sessions reset", use_result_data=True)
+        return domain_text(DomainResult.success({"scope": "all"}), "All sessions reset", use_result_data=True)
     if not session_id:
         message = "session_id is required; use action='reset_all'"
-        return domain_text(
-            _invalid_argument_result(message),
-            f"INVALID_ARGUMENT: {message}",
-        )
+        return domain_text(_invalid_argument_result(message), f"INVALID_ARGUMENT: {message}")
     result = await reset_session(session_id)
     if not result.ok:
-        return domain_text(
-            result,
-            (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-             if result.error_code == DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
-        )
+        return _session_failure_text(result, session_id)
     return domain_text(
         result,
         f"Session deleted: {session_id}",
@@ -1653,35 +1615,26 @@ async def session(
     try:
         if action in {"operation_status", "operation_result"}:
             if not session_id or not session_id.strip():
-                return domain_text(_invalid_argument_result("session_id must contain an operation handle."),
-                                   "An operation handle is required.")
-            from .infrastructure.operation_store import OperationStore
-            from .services.operations import OperationService
-            service = OperationService(OperationStore(), get_gemini_client, initialize_client,
-                                       finalize_remote_chat_cleanup)
-            result = await (service.get_status(session_id) if action == "operation_status"
-                            else service.get_result(session_id))
-            if result.data is not None and result.data.operation == "gemini_run_task":
-                from .tools.operations import _present
+                return domain_text(
+                    _invalid_argument_result("session_id must contain an operation handle."),
+                    "An operation handle is required.",
+                )
+            from .tools.operations import read_and_present_operation_result
 
-                return _present(result, include_text=include_text)
-            omitted = False
-            if action == "operation_result" and not include_text:
-                result, omitted = omit_saved_preview(result)
-            data = result.data
-            text = f"Operation {data.operation_id}: {data.state.value}." if result.ok and data else "Operation lookup failed."
-            if data and data.report:
-                text += f"\n\n{data.report}"
-            elif omitted:
-                text += "\nFull result in verified local artifact."
-            content = domain_text(result, text, use_result_data=True)
-            return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
-        valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
-        if not valid_image:
-            return domain_text(
-                _invalid_argument_result(image_error or "Invalid image path."),
-                f"Error: {image_error}",
+            return await read_and_present_operation_result(
+                session_id,
+                status_only=action == "operation_status",
+                include_text=include_text,
+                client_provider=get_gemini_client,
+                client_initializer=initialize_client,
+                cleanup_finalizer=finalize_remote_chat_cleanup,
+                delegate_task_presentation=True,
+                failure_fallback="Operation lookup failed.",
+                omitted_label="result",
             )
+        safe_image_path, image_err = _validate_skill_image_input(image_path)
+        if image_err is not None:
+            return image_err
 
         if action == "create":
             return await _session_create(model, thinking_level, learning_mode)
@@ -1693,11 +1646,7 @@ async def session(
             return await _session_reset(session_id)
         if action == "reset_all":
             return await _session_reset(None, reset_all=True)
-        return domain_text(
-            _invalid_argument_result(f"Unsupported session action: {action}"),
-            "Invalid action",
-        )
-
+        return domain_text(_invalid_argument_result(f"Unsupported session action: {action}"), "Invalid action")
     except Exception as e:
         return exception_text(
             e,
@@ -1717,44 +1666,26 @@ async def prompts(
     """Manage saved prompts."""
     try:
         mgr = get_prompts()
-
         if action == "list":
             items = mgr.list_all()
             if not items:
                 return [TextContent(type="text", text="No prompts")]
-            lines = [f"{i}. {p['name']}" for i, p in enumerate(items, 1)]
-            return [TextContent(type="text", text="\n".join(lines))]
-
-        elif action == "get":
+            return [TextContent(type="text", text="\n".join(f"{i}. {p['name']}" for i, p in enumerate(items, 1)))]
+        if action == "get":
             if not name:
                 return [TextContent(type="text", text="Name required")]
             prompt = mgr.get_by_name(name)
-            if prompt:
-                return [
-                    TextContent(
-                        type="text",
-                        text=f"{prompt['name']}\n---\n{prompt['content']}",
-                    )
-                ]
-            return [TextContent(type="text", text="Not found")]
-
-        elif action == "create":
+            return [TextContent(type="text", text=f"{prompt['name']}\n---\n{prompt['content']}" if prompt else "Not found")]
+        if action == "create":
             if not name or not content:
-                return [
-                    TextContent(type="text", text="Name and content required")
-                ]
+                return [TextContent(type="text", text="Name and content required")]
             mgr.create(name, content, category or "general")
             return [TextContent(type="text", text=f"Created: {name}")]
-
-        elif action == "delete":
+        if action == "delete":
             if not name:
                 return [TextContent(type="text", text="Name required")]
-            if mgr.delete(name):
-                return [TextContent(type="text", text=f"Deleted: {name}")]
-            return [TextContent(type="text", text="Not found")]
-
+            return [TextContent(type="text", text=f"Deleted: {name}" if mgr.delete(name) else "Not found")]
         return [TextContent(type="text", text="Invalid action")]
-
     except Exception as e:
         return _error_text(e, "Prompts")
 
@@ -1769,14 +1700,8 @@ async def cookie(
     try:
         if action == "status":
             status = get_cookie_status()
-            return [
-                TextContent(
-                    type="text",
-                    text=f"Cookie: {'OK' if status.get('has_cookie') else 'Missing'}",
-                )
-            ]
-
-        elif action == "profiles":
+            return [TextContent(type="text", text=f"Cookie: {'OK' if status.get('has_cookie') else 'Missing'}")]
+        if action == "profiles":
             profiles = list_browser_cookie_profiles(browser, validate=True)
             lines = []
             for item in profiles:
@@ -1794,19 +1719,11 @@ async def cookie(
                     f"scheduled_registry_count={item.get('scheduled_registry_count', 'unvalidated')}"
                 )
             return [TextContent(type="text", text="\n".join(lines) or "No profiles")]
-
-        elif action == "get":
+        if action == "get":
             success = get_cookie_from_browser(browser, profile=profile)
             suffix = f" {profile}" if profile else ""
-            return [
-                TextContent(
-                    type="text",
-                    text=f"Cookie{suffix}: {'Loaded' if success else 'Failed'}",
-                )
-            ]
-
+            return [TextContent(type="text", text=f"Cookie{suffix}: {'Loaded' if success else 'Failed'}")]
         return [TextContent(type="text", text="Invalid action")]
-
     except Exception as e:
         return _error_text(e, "Cookie")
 
@@ -1857,7 +1774,6 @@ def _format_response(
 ) -> list[TextContent]:
     """Format Gemini response to TextContent."""
     parts = []
-
     if response.text:
         parts.append(response.text)
 
@@ -1891,10 +1807,7 @@ def _format_response(
 def main() -> None:
     """Run the server."""
     _init_default_prompts()
-
-    # ── 基础设施自动化（AI 不可见）──────────────────────────────
     init_startup_infrastructure()
-
     mcp.run()
 
 

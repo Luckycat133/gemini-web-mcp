@@ -7,6 +7,7 @@ keeping a second copy of request construction, parsing, or persistence.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
@@ -46,7 +47,6 @@ from ..domain import DomainErrorCode, DomainResult, LongOperationData, Operation
 from ..services.search import response_evidence
 from ..services import (
     DEFAULT_MAX_RESULTS,
-    DEFAULT_RESEARCH_TIMEOUT_SECONDS,
     MAX_UNDERSTAND_INPUTS,
     ChatOperationData,
     ChatRequest,
@@ -70,7 +70,6 @@ from ..services import (
     observed_backend_from_response,
 )
 from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
-from ..adapters.artifacts import omit_saved_preview
 from ..tools.utils import parse_response
 
 logger = logging.getLogger(__name__)
@@ -175,9 +174,13 @@ def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
     return message
 
 
+# Gemini appends these interactive suggestion cards after the visible reply.
+_TRAILING_FOLLOW_UPS = re.compile(r'(?:\s*<FollowUp label="[^"]*" query="[^"]*"\s*/>)+\s*$')
+
+
 def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
-    show_session_id: bool = False,
+    show_session_id: bool = False, compact: bool = False,
 ) -> list[TextContent]:
     if not result.ok:
         if session_id is None:
@@ -199,7 +202,6 @@ def _render_ask_response(
         "effective_model": result.data.effective_model,
         "observed_backend": observed_backend_from_response(result.data.response),
         "lifecycle": result.data.lifecycle,
-        "answer": evidence.answer,
         "grounding_state": evidence.grounding_state,
         "sources": evidence.sources,
         "observed_source_count": evidence.observed_source_count,
@@ -208,9 +210,23 @@ def _render_ask_response(
     }
     if session_id is not None:
         data["session_id"] = session_id
-    content = parse_response(result.data.response, model, text_override=display_text)
+    if not compact:
+        data["answer"] = evidence.answer
+    if compact:
+        display_text = _TRAILING_FOLLOW_UPS.sub("", display_text).rstrip()
+        missing_sources = [source.url for source in evidence.sources if source.url not in display_text]
+        if missing_sources:
+            display_text += "\n\nSources:\n" + "\n".join(f"- {url}" for url in missing_sources)
+    content = parse_response(
+        result.data.response, model, text_override=display_text,
+        show_remote_chat_id=not compact or result.data.lifecycle.retain_chat,
+    )
     if show_session_id:
-        content.append(TextContent(type="text", text=f"Session handle: {session_id}"))
+        handle = f"Session handle: {session_id}"
+        if compact:
+            content[0] = content[0].model_copy(update={"text": f"{content[0].text}\n\n{handle}".lstrip()})
+        else:
+            content.append(TextContent(type="text", text=handle))
     return attach_domain_result(content, result, data=data)
 
 
@@ -234,6 +250,17 @@ async def gemini_ask(
     learning_mode (guided_learning/guided, canvas, interactive_quiz/quiz,
     flashcards, practice_test, study_guide).
     """
+    return await _ask_text(
+        prompt, context=context, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, gem_id=gem_id, learning_mode=learning_mode,
+    )
+
+
+async def _ask_text(
+    prompt: str, *, model: str, thinking_level: str, retain_chat: bool,
+    context: str | None = None, delete_after_seconds: int | None = None,
+    gem_id: str | None = None, learning_mode: str | None = None, compact: bool = False,
+) -> list[TextContent]:
     if not prompt.strip():
         return domain_text(
             _invalid_argument("prompt must not be blank."),
@@ -260,7 +287,7 @@ async def gemini_ask(
             include_temporary_argument=False,
         )
     )
-    return _render_ask_response(result, model)
+    return _render_ask_response(result, model, compact=compact)
 
 
 def _render_search_result(data: SearchOperationData) -> list[TextContent]:
@@ -339,14 +366,17 @@ def _render_understand_result(data: UnderstandOperationData) -> list[TextContent
     return [TextContent(type="text", text="\n\n".join(sections))]
 
 
-def _render_understand_response(result: DomainResult[UnderstandOperationData]) -> list[TextContent]:
+def _render_understand_response(
+    result: DomainResult[UnderstandOperationData], *, compact: bool = False,
+) -> list[TextContent]:
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
-    return attach_domain_result(
-        _render_understand_result(result.data),
-        result,
-        use_result_data=True,
-    )
+    content = _render_understand_result(result.data)
+    if compact:
+        data = result.to_dict()["data"]
+        data.pop("analysis", None)
+        return attach_domain_result(content, result, data=data)
+    return attach_domain_result(content, result, use_result_data=True)
 
 
 @mcp.tool(annotations=MUTATES_REMOTE)
@@ -420,13 +450,22 @@ def _render_research_start(data: LongOperationData) -> list[TextContent]:
     return [TextContent(type="text", text="\n".join(sections))]
 
 
+async def _start_research(request: ResearchRequest, *, background: bool) -> DomainResult[LongOperationData]:
+    if not request.query.strip():
+        return DomainResult.input_rejected("query must not be blank.", suggested_action=None)
+    if background:
+        from ..services.background import submit_research
+
+        return await submit_research(request)
+    return await _research_service.start(request)
+
+
 @mcp.tool(annotations=DESTRUCTIVE_REMOTE)
 @domain_error_boundary("gemini_research", logger)
 async def gemini_research(
     query: str = "",
     model: str = "flash",
     thinking_level: str = "standard",
-    timeout_seconds: int = DEFAULT_RESEARCH_TIMEOUT_SECONDS,
     retain_chat: bool = False,
     delete_after_seconds: Optional[int] = None,
     operation_id: Optional[str] = None,
@@ -437,8 +476,7 @@ async def gemini_research(
     """Start AI Plus Deep Research for a durable report from multiple sources.
 
     Runs in background by default. Use action=status/result with the original
-    operation_id after reconnecting. background=false waits for startup. Timeout
-    bounds planning/startup (30s minimum, 120s start cap); the report runs longer.
+    operation_id after reconnecting. background=false waits for startup.
     Optionally supply op_ plus 32 random lowercase hex digits before starting.
     For seven days the same database reuses that handle and its saved settings.
     Recovery confirms the original plan at most once. Without an observed chat
@@ -447,42 +485,26 @@ async def gemini_research(
     For result, include_text=false omits a preview when the verified file is available.
     """
     if action in {"status", "result"}:
-        result: DomainResult[Any]
         if not operation_id or not operation_id.strip():
-            result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "operation_id is required.")
-        else:
-            from ..infrastructure.operation_store import OperationStore
-            from ..services.operations import OperationService
-            service = OperationService(OperationStore(), get_gemini_client, initialize_client,
-                                       finalize_remote_chat_cleanup)
-            result = await (service.get_status(operation_id) if action == "status" else service.get_result(operation_id))
-        omitted = False
-        if action == "result" and not include_text:
-            result, omitted = omit_saved_preview(result)
-        data = result.data
-        text = f"Operation {data.operation_id}: {data.state.value}." if result.ok and data else domain_failure_text(result)
-        if data and data.report:
-            text += f"\n\n{data.report}"
-        elif omitted:
-            text += "\nFull report in verified local artifact."
-        content = domain_text(result, text, use_result_data=True)
-        return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
-    request = ResearchRequest(
-            query=query,
-            model=model,
-            thinking_level=thinking_level,
-            timeout_seconds=timeout_seconds,
-            retain_chat=retain_chat,
-            delete_after_seconds=delete_after_seconds,
-            operation_id=operation_id,
+            invalid_op: DomainResult[Any] = DomainResult.failure(
+                DomainErrorCode.INVALID_ARGUMENT, "operation_id is required.",
+            )
+            return domain_text(invalid_op, domain_failure_text(invalid_op), use_result_data=True)
+        from ..tools.operations import read_and_present_operation_result
+
+        return await read_and_present_operation_result(
+            operation_id,
+            status_only=action == "status",
+            include_text=include_text,
+            client_provider=get_gemini_client,
+            client_initializer=initialize_client,
+            cleanup_finalizer=finalize_remote_chat_cleanup,
+            omitted_label="report",
         )
-    if not query.strip():
-        result = DomainResult.input_rejected("query must not be blank.", suggested_action=None)
-    elif background:
-        from ..services.background import submit_research
-        result = await submit_research(request)
-    else:
-        result = await _research_service.start(request)
+    result = await _start_research(ResearchRequest(
+        query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, operation_id=operation_id,
+    ), background=background)
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
     return attach_domain_result(
@@ -494,30 +516,16 @@ async def gemini_research(
 
 async def _ask_notebook(
     message: str, *, model: str, thinking_level: str, notebook_ids: list[str],
-    timeout_seconds: int, retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
-    wait_seconds: int = 0, ctx: Context | None = None,
+    retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
 ) -> list[TextContent]:
     from ..services.background import submit_notebook_chat
 
     result = await submit_notebook_chat({
         "prompt": message, "model": model, "thinking_level": thinking_level,
-        "notebook_ids": notebook_ids, "timeout_seconds": timeout_seconds,
+        "notebook_ids": notebook_ids,
         "retain_chat": retain_chat, "delete_after_seconds": delete_after_seconds,
     }, operation_id=operation_id)
     handle = result.data.operation_id if result.ok and result.data else None
-    if result.ok and handle and wait_seconds > 0:
-        from ..tools.operations import _present, _service
-
-        service = _service()
-        store = getattr(service, "store", None)
-        if store is not None and store.get(handle) is not None:
-            progress_cb = make_progress_callback(ctx)
-            waited = await (
-                service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
-                if progress_cb is not None
-                else service.get_result(handle, wait_seconds=wait_seconds)
-            )
-            return _present(waited, include_text=True)
     text = f"Notebook chat accepted. Operation handle: {handle}" if result.ok and handle else domain_failure_text(result)
     return domain_text(result, text, use_result_data=True)
 
@@ -531,7 +539,7 @@ async def _ask_session(
     message: str, *, session_id: str | None, model: str, thinking_level: str,
     retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
     gem_id: str | None = None, learning_mode: str | None = None,
-    files: tuple[str, ...] = (),
+    files: tuple[str, ...] = (), compact: bool = False,
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -559,7 +567,7 @@ async def _ask_session(
         # caller even if sending fails after creating the session.
         result = result_from_exception(error, logger=logger, operation="gemini_ask")
     display_model = result.data.requested_model if result.data is not None else model
-    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created)
+    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created, compact=compact)
 
 
 async def _handle_research_report_action(
@@ -581,8 +589,6 @@ async def _handle_research_report_action(
     from ..tools.research import (
         _create_research_report_artifact,
         _fetch_deep_research_immersive_report,
-        _format_research_report_actions,
-        _format_research_report_artifact,
         _research_artifact_kind,
         _research_report_actions_payload,
     )
@@ -600,7 +606,7 @@ async def _handle_research_report_action(
             unavailable,
             domain_failure_text(unavailable)
             if not unavailable.ok
-            else "No verified local report is available yet; fetch the completed operation result first.",
+            else f"Report unavailable. Use get-operation with operation_id={operation_id}.",
             use_result_data=True,
         )
     if not source.account_matches():
@@ -614,7 +620,9 @@ async def _handle_research_report_action(
         if source.operation_id:
             payload.update(operation_id=source.operation_id, report_source="verified_local_artifact")
         result = DomainResult.success(payload, verification_status="research_artifact_verified")
-        return domain_text(result, _format_research_report_actions(payload), use_result_data=True)
+        actions = ", ".join(f"`{action['type']}`" for action in payload["actions"])
+        return domain_text(result, f"Local report actions for operation_id={operation_id}: {actions}.",
+                           use_result_data=True)
     chat_id = source.chat_id
     try:
         artifact = _create_research_report_artifact(
@@ -678,11 +686,10 @@ async def _handle_research_report_action(
     )
     save_failures = ("post_write_verification",) if typed_artifact.state == ArtifactState.FAILED else ()
     artifact_domain_result = artifact_result(data, save_failures=save_failures)
-    text = _format_research_report_artifact(artifact)
-    if typed_artifact.state == ArtifactState.FAILED:
-        text = f"Research report artifact could not be verified.\n\n{text}"
-    content = append_artifact_block([TextContent(type="text", text=text)], data.artifacts)
-    return attach_domain_result(content, artifact_domain_result, use_result_data=True)
+    text = (f"Saved research {report_action} from operation_id={operation_id}."
+            if artifact_domain_result.ok else domain_failure_text(artifact_domain_result))
+    content = domain_text(artifact_domain_result, text, use_result_data=True)
+    return append_artifact_block(content, data.artifacts, compact=True)
 
 
 _LEAN_MODEL = Literal["hydrogen", "neon", "carbon", "auto"]
@@ -716,7 +723,7 @@ def _normalize_understand_inputs(items: list[str | UnderstandInput]) -> tuple[Un
 
 
 def register_lean_assist_tools(server: MCPServer) -> None:
-    @server.tool(name="ask-gemini", annotations=MUTATES_REMOTE)
+    @server.tool(name="ask-gemini", annotations=MUTATES_REMOTE, structured_output=False)
     @domain_error_boundary("ask-gemini", logger)
     async def ask_gemini(
         prompt: str,
@@ -734,7 +741,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         Defaults to model="hydrogen" and thinking_level="medium". Pass `inputs`
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
-        pass only `session_id` on follow-ups. Chats auto-clean unless `retain_chat=true`.
+        use `session_id` on follow-ups. Chat waits for Gemini; Notebook Chat returns
+        an operation handle. Chats auto-clean unless `retain_chat=true`.
         """
         cleaned_inputs = inputs or None
         in_session = start_session or session_id is not None
@@ -783,7 +791,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 retain_chat=retain_chat,
                 delete_after_seconds=None,
                 recover_only=False,
-                files=tuple(session_files),
+                files=tuple(session_files), compact=True,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -800,7 +808,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 )
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-            return _render_understand_response(understand_result)
+            return _render_understand_response(understand_result, compact=True)
 
         if notebook_ids:
             response = await _ask_notebook(
@@ -808,25 +816,23 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 model=resolved_model,
                 thinking_level=resolved_thinking,
                 notebook_ids=notebook_ids,
-                timeout_seconds=600,
                 retain_chat=bool(retain_chat),
                 delete_after_seconds=None,
                 operation_id=None,
-                wait_seconds=240,
-                ctx=ctx,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
 
-        response = await gemini_ask(
-            prompt, None, resolved_model, resolved_thinking, retain_chat=bool(retain_chat),
+        response = await _ask_text(
+            prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
+            compact=True,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
         return response
 
     from ..services.operations import MAX_RESULT_WAIT_SECONDS
 
-    @server.tool(name="run-research", annotations=DESTRUCTIVE_REMOTE)
+    @server.tool(name="run-research", annotations=DESTRUCTIVE_REMOTE, structured_output=False)
     async def run_research(
         query: str = "",
         model: _LEAN_MODEL = "hydrogen",
@@ -836,15 +842,14 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             "list_actions", "webpage", "infographic", "quiz", "flashcards", "audio_overview", "custom_app",
         ] | None = None,
         output_dir: str = "generated_media/research_artifacts",
-        timeout_seconds: int = DEFAULT_RESEARCH_TIMEOUT_SECONDS,
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 240,
+        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:
         """Start Deep Research and wait for the report (or derive artifacts from operation_id).
 
-        Pass `query` to run Deep Research (waits up to 240s with progress updates;
-        `wait_seconds=0` returns handle immediately; resume via `get-operation`).
+        Pass `query` to start Deep Research and get its operation handle.
+        Use `wait_seconds` to observe this operation or resume via `get-operation`.
         Pass `operation_id` + `report_action` (with blank query) to list or create derivatives.
         """
         if report_action is not None:
@@ -861,27 +866,32 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             )
         if output_dir != "generated_media/research_artifacts":
             return _reject_ask("output_dir only applies when report_action is set.")
-        started = await gemini_research(
-            query, model, thinking_level, timeout_seconds, retain_chat, None, operation_id,
-        )
-        if wait_seconds > 0 and started:
-            meta = getattr(started[0], "meta", None)
-            domain_res = meta.get("domain_result") if isinstance(meta, dict) else None
-            handle = (domain_res.get("data") or {}).get("operation_id") if isinstance(domain_res, dict) else None
-            if isinstance(handle, str) and handle:
-                from ..tools.operations import _present, _service
+        started = await _start_research(ResearchRequest(
+            query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
+            operation_id=operation_id,
+        ), background=True)
+        data = started.data
+        handle = data.operation_id if data is not None else None
+        if not started.ok or data is None:
+            text = domain_failure_text(started)
+            if handle and data is not None:
+                text += f"\nOperation {handle}: {data.state.value}."
+            return domain_text(started, text, use_result_data=True)
+        if wait_seconds > 0 and handle:
+            from ..tools.operations import _present, _service
 
-                service = _service()
-                store = getattr(service, "store", None)
-                if store is not None and store.get(handle) is not None:
-                    progress_cb = make_progress_callback(ctx)
-                    waited = await (
-                        service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
-                        if progress_cb is not None
-                        else service.get_result(handle, wait_seconds=wait_seconds)
-                    )
-                    return _present(waited, include_text=True)
-        return started
+            service = _service()
+            store = getattr(service, "store", None)
+            if store is not None and store.get(handle) is not None:
+                progress_cb = make_progress_callback(ctx)
+                waited = await (
+                    service.get_result(handle, wait_seconds=wait_seconds, on_progress=progress_cb)
+                    if progress_cb is not None
+                    else service.get_result(handle, wait_seconds=wait_seconds)
+                )
+                return _present(waited, include_text=True, compact=True)
+        text = f"Operation {handle}: {data.state.value}." if handle else f"Deep Research: {data.state.value}."
+        return domain_text(started, text, use_result_data=True)
 
 
 def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) -> None:
@@ -892,7 +902,7 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
         @domain_error_boundary("gemini_ask", logger)
         async def ask_with_notebooks(
             prompt: str, context: str | None = None, model: str = "flash", thinking_level: str = "standard",
-            notebook_ids: list[str] | None = None, timeout_seconds: int = 600,
+            notebook_ids: list[str] | None = None,
             retain_chat: bool = False, delete_after_seconds: int | None = None,
             operation_id: str | None = None,
         ) -> list[TextContent]:
@@ -907,7 +917,7 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
             if notebook_ids:
                 return await _ask_notebook(
                     _compose_ask_message(prompt, context), model=model, thinking_level=thinking_level,
-                    notebook_ids=notebook_ids, timeout_seconds=timeout_seconds, retain_chat=retain_chat,
+                    notebook_ids=notebook_ids, retain_chat=retain_chat,
                     delete_after_seconds=delete_after_seconds, operation_id=operation_id,
                 )
             if operation_id is not None:
