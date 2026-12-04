@@ -89,7 +89,7 @@ class _FakeMediaClient:
     """模拟 Gemini 客户端，捕获 generate_content 入参并控制返回值/异常。
 
     与 _FakeChatClient / _FakeFileClient 不同：media 全用关键字传参，
-    且需要可控的 timeout / watchdog_timeout 属性以验证 _set_client_timeouts。
+    保留可控的 timeout / watchdog_timeout 属性以核对并发调用不会改动客户端默认设置。
     """
 
     def __init__(self, *, response_text="done", images=None, videos=None,
@@ -115,7 +115,7 @@ class _FakeMediaClient:
 
     async def generate_content(self, **kwargs):
         self.captured_generate_kwargs = dict(kwargs)
-        # 捕获调用期间的 client.timeout（验证 _set_client_timeouts 写回）
+        # 捕获调用期间未改写的客户端默认值。
         self.captured_generate_during_timeout = self.timeout
         if self._raise_exc is not None:
             raise self._raise_exc
@@ -196,9 +196,9 @@ def test_media_response_interruption_persists_cleanup(monkeypatch, failure):
     else:
         with pytest.raises(Exception):
             asyncio.run(run())
-    assert scheduled == [("c_media1", {"retain_chat": False, "delete_after_seconds": 1800,
+    assert scheduled == [("c_media1", {"retain_chat": True, "delete_after_seconds": None,
                                        "source": "gemini_generate_media:image:in_progress"}),
-                         ("c_media1", {"retain_chat": False, "delete_after_seconds": None,
+                         ("c_media1", {"retain_chat": True, "delete_after_seconds": None,
                                        "source": "gemini_generate_media:image:interrupted"})]
 
 
@@ -217,9 +217,9 @@ def test_queued_media_interruption_preserves_existing_grace(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(_call_tool(mcp, "gemini_generate_media", prompt="x", media_type="video"))
-    assert scheduled == [{"retain_chat": False, "delete_after_seconds": 1800,
+    assert scheduled == [{"retain_chat": True, "delete_after_seconds": None,
                           "source": "gemini_generate_media:video:in_progress"},
-                         {"retain_chat": False, "delete_after_seconds": 1800,
+                         {"retain_chat": True, "delete_after_seconds": None,
                           "source": "gemini_generate_media:video:interrupted:deferred"}]
 
 
@@ -323,7 +323,7 @@ def test_generate_media_passes_all_fields_to_generate_content(monkeypatch):
     assert kwargs["files"] is None
     assert kwargs["model"] == "gemini-3-flash"  # Explicit compatibility default selector.
     assert kwargs["thinking_level"] == "extended"
-    assert kwargs["timeout"] == 180  # image 默认
+    assert kwargs["timeout"] == 0
 
 
 def test_generate_media_passes_safe_image_path_as_files(monkeypatch, tmp_path):
@@ -362,150 +362,18 @@ def test_generate_media_calls_cleanup_due_remote_chats_with_client(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# C. timeout 计算
+# C. Generation wait policy
 # ---------------------------------------------------------------------------
 
 
-def test_generate_media_image_default_timeout_180(monkeypatch):
-    """image + timeout_seconds=None → timeout=180。"""
-    client = _FakeMediaClient()
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image")
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 180
-
-
-def test_generate_media_music_default_timeout_600(monkeypatch):
-    """music + timeout_seconds=None → timeout=600。"""
-    client = _FakeMediaClient()
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="music")
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 600
-
-
-def test_generate_media_video_default_timeout_600(monkeypatch):
-    """video + timeout_seconds=None → timeout=600。"""
-    client = _FakeMediaClient()
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="video")
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 600
-
-
-def test_generate_media_explicit_timeout_overrides_default(monkeypatch):
-    """timeout_seconds=42 → timeout=42（任意 media_type）。"""
-    client = _FakeMediaClient()
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image",
-                                timeout_seconds=42)
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 42
-
-
-@pytest.mark.parametrize("bad_value", [0, -5])
-def test_generate_media_zero_or_negative_timeout_falls_back_to_default(monkeypatch, bad_value):
-    """timeout_seconds<=0 → 用默认值（image=180）。
-
-    _media_timeout 的守卫是 `if timeout_seconds and timeout_seconds > 0`，
-    故 0 和负数都回退到默认。
-    """
-    client = _FakeMediaClient()
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image",
-                                timeout_seconds=bad_value)
-
-    asyncio.run(run())
-    assert client.captured_generate_kwargs["timeout"] == 180
-
-
-# ---------------------------------------------------------------------------
-# D. client.timeout / watchdog_timeout 临时调整
-# ---------------------------------------------------------------------------
-
-
-def test_generate_media_sets_and_restores_client_timeouts(monkeypatch):
-    """请求期间 client.timeout 提升到 max(previous, requested)；返回后恢复。"""
+@pytest.mark.parametrize("media_type", ["image", "music", "video"])
+def test_generate_media_has_no_execution_deadline(monkeypatch, media_type):
     client = _FakeMediaClient(timeout=100.0, watchdog_timeout=200.0)
     _patch_media_env(monkeypatch, client)
+    asyncio.run(_call_tool(_make_mcp(), "gemini_generate_media", prompt="x", media_type=media_type))
 
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image",
-                                timeout_seconds=300)
-
-    asyncio.run(run())
-    # 调用期间被提升到 300
-    assert client.captured_generate_during_timeout == 300.0
-    # 返回后恢复原值
-    assert client.timeout == 100.0
-    assert client.watchdog_timeout == 200.0
-
-
-def test_generate_media_restores_timeouts_even_on_exception(monkeypatch):
-    """异常分支 finally 块仍 restore client.timeout。"""
-    client = _FakeMediaClient(timeout=100.0, watchdog_timeout=200.0,
-                              raise_exc=RuntimeError("boom"))
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image",
-                                timeout_seconds=300)
-
-    asyncio.run(run())
-    assert client.timeout == 100.0
-    assert client.watchdog_timeout == 200.0
-
-
-def test_generate_media_restores_timeouts_on_timeout_exception(monkeypatch):
-    """asyncio.TimeoutError 分支 finally 块也 restore。"""
-    client = _FakeMediaClient(timeout=100.0, watchdog_timeout=200.0,
-                              raise_exc=asyncio.TimeoutError())
-    _patch_media_env(monkeypatch, client)
-
-    mcp = _make_mcp()
-
-    async def run():
-        return await _call_tool(mcp, "gemini_generate_media",
-                                prompt="x", media_type="image",
-                                timeout_seconds=300)
-
-    asyncio.run(run())
-    assert client.timeout == 100.0
+    assert client.captured_generate_kwargs["timeout"] == 0
+    assert client.captured_generate_during_timeout == client.timeout == 100.0
     assert client.watchdog_timeout == 200.0
 
 
@@ -621,7 +489,7 @@ def test_generate_media_video_text_only_reports_missing_video(monkeypatch):
 
 
 def test_generate_media_timeout_returns_timeout_message_with_backend(monkeypatch):
-    """asyncio.TimeoutError → 返回含后端标签 + '生成超时' + '可增大 timeout_seconds'。"""
+    """An upstream timeout retains the backend and structured error."""
     client = _FakeMediaClient(raise_exc=asyncio.TimeoutError())
     _patch_media_env(monkeypatch, client)
 
@@ -634,8 +502,8 @@ def test_generate_media_timeout_returns_timeout_message_with_backend(monkeypatch
     result = asyncio.run(run())
     text = result[0].text
     assert "后端: Gemini Web image mode" in text
-    assert "❌ image 生成超时: 180s" in text
-    assert "可增大 timeout_seconds" in text
+    assert "❌ image 生成失败" in text
+    assert "timeout_seconds" not in text
     domain = result[0].meta["domain_result"]
     assert domain["error"]["code"] == "TIMED_OUT"
     assert domain["data"]["state"] == "failed"
@@ -762,8 +630,8 @@ def test_generate_media_queued_response_is_not_reported_as_empty(monkeypatch):
     assert domain["ok"] is True
     assert domain["data"]["state"] == "queued"
     assert domain["meta"]["operation_state"] == "queued"
-    assert scheduled[0]["retain_chat"] is False
-    assert scheduled[0]["delete_after_seconds"] == 1800
+    assert scheduled[0]["retain_chat"] is True
+    assert scheduled[0]["delete_after_seconds"] is None
     assert scheduled[0]["source"].endswith(":deferred")
 
 
@@ -782,7 +650,7 @@ def test_empty_media_response_does_not_implicitly_retain_chat(monkeypatch):
     assert scheduled[0]["delete_after_seconds"] is None
 
 
-def test_queued_media_honors_explicit_cleanup_delay(monkeypatch):
+def test_queued_media_stays_retained_with_explicit_cleanup_delay(monkeypatch):
     client = _FakeMediaClient(response_status="processing")
     scheduled = []
     _patch_media_env(monkeypatch, client, captured_schedule=scheduled)
@@ -792,7 +660,7 @@ def test_queued_media_honors_explicit_cleanup_delay(monkeypatch):
         return await _call_tool(mcp, "gemini_generate_media", prompt="x", media_type="video", delete_after_seconds=65)
 
     asyncio.run(run())
-    assert scheduled[0]["retain_chat"] is False
+    assert scheduled[0]["retain_chat"] is True
     assert scheduled[0]["delete_after_seconds"] == 65
     assert scheduled[0]["source"].endswith(":deferred")
 
@@ -1257,7 +1125,8 @@ def test_generate_media_save_failure_returns_remote_artifact_with_partial_warnin
         mp3_url="https://cdn.example.test/remote.mp3",
     )
     client = _FakeMediaClient(response_text="done", media=[media])
-    _patch_media_env(monkeypatch, client)
+    scheduled = []
+    _patch_media_env(monkeypatch, client, captured_schedule=scheduled)
     mcp = _make_mcp()
 
     async def run():
@@ -1271,6 +1140,7 @@ def test_generate_media_save_failure_returns_remote_artifact_with_partial_warnin
     assert domain["data"]["artifacts"][0]["uri"] == "https://cdn.example.test/remote.mp3"
     assert domain["warnings"][0]["code"] == "ARTIFACT_SAVE_PARTIAL"
     assert "Local artifact save was incomplete" in result[0].text
+    assert scheduled[0]["retain_chat"] is True
 
 
 def test_generate_media_empty_save_result_is_explicit_save_failure(monkeypatch):

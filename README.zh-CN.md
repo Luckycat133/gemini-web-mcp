@@ -348,9 +348,6 @@ Gemini Web `学习辅导` 输入模式。
 - `gemini_list_public_links`: 列出“你的公开链接”页面返回的公开链接
 - `gemini_get_usage_limits`: 读取用量限额页面的限额/模型状态结构
 - `gemini_list_library_capabilities`: 列出 Library 页面暴露的本地化能力/模板条目
-- `gemini_list_notebooks`: 列出原生 Gemini Web Notebooks
-- `gemini_list_notebook_chats`: 列出某个原生 Gemini Web Notebook 下的历史对话
-- `gemini_move_chat_to_notebook`: 将对话移动到原生 Gemini Web Notebook，并通过回读校验
 - `gemini_list_scheduled_actions`: 只读列出“定时操作”页面返回的任务条目
 - `gemini_get_scheduled_action`: 按 ID 只读获取单个“定时操作”，用于创建后或已知 ID 的二次校验
 - `gemini_create_scheduled_action`: 创建每天固定小时触发的“定时操作”
