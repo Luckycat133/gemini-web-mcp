@@ -152,9 +152,9 @@
 
 | # | 步骤 | 预期 |
 |---|---|---|
-| 5.1 | `gemini_deep_research(query="2026 年大模型发展趋势", model="flash", timeout_seconds=600)` | 走 `_run_native_deep_research` 路径，返回报告，含 `# Deep Research` 标题、`请求模型` 字段、引用来源 `[cite: N]` |
+| 5.1 | `gemini_deep_research(query="2026 年大模型发展趋势", model="flash", wait_for_completion=true)` | 走 `_run_native_deep_research` 路径，返回报告，含 `# Deep Research` 标题、`请求模型` 字段、引用来源 `[cite: N]` |
 | 5.2 | 用 `model="pro"` 重复 | 走 native 路径；如果 `gemini-webapi` 不支持，回落到 `_run_fallback_deep_research`，返回里会写 "当前 gemini-webapi 客户端没有暴露完整研究轮询 API" |
-| 5.3 | 故意设 `timeout_seconds=30` | 返回 `❌ Deep Research 超时（30秒）`，**不能把 start message 当成最终报告**返回（`test_deep_research_timeout_does_not_present_start_message_as_report` 验了形状） |
+| 5.3 | 用 `run-research` 拿到句柄，再用 `get-operation(wait_seconds=1)` 读取进行中的研究 | 短查询到期仍返回同一个 `operation_id`，启动消息不当作最终报告 |
 | 5.4 | `wait_for_completion=false, retain_chat=true` | 不调用 wait；按观察返回 `accepted` 或 `running`，并保留已观察到的 research/chat ID 和 continuation 状态 |
 | 5.5 | 完成后调 `gemini_list_research_report_actions(chat_id=<上一步 cid>)` | 列出 webpage / infographic / quiz / flashcards / audio_overview / custom_app 等动作 |
 | 5.6 | `gemini_create_from_research_report(chat_id, artifact_type="webpage", output_dir=/tmp/dr-test)` | 在 output_dir 生成 HTML，HTML 含报告正文和来源链接，`rel="noopener noreferrer"` |
