@@ -11,8 +11,9 @@ from typing import Any
 from gemini_webapi.constants import GRPC
 from gemini_webapi.types import RPCData
 
-from ..client_manager import ClientRateLimited
+from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
 from ..domain import DomainErrorCode, DomainResult, result_from_exception
+from .resilience import try_auto_refresh_auth
 
 logger = logging.getLogger(__name__)
 
@@ -240,13 +241,25 @@ async def fetch_initialized_quota_summary(
 ) -> DomainResult[dict[str, Any]]:
     try:
         try:
-            await client_initializer()
-        except ClientRateLimited as error:
-            delay = error.retry_after_seconds
-            if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
+            try:
+                await client_initializer()
+            except ClientRateLimited as error:
+                delay = error.retry_after_seconds
+                if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
+                    raise
+                await asyncio.sleep(delay)
+                await client_initializer()
+        except Exception as error:
+            if not await try_auto_refresh_auth(error):
                 raise
-            await asyncio.sleep(delay)
-            await client_initializer()
-        return await fetch_quota_summary(client_provider())
+        result = await fetch_quota_summary(client_provider())
+        if (
+            not result.ok
+            and result.error is not None
+            and result.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
+            and await try_auto_refresh_auth(ClientAuthenticationRequired(result.error.message))
+        ):
+            result = await fetch_quota_summary(client_provider())
+        return result
     except Exception as error:
         return result_from_exception(error, logger=logger, operation="check_quota")

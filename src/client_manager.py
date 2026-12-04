@@ -481,17 +481,20 @@ class ClientManager:
             logger.info("正在调用 client.init()...")
             from gemini_webapi.exceptions import AuthError
 
+            cookie_source = ""
+            if COOKIE_MANAGER_AVAILABLE:
+                try:
+                    cookie_info = get_cookie_manager().get_cookie()
+                    cookie_source = str(getattr(cookie_info, "source", "") or "")
+                except Exception:
+                    cookie_source = ""
+            using_browser_session = cookie_source.startswith(("browser_", "browser_worker"))
             raw_auto_refresh = os.environ.get("GEMINI_AUTO_REFRESH")
-            if raw_auto_refresh is None:
-                cookie_source = ""
-                if COOKIE_MANAGER_AVAILABLE:
-                    try:
-                        cookie_info = get_cookie_manager().get_cookie()
-                        cookie_source = str(getattr(cookie_info, "source", "") or "")
-                    except Exception:
-                        cookie_source = ""
-                using_browser_session = cookie_source.startswith(("browser_", "browser_worker"))
-                auto_refresh_enabled = not using_browser_session
+            if using_browser_session:
+                # Never call RotateCookies outside the browser on a browser-borrowed session.
+                auto_refresh_enabled = False
+            elif raw_auto_refresh is None:
+                auto_refresh_enabled = True
             else:
                 auto_refresh_enabled = raw_auto_refresh.lower() == "true"
 

@@ -898,3 +898,27 @@ def test_browser_refresh_rate_limit_does_not_expire_or_clear_original_account(mo
     cm.update_cookie.assert_not_called()
     assert os.environ["GEMINI_PSID"] == "synthetic-bound"
     client.generate_content.assert_not_called()
+
+
+def test_browser_cookie_session_forces_auto_refresh_off_even_when_env_true(monkeypatch):
+    from src.cookie_manager import CookieManager
+
+    monkeypatch.setenv("GEMINI_AUTO_REFRESH", "true")
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-browser")
+    cm = CookieManager(auto_refresh=False)
+    cm.update_cookie("synthetic-browser", "ts", source="browser_chrome:Default", notify=False)
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+    seen = {}
+
+    class FakeClient:
+        account_status = None
+        async def init(self, **kwargs):
+            seen.update(kwargs)
+        async def close(self):
+            pass
+
+    mgr = ClientManager()
+    mgr._client = FakeClient()
+    asyncio.run(mgr.initialize())
+    assert seen["auto_refresh"] is False
