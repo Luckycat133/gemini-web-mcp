@@ -1328,3 +1328,95 @@ def test_native_research_plan_and_confirmation_are_distinct_turns(monkeypatch):
         await client.start_deep_research(plan, chat=chat)
     asyncio.run(run())
     assert prompts == ["synthetic", "Start research"]
+
+
+def test_inject_web_request_options_apply_no_hang_slots():
+    # Hydrogen medium -> inner[49]=40; Hydrogen high -> preserves high thinking (slot 49 unset)
+    hyd_med = [None] * 81
+    hyd_med[79] = 1
+    hyd_med[80] = 1
+    out_med = _parse_inner(inject_web_request_options(
+        _make_request_data(hyd_med),
+        WebRequestOptions(thinking_mode_id=1, thinking_level_id=1, apply_no_hang=True),
+    ))
+    assert out_med[49] == 40
+
+    hyd_high = [None] * 81
+    hyd_high[79] = 1
+    hyd_high[80] = 2
+    out_high = _parse_inner(inject_web_request_options(
+        _make_request_data(hyd_high),
+        WebRequestOptions(thinking_mode_id=1, thinking_level_id=2, apply_no_hang=True),
+    ))
+    assert out_high[49] is None
+
+    # Neon (mode 3) -> inner[49]=40 across all thinking levels
+    neon_high = [None] * 81
+    neon_high[79] = 3
+    neon_high[80] = 2
+    out_neon = _parse_inner(inject_web_request_options(
+        _make_request_data(neon_high),
+        WebRequestOptions(thinking_mode_id=3, thinking_level_id=2, apply_no_hang=True),
+    ))
+    assert out_neon[49] == 40
+
+    # Carbon / Argon (mode 8) -> full 99-slot layout with inner[49]=40
+    carbon = [None] * 81
+    carbon[79] = 8
+    carbon[80] = 4
+    out_carbon = _parse_inner(inject_web_request_options(
+        _make_request_data(carbon),
+        WebRequestOptions(thinking_mode_id=8, thinking_level_id=4, apply_no_hang=True),
+    ))
+    assert len(out_carbon) == 99
+    assert out_carbon[6] == [1]
+    assert out_carbon[30] == []
+    assert out_carbon[49] == 40
+    assert out_carbon[68] == 2
+    assert (out_carbon[83], out_carbon[91], out_carbon[96], out_carbon[98]) == (1, 1, 1, 1)
+
+    # Media tool value in inner[49] must never be overwritten
+    media_inner = [None] * 81
+    media_inner[79] = 1
+    media_inner[49] = 14
+    out_media = _parse_inner(inject_web_request_options(
+        _make_request_data(media_inner),
+        WebRequestOptions(thinking_mode_id=1, thinking_level_id=1, apply_no_hang=True),
+    ))
+    assert out_media[49] == 14
+
+
+def test_thinking_client_generate_enables_no_hang_only_for_paid_tiers(monkeypatch):
+    from unittest.mock import AsyncMock
+    from gemini_webapi.types import AvailableModel, Candidate, ModelOutput
+
+    observed_no_hang: list[bool | None] = []
+
+    async def fake_super_generate(_self, *_args, **_kwargs):
+        req = _web_request.get()
+        observed_no_hang.append(req.apply_no_hang if req else None)
+        yield ModelOutput(metadata=["c_paid", "r_p", "rc_p"], candidates=[Candidate(rcid="rc_p", text="ok")])
+
+    monkeypatch.setattr(GeminiClient, "_generate", fake_super_generate)
+    monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
+    client = ThinkingLevelGeminiClient()
+    client._model_registry = {
+        "flash": AvailableModel(model_id="flash", model_name="gemini-flash", display_name="4 Hydrogen", description="", capacity=1),
+        "auto": AvailableModel(model_id="auto", model_name="gemini-auto", display_name="Auto", description="", capacity=1),
+    }
+    client._running = True
+    client.account_status = client.account_status.AVAILABLE
+
+    async def _run():
+        client._usage_info = {"tier": {"id": 2, "label": "PRO"}}
+        async for _ in client.generate_content_stream("hi", model="gemini-flash"):
+            pass
+        with client.no_hang_scope():
+            async for _ in client.generate_content_stream("hi", model="gemini-flash"):
+                pass
+            client._usage_info = {"tier": {"id": 1, "label": "FREE"}}
+            async for _ in client.generate_content_stream("hi", model="gemini-auto"):
+                pass
+
+    asyncio.run(_run())
+    assert observed_no_hang == [None, True, None]

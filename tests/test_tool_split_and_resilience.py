@@ -455,8 +455,12 @@ def test_check_quota_tool_formats_exact_5h_and_weekly_credits_and_reset_times(mo
     assert "ULTRA" in text
     assert "46,135 / 48,000 credits remaining" in text
     assert "891,892 / 967,680 credits remaining" in text
-    assert "4% used" in text
-    assert "7.8% used" in text
+    assert "resets:" in text
+    assert "% used" not in text
+    assert res.structured_content is None
+    windows = res.content[0].meta["domain_result"]["data"]
+    assert windows["current_5h"]["usage_percentage"] == 4
+    assert windows["weekly"]["usage_percentage"] == 7.8
 
 
 def test_task_auto_approval_defaults_on_and_honors_explicit_opt_out(monkeypatch):
@@ -569,3 +573,43 @@ def test_lean_generate_music_uses_standard_native_thinking_level(monkeypatch):
     assert captured[0]["thinking_level"] == "standard"
     assert captured[0]["music_duration"] == "short"
     assert captured[0]["music_vocals"] == "instrumental"
+
+
+def test_try_auto_refresh_auth_clears_stale_browser_psid_and_reloads(monkeypatch):
+    import os
+    from src import client_manager, client_wrapper
+    from src.cookie_manager import CookieManager
+    from src.services.resilience import try_auto_refresh_auth
+
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    cm = CookieManager(auto_refresh=False)
+    cm.update_cookie("stale-browser-psid", "stale-ts", source="browser_chrome:Default", notify=False)
+    monkeypatch.setenv("GEMINI_PSID", "stale-browser-psid")
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(client_manager, "invalidate_verified_browser_session_cache", lambda: None)
+    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+
+    fake_mgr = SimpleNamespace(browser_auth_reason="BROWSER_COOKIE_AUTH_REJECTED", _browser_retry_at=999999.0)
+    monkeypatch.setattr(client_wrapper, "_client_manager", fake_mgr)
+    monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+
+    saw_cleared_psid = []
+
+    def fake_ensure_web_cookie():
+        saw_cleared_psid.append(("GEMINI_PSID" not in os.environ, fake_mgr.browser_auth_reason, fake_mgr._browser_retry_at))
+        os.environ["GEMINI_PSID"] = "fresh-browser-psid"
+
+    monkeypatch.setattr(client_wrapper, "ensure_web_cookie", fake_ensure_web_cookie)
+
+    recovered = asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired")))
+    assert recovered is True
+    assert saw_cleared_psid == [(True, None, 0.0)]
+    assert os.environ["GEMINI_PSID"] == "fresh-browser-psid"
+
+    # Manual credentials must never be cleared or clobbered.
+    cm.update_cookie("manual-psid", "", source="manual", notify=False)
+    monkeypatch.setenv("GEMINI_PSID", "manual-psid")
+    assert asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired"))) is False
+    assert os.environ["GEMINI_PSID"] == "manual-psid"

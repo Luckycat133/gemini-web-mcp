@@ -7,7 +7,7 @@
   / `parse_response` / `get_stream_text_piece`：零直接覆盖
 - `constants.resolve_model_name` / `normalize_model_alias` / `resolve_media_request`
   / `describe_model_name` / `supported_learning_modes`：纯查表函数零覆盖
-- `media._safe_media_filename` / `_media_timeout` / `media_timeout_scope`
+- `media._safe_media_filename`
   / `_prepend_backend_note` / `_media_from_music_card`：边界行为覆盖
 - `file._validate_url`：4 分支纯函数零覆盖；`_validate_file_path`：纯转发壳
 
@@ -28,11 +28,9 @@ from src.constants import (
 from src.tools.file import _validate_file_path, _validate_url
 from src.tools.media import (
     _media_from_music_card,
-    _media_timeout,
     _prepend_backend_note,
     _safe_media_filename,
 )
-from src.services.media_generation import media_timeout_scope
 from src.tools.utils import (
     extract_remote_chat_id,
     get_stream_text_piece,
@@ -461,64 +459,6 @@ def test_safe_media_filename_empty_prompt_falls_back_to_media_type():
     assert _safe_media_filename("", "music") == "music"
     assert _safe_media_filename("   ", "music") == "music"
     assert _safe_media_filename("...___", "image") == "image"
-
-
-# ---------------------------------------------------------------------------
-# media._media_timeout
-# ---------------------------------------------------------------------------
-
-
-def test_media_timeout_explicit_positive_overrides_default():
-    """显式正值 → 直接返回。"""
-    assert _media_timeout("image", 42) == 42
-    assert _media_timeout("music", 999) == 999
-
-
-def test_media_timeout_image_default_180():
-    """image + 无显式值 → 180。"""
-    assert _media_timeout("image", None) == 180
-    assert _media_timeout("image", 0) == 180
-    assert _media_timeout("image", -5) == 180
-
-
-def test_media_timeout_non_image_default_600():
-    """非 image + 无显式值 → 600。"""
-    assert _media_timeout("music", None) == 600
-    assert _media_timeout("video", None) == 600
-
-
-# ---------------------------------------------------------------------------
-# media timeout lease
-# ---------------------------------------------------------------------------
-
-
-def test_media_timeout_scope_does_not_create_missing_attributes():
-    client = SimpleNamespace()
-    with media_timeout_scope(client, 300):
-        assert not hasattr(client, "timeout")
-    assert not hasattr(client, "timeout")
-    assert not hasattr(client, "watchdog_timeout")
-
-
-def test_media_timeout_scope_raises_timeout_and_restores_baseline():
-    client = SimpleNamespace(timeout=100.0, watchdog_timeout=200.0)
-    with media_timeout_scope(client, 300):
-        assert client.timeout == 300.0
-        assert client.watchdog_timeout == 300.0
-    assert (client.timeout, client.watchdog_timeout) == (100.0, 200.0)
-
-
-def test_media_timeout_scope_does_not_lower_existing_values():
-    client = SimpleNamespace(timeout=400.0, watchdog_timeout=400.0)
-    with media_timeout_scope(client, 200):
-        assert (client.timeout, client.watchdog_timeout) == (400.0, 400.0)
-
-
-def test_media_timeout_scope_preserves_larger_watchdog_baseline():
-    client = SimpleNamespace(timeout=50.0, watchdog_timeout=50.0)
-    with media_timeout_scope(client, 30):
-        assert client.watchdog_timeout == 50.0
-    assert client.watchdog_timeout == 50.0
 
 
 # ---------------------------------------------------------------------------
