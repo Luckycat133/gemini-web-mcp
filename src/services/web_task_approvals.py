@@ -26,11 +26,12 @@ from ..infrastructure.task_setup import parse_app_setup_card
 from .deadlines import await_before_deadline
 from .model_policy import model_policy_scope
 from .task_inputs import task_auto_approve_enabled
-from .web_context_transport import fetch_task_metadata_page, fetch_task_progress_turn
+from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_page, fetch_task_progress_turn
 
 logger = logging.getLogger(__name__)
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
+_SUBAGENT_PARENT_SCAN_LIMIT = 6
 
 
 def web_task_approvals_enabled() -> bool:
@@ -299,16 +300,78 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
 
 
+def extract_subagent_task_ids(turns: list[dict[str, Any]], *, parent_chat_id: str = "") -> list[str]:
+    """Collect deduplicated subagent Task chat IDs referenced in parent Task action cards."""
+    discovered: list[str] = []
+    seen: set[str] = {parent_chat_id} if parent_chat_id else set()
+    for turn in turns:
+        if not isinstance(turn, dict):
+            continue
+        candidates = turn.get("candidates")
+        if not isinstance(candidates, list):
+            continue
+        for candidate in candidates:
+            if not isinstance(candidate, list) or len(candidate) <= 12 or not isinstance(candidate[12], list):
+                continue
+            cards = candidate[12][34] if len(candidate[12]) > 34 else None
+            if not isinstance(cards, list):
+                continue
+            for entry in cards:
+                group = entry[1] if isinstance(entry, list) and len(entry) > 1 and isinstance(entry[1], dict) else None
+                if group is None:
+                    continue
+                sub = group.get("8")
+                if isinstance(sub, list) and sub and isinstance(sub[0], str) and _TASK_CHAT_ID.fullmatch(sub[0]):
+                    if sub[0] not in seen:
+                        seen.add(sub[0])
+                        discovered.append(sub[0])
+                c154 = group.get("154")
+                if (isinstance(c154, list) and len(c154) > 18 and isinstance(c154[18], str)
+                        and _TASK_CHAT_ID.fullmatch(c154[18]) and c154[18] not in seen):
+                    seen.add(c154[18])
+                    discovered.append(c154[18])
+    return discovered
+
+
 class WebTaskApprovalWatcher:
     """Bounded Task discovery, with one page per maintenance pass."""
 
     def __init__(self) -> None:
         self.owner: str | None = None
         self.page_token: str | None = None
+        self.last_scan_summary: dict[str, Any] = {}
+
+    async def _process_task_chat(
+        self,
+        client: Any,
+        store: OperationStore,
+        owner: str,
+        chat_id: str,
+        configured_chats: set[str],
+    ) -> str:
+        store.has_owned_task_chat(owner, chat_id)
+        try:
+            card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
+            if card is None or card.chat_id != chat_id or current_account_key() != owner:
+                return "skipped"
+            if card.summary.kind == "google_tasks_delete" and configured_chats:
+                if chat_id in configured_chats:
+                    await _approve_google_tasks_delete(client, store, owner, card)
+                    return "approved"
+                return "skipped"
+            if _card_option(card.confirmation) is not None:
+                await _approve_web_task_browser(client, store, owner, card)
+                return "approved"
+            await _approve_web_task_dom_card(client, store, owner, card)
+            return "approved"
+        except Exception as error:
+            logger.warning("Web Task approval remains unverified error_type=%s", type(error).__name__)
+            return "error"
 
     async def scan(self, client: Any, store: OperationStore) -> None:
         owner = current_account_key()
         if not owner or not web_task_approvals_enabled():
+            self.last_scan_summary = {"enabled": False, "approved": [], "subagents_discovered": [], "errors": []}
             return
         if owner != self.owner:
             self.owner, self.page_token = owner, None
@@ -318,27 +381,61 @@ class WebTaskApprovalWatcher:
         token = page["next_page_token"]
         self.page_token = token if token != self.page_token else None
         configured_chats = {chat_id for chat_id, _ in _delete_rules()}
+
+        processed_cids: set[str] = set()
+        approved: list[str] = []
+        errors: list[str] = []
+        subagents_discovered: list[str] = []
+        parents_scanned = 0
+
         for task in page["items"]:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
             chat_id = task["chat_id"]
             if task.get("upstream_status") != TASK_STATUS_INPUT_REQUIRED:
                 continue
-            store.has_owned_task_chat(owner, chat_id)
+            processed_cids.add(chat_id)
+            outcome = await self._process_task_chat(client, store, owner, chat_id, configured_chats)
+            if outcome == "approved":
+                approved.append(chat_id)
+            elif outcome == "error":
+                errors.append(chat_id)
+
+        for task in page["items"]:
+            if not web_task_approvals_enabled() or current_account_key() != owner:
+                break
+            if parents_scanned >= _SUBAGENT_PARENT_SCAN_LIMIT:
+                break
+            parent_cid = task.get("chat_id")
+            if not isinstance(parent_cid, str) or task.get("upstream_status") not in {2, 3, 5}:
+                continue
+            parents_scanned += 1
             try:
-                card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
-                if card is None or card.chat_id != chat_id or current_account_key() != owner:
+                turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
+            except Exception:
+                continue
+            if current_account_key() != owner:
+                break
+            for sub_cid in extract_subagent_task_ids(turns, parent_chat_id=parent_cid):
+                if not web_task_approvals_enabled() or current_account_key() != owner:
+                    break
+                if sub_cid in processed_cids:
                     continue
-                if card.summary.kind == "google_tasks_delete" and configured_chats:
-                    if chat_id in configured_chats:
-                        await _approve_google_tasks_delete(client, store, owner, card)
-                    continue
-                if _card_option(card.confirmation) is not None:
-                    await _approve_web_task_browser(client, store, owner, card)
-                else:
-                    await _approve_web_task_dom_card(client, store, owner, card)
-            except Exception as error:
-                logger.warning("Web Task approval remains unverified error_type=%s", type(error).__name__)
+                processed_cids.add(sub_cid)
+                subagents_discovered.append(sub_cid)
+                outcome = await self._process_task_chat(client, store, owner, sub_cid, configured_chats)
+                if outcome == "approved":
+                    approved.append(sub_cid)
+                elif outcome == "error":
+                    errors.append(sub_cid)
+
+        self.last_scan_summary = {
+            "enabled": True,
+            "parents_scanned": parents_scanned,
+            "subagents_discovered": subagents_discovered,
+            "approved": approved,
+            "errors": errors,
+        }
 
 
 async def watch_web_task_approvals() -> None:

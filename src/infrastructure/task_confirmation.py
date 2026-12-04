@@ -138,10 +138,19 @@ def _present(value: Any) -> bool:
 def native_confirmation_card(candidate: list[Any]) -> list[Any] | None:
     details = _field(candidate, 12)
     cards = _field(details, 34) if isinstance(details, list) else None
-    entry = _field(cards, 0) if isinstance(cards, list) else None
-    group = _field(entry, 1) if isinstance(entry, list) else None
-    card = group.get("154") if isinstance(group, dict) else None
-    return card if isinstance(card, list) else None
+    if not isinstance(cards, list):
+        return None
+    fallback: list[Any] | None = None
+    for entry in cards:
+        group = _field(entry, 1) if isinstance(entry, list) else None
+        card = group.get("154") if isinstance(group, dict) else None
+        if not isinstance(card, list):
+            continue
+        if fallback is None:
+            fallback = card
+        if any(_present(_field(card, slot)) for slot in (6, 7, 8)):
+            return card
+    return fallback
 
 
 def _query_button(button: Any) -> tuple[str, str] | None:
@@ -154,13 +163,17 @@ def _query_button(button: Any) -> tuple[str, str] | None:
         raise ValueError("Unknown confirmation button state.")
     if disabled:
         return None
-    # Field3 is the public legacy disabled getter; field6 is its icon. No
-    # legacy hidden-field mapping is proved, so unknown controls fail closed.
-    if any(_present(value) for index, value in enumerate(button[3:], 3) if index != 5):
+    # Field3 is the public legacy disabled getter; field5 is its icon; field9
+    # carries the UI's post-click status text (e.g. "Always allowed" / "Declined").
+    # Unknown controls still fail closed.
+    if any(_present(value) for index, value in enumerate(button[3:], 3) if index not in {5, 9}):
         raise ValueError("Unsupported confirmation button controls.")
     icon = _field(button, 5)
     if icon is not None and not isinstance(icon, str):
         raise ValueError("Invalid confirmation icon.")
+    clicked_label = _field(button, 9)
+    if clicked_label is not None and not isinstance(clicked_label, str):
+        raise ValueError("Invalid confirmation button controls.")
     action = _field(button, 1)
     if not isinstance(action, list) or not _text(_field(action, 3), 8192):
         raise ValueError("Unsupported confirmation action.")

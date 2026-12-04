@@ -108,3 +108,47 @@ def test_disabled_native_button_is_not_an_executable_option_and_empty_override_u
     parsed = _parse(card)
     assert [option['label'] for option in parsed['input_options']] == ['Do not allow']
     assert parsed['input_card']['replies'][0]['action_choice_id'] == 'vm'
+
+
+def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
+    from src.infrastructure.task_confirmation import native_confirmation_card, select_auto_approve_option
+
+    def _btn9(label, clicked):
+        return [label, [None, None, None, label], None, None, None, None, None, None, None, clicked]
+
+    card = [
+        None,
+        'GitHub MCP Server',
+        'Let Gemini use **Push files to repository**?',
+        None,
+        None,
+        None,
+        [_btn9('Always allow', 'Always allowed')],
+        [_btn9('Allow once', 'Allowed once')],
+        [_btn9("Don't allow", 'Declined')],
+        2,
+        'Choose permissions',
+    ]
+    parsed = _parse(card)
+    assert parsed['input_card'].get('unsupported') is not True
+    assert [o['label'] for o in parsed['input_options']] == ['Always allow', 'Allow once', "Don't allow"]
+    assert select_auto_approve_option(parsed) == {
+        'input_option_id': parsed['input_options'][1]['input_option_id'],
+        'prompt': 'Allow once',
+    }
+
+    # Invalid non-string at slot 9 must still fail closed.
+    bad_card = deepcopy(card)
+    bad_card[6][0][9] = 123
+    bad_parsed = _parse(bad_card)
+    assert bad_parsed['input_card']['unsupported'] is True
+
+    # Multi-card candidate[12][34]: skip leading info card, pick card with confirmation buttons.
+    details = [None] * 35
+    details[34] = [
+        [['http://googleusercontent.com/action_card_content/info'], {'154': [None, 'InfoCard', 'Only info']}],
+        [['http://googleusercontent.com/action_card_content/confirm'], {'154': card}],
+    ]
+    cand = [None] * 13
+    cand[0], cand[8], cand[12] = 'rc_multi', [2], details
+    assert native_confirmation_card(cand) == card

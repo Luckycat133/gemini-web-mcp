@@ -134,6 +134,21 @@ async def fetch_task_progress_turn(client: Any, chat_id: str, rid: str | None = 
             'latest_verified': rid is None, 'upstream_status': task.get('upstream_status')}
 
 
+async def fetch_recent_task_turns(client: Any, chat_id: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Read recent raw turns for a Task without mutating upstream state."""
+    from ..infrastructure.account_identity import current_account_key
+
+    owner = current_account_key()
+    if not owner:
+        raise WebContextUnavailable("The Task account is unavailable.")
+    items = await await_before_deadline(_batch(client, 'tasks.progress_latest', chat_id=chat_id, limit=limit), timeout=30)
+    if current_account_key() != owner:
+        raise WebContextUnavailable("The Task account changed.")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict) and item.get('chat_id') == chat_id]
+
+
 async def fetch_task_browser_turn(client: Any, chat_id: str, rid: str | None = None,
                                   candidate_id: str | None = None) -> dict[str, Any] | None:
     """Refresh VM credentials through the native history path, bound to the exact turn.

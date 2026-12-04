@@ -684,6 +684,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=18090)
     p_serve.add_argument("--log-level", default="info")
 
+    # Task auto-approval sweep
+    p_approve = sub.add_parser("approve-tasks", help="Scan and auto-approve pending Gemini Web confirmation cards.")
+    p_approve.add_argument("--watch", action="store_true", help="Keep scanning continuously every 15 seconds.")
+
     return parser
 
 
@@ -707,6 +711,28 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
         return asyncio.run(_call_account_tool(tool_name, tool_args, command_label=label))
 
 
+async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
+    from .client_wrapper import get_gemini_client, initialize_client
+    from .infrastructure.operation_store import OperationStore
+    from .services.web_task_approvals import WebTaskApprovalWatcher, watch_web_task_approvals
+
+    if watch:
+        await watch_web_task_approvals()
+        return {"ok": True, "command": "approve-tasks", "tool": None, "data": {"watched": True}, "text": None, "error": None}
+    await initialize_client()
+    watcher = WebTaskApprovalWatcher()
+    await watcher.scan(get_gemini_client(), OperationStore())
+    summary = dict(watcher.last_scan_summary)
+    return {
+        "ok": True,
+        "command": "approve-tasks",
+        "tool": None,
+        "data": summary,
+        "text": None,
+        "error": None,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -722,9 +748,13 @@ def main(argv: list[str] | None = None) -> None:
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     try:
         with redirect_stdout(sys.stderr):
-            if args.command == "doctor":
+            envelope: dict[str, Any]
+            if args.command == "approve-tasks":
+                init_startup_infrastructure()
+                envelope = asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
+            elif args.command == "doctor":
                 payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
-                envelope: dict[str, Any] = {
+                envelope = {
                     "ok": payload.get("overall_status") != "error",
                     "command": label,
                     "tool": "gemini_doctor",

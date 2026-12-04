@@ -349,3 +349,77 @@ def test_task_progress_surfaces_native_delete_approval_even_without_activity(reg
         "action": "Delete a Google Tasks item", "kind": "google_tasks_delete",
         "state": "browser_approval_configured", "url": "https://gemini.google.com/app/fixture",
     }
+
+
+def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    sub_cid = "c_1122334455667788"
+
+    def _btn9(label, clicked):
+        return [label, [None, None, None, label], None, None, None, None, None, None, None, clicked]
+
+    # Subagent's own turn (no card[18] on subagent itself, uses slot 9 clicked labels).
+    sub_card = [
+        None,
+        "GitHub MCP Server",
+        "Let Gemini use **Push files to repository**?",
+        None,
+        None,
+        None,
+        [_btn9("Always allow", "Always allowed")],
+        [_btn9("Allow once", "Allowed once")],
+        [_btn9("Don't allow", "Declined")],
+        2,
+    ]
+    sub_details = [None] * 35
+    sub_details[34] = [[[None], {"154": sub_card}]]
+    sub_candidate = [None] * 13
+    sub_candidate[0], sub_candidate[8], sub_candidate[12] = "rc_sub", [2], sub_details
+    sub_turn = {
+        "chat_id": sub_cid,
+        "response_id": "r_sub",
+        "candidate": sub_candidate,
+        "upstream_status": 5,
+        "latest_verified": True,
+    }
+    sub_done = {
+        "chat_id": sub_cid,
+        "response_id": "r_sub_done",
+        "candidate": [None] * 13,
+        "upstream_status": 3,
+        "latest_verified": True,
+    }
+
+    # Parent Task is status=3, holding subagent card reference in candidate[12][34].
+    parent_details = [None] * 35
+    parent_details[34] = [[["http://googleusercontent.com/action_card_content/x"], {"8": [sub_cid, "r_sub", "rc_sub", False], "154": sub_card + [None] * 8 + [sub_cid]}]]
+    parent_turn_raw = {"chat_id": "c_parent", "response_id": "r_parent", "candidates": [[None, None, None, None, None, None, None, None, [2], None, None, None, parent_details]]}
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", AsyncMock(return_value={
+        "items": [{"chat_id": "c_parent", "upstream_status": 3}],
+        "next_page_token": None,
+    }))
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", AsyncMock(return_value=[parent_turn_raw]))
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(side_effect=[sub_turn, sub_turn, sub_done]))
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(),
+        start_chat=lambda **kw: kw["metadata"],
+        task_generation_scope=lambda *args, **kwargs: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    client.generate_content.assert_awaited_once_with(
+        prompt="Allow once",
+        model="hydrogen",
+        chat=[sub_cid, "r_sub", "rc_sub"],
+        timeout=0,
+    )
+    assert watcher_inst.last_scan_summary["subagents_discovered"] == [sub_cid]
+    assert watcher_inst.last_scan_summary["approved"] == [sub_cid]
