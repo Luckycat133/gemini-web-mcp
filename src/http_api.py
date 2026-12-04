@@ -27,6 +27,7 @@ from starlette.routing import Route
 
 from . import __version__
 from .client_wrapper import delete_remote_chat, get_gemini_client, initialize_client
+from .constants import is_generation_failure_reply
 from .domain.results import DomainErrorCode, classify_exception
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
@@ -46,24 +47,18 @@ _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
 _ADVERTISED_MODELS: tuple[dict[str, Any], ...] = tuple(
     {
         "id": model_id,
+        "name": display_name,
         "object": "model",
         "created": 1735689600,
         "owned_by": "gemini-web-mcp",
         "context_length": 1048576,
+        "max_output_tokens": 128000,
+        "effort_levels": ["low", "medium", "high"],
     }
-    for model_id in (
-        "gemini-4-hydrogen",
-        "gemini-4-hydrogen-low",
-        "gemini-4-hydrogen-medium",
-        "gemini-4-hydrogen-high",
-        "gemini-4-neon",
-        "gemini-4-neon-low",
-        "gemini-4-neon-medium",
-        "gemini-4-neon-high",
-        "gemini-4-carbon",
-        "gemini-4-carbon-low",
-        "gemini-4-carbon-medium",
-        "gemini-4-carbon-high",
+    for model_id, display_name in (
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+        ("gemini-4-carbon", "Gemini 4 Carbon"),
     )
 )
 
@@ -234,6 +229,16 @@ class StickyChatStore:
         await _cleanup_chat_ids(evict_cids)
         return cid
 
+    async def evict_chat(self, cid: str | None) -> None:
+        if not cid:
+            return
+        async with self._guard:
+            for key in self._cid_keys.pop(cid, []):
+                self._entries.pop(key, None)
+            self._cid_counts.pop(cid, None)
+            self._cid_locks.pop(cid, None)
+        await _cleanup_chat_ids([cid])
+
     async def close(self) -> None:
         async with self._guard:
             all_cids = list(self._cid_counts.keys())
@@ -303,11 +308,35 @@ def _prune_stale_media(media_dir: Path, max_age_seconds: float = _MEDIA_MAX_AGE_
                     entry.unlink()
 
 
+def _upstream_timeout() -> float:
+    raw = os.environ.get("GEMINI_API_UPSTREAM_TIMEOUT", "").strip()
+    if not raw:
+        return 90.0
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return 90.0
+    return parsed if parsed > 0 else 0.0
+
+
+def _api_error_status_and_message(err: Exception) -> tuple[int, str]:
+    classified = classify_exception(err)
+    code = (
+        401
+        if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
+        else 502
+    )
+    msg = classified.error.message if classified.error else str(err)
+    return code, msg
+
+
 def _resolve_model_and_thinking(
     raw_model: str | None,
     *,
     effort: str | None = None,
     thinking_type: str | None = None,
+    max_tokens: int | None = None,
+    has_tools: bool = False,
 ) -> tuple[str, str]:
     cleaned = re.sub(r"\[[^\]]+\]$", "", (raw_model or "").strip()).lower()
     inferred_level: str | None = None
@@ -328,6 +357,16 @@ def _resolve_model_and_thinking(
         thinking = inferred_level
     else:
         thinking = "medium"
+    # Fast-path short utility requests (e.g., title/topic classifiers) when not
+    # explicitly requesting high thinking or carrying tool definitions.
+    if (
+        inferred_level is None
+        and not has_tools
+        and isinstance(max_tokens, int)
+        and 0 < max_tokens <= 128
+        and raw_effort not in {"high", "max", "xhigh"}
+    ):
+        thinking = "low"
     return model, thinking
 
 
@@ -429,6 +468,54 @@ def _extract_tools(body: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str |
     return tools, choice_mode
 
 
+def _format_param_type(prop_schema: Any, depth: int = 0) -> str:
+    if not isinstance(prop_schema, Mapping):
+        return "any"
+    enum_vals = prop_schema.get("enum")
+    if isinstance(enum_vals, list) and enum_vals:
+        return "|".join(json.dumps(v, ensure_ascii=False) for v in enum_vals[:6])
+    for union_key in ("anyOf", "oneOf"):
+        variants = prop_schema.get(union_key)
+        if isinstance(variants, list) and variants and depth < 2:
+            rendered = [_format_param_type(v, depth + 1) for v in variants[:4]]
+            return "|".join(dict.fromkeys(rendered))
+    ptype = prop_schema.get("type")
+    if isinstance(ptype, list):
+        return "|".join(str(t) for t in ptype)
+    if ptype == "array":
+        item_t = _format_param_type(prop_schema.get("items"), depth + 1) if depth < 2 else "any"
+        return f"{item_t}[]"
+    if ptype == "object" and isinstance(prop_schema.get("properties"), Mapping) and depth < 1:
+        props = prop_schema["properties"]
+        req = set(prop_schema.get("required") or []) if isinstance(prop_schema.get("required"), list) else set()
+        fields = [
+            f"{k}{'' if k in req else '?'}: {_format_param_type(v, depth + 1)}"
+            for k, v in list(props.items())[:6]
+        ]
+        if len(props) > 6:
+            fields.append("...")
+        return "{" + ", ".join(fields) + "}"
+    return str(ptype) if ptype else "any"
+
+
+def _format_tool_signature(tool: Mapping[str, Any]) -> str:
+    name = str(tool["name"])
+    raw_params = tool.get("parameters")
+    params: Mapping[str, Any] = raw_params if isinstance(raw_params, Mapping) else {}
+    raw_props = params.get("properties")
+    props: Mapping[str, Any] = raw_props if isinstance(raw_props, Mapping) else {}
+    raw_req = params.get("required")
+    req = set(raw_req) if isinstance(raw_req, list) else set()
+    sig_parts = [
+        f"{pname}{'' if pname in req else '?'}: {_format_param_type(pschema)}"
+        for pname, pschema in props.items()
+    ]
+    raw_desc = str(tool.get("description") or "").strip()
+    desc = raw_desc[:157].rstrip() + "..." if len(raw_desc) > 160 else raw_desc
+    sig = f"{name}({', '.join(sig_parts)})"
+    return f"* {sig} — {desc}" if desc else f"* {sig}"
+
+
 def _format_tools_instructions(tools: list[dict[str, Any]], tool_choice: str | None) -> str:
     if not tools:
         return ""
@@ -451,9 +538,7 @@ def _format_tools_instructions(tools: list[dict[str, Any]], tool_choice: str | N
         lines.append(f"- Requirement: You MUST call the tool `{target}` in this turn.")
     lines.append("Available tools:")
     for tool in tools:
-        schema_json = json.dumps(tool["parameters"], ensure_ascii=False, separators=(",", ":"))
-        desc = f" - {tool['description']}" if tool["description"] else ""
-        lines.append(f"* {tool['name']}{desc} | parameters: {schema_json}")
+        lines.append(_format_tool_signature(tool))
     return "\n".join(lines)
 
 
@@ -674,6 +759,8 @@ class _StreamTagFilter:
     def __init__(self, allowed_tools: set[str]) -> None:
         self._allowed_tools = allowed_tools
         self._buf = ""
+        self._pending_ws = ""
+        self._last_was_stripped_tag = False
 
     def feed(self, chunk: str) -> list[tuple[str, Any]]:
         if not chunk:
@@ -684,20 +771,37 @@ class _StreamTagFilter:
     def finalize(self) -> list[tuple[str, Any]]:
         events = self._drain(final=True)
         if self._buf:
-            events.append(("text", self._buf))
+            self._emit_text_events(self._buf, events)
             self._buf = ""
+        if self._pending_ws and not self._last_was_stripped_tag:
+            events.append(("text", self._pending_ws))
+        self._pending_ws = ""
         return events
+
+    def _emit_text_events(self, text: str, out: list[tuple[str, Any]]) -> None:
+        if not text:
+            return
+        if not text.strip("\r\n"):
+            self._pending_ws += text
+            return
+        combined = f"{self._pending_ws}{text}"
+        stripped = combined.rstrip("\r\n")
+        trailing = combined[len(stripped) :]
+        if stripped:
+            out.append(("text", stripped))
+            self._last_was_stripped_tag = False
+        self._pending_ws = trailing
 
     def _drain(self, *, final: bool) -> list[tuple[str, Any]]:
         out: list[tuple[str, Any]] = []
         while self._buf:
             lt = self._buf.find("<")
             if lt < 0:
-                out.append(("text", self._buf))
+                self._emit_text_events(self._buf, out)
                 self._buf = ""
                 break
             if lt > 0:
-                out.append(("text", self._buf[:lt]))
+                self._emit_text_events(self._buf[:lt], out)
                 self._buf = self._buf[lt:]
 
             lower = self._buf.lower()
@@ -705,6 +809,8 @@ class _StreamTagFilter:
                 consumed = self._consume_followup(final=final)
                 if consumed is None:
                     break
+                self._pending_ws = ""
+                self._last_was_stripped_tag = True
                 self._buf = self._buf[consumed:]
                 continue
 
@@ -712,14 +818,23 @@ class _StreamTagFilter:
                 consumed, parsed_events = self._consume_tool_call(final=final)
                 if consumed is None:
                     break
-                out.extend(parsed_events)
+                if parsed_events and all(k == "tool_use" for k, _ in parsed_events):
+                    self._pending_ws = ""
+                    self._last_was_stripped_tag = True
+                    out.extend(parsed_events)
+                else:
+                    for ev_kind, ev_payload in parsed_events:
+                        if ev_kind == "text":
+                            self._emit_text_events(str(ev_payload), out)
+                        else:
+                            out.append((ev_kind, ev_payload))
                 self._buf = self._buf[consumed:]
                 continue
 
             if not final and self._is_possible_tag_prefix(lower):
                 break
 
-            out.append(("text", self._buf[0]))
+            self._emit_text_events(self._buf[0], out)
             self._buf = self._buf[1:]
         return out
 
@@ -978,6 +1093,7 @@ async def _execute_gemini_stream(
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
         nonlocal client
         started = time.monotonic()
+        upstream_timeout = _upstream_timeout()
         text_acc = _FieldDeltaAccumulator("text_delta", "text")
         thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
         tag_filter = _StreamTagFilter(allowed_tools)
@@ -985,121 +1101,143 @@ async def _execute_gemini_stream(
         tool_calls: list[dict[str, Any]] = []
         final_response: Any = None
         observed_meta: list[str] = []
+        active_chat: Any = None
+        recorded = False
 
-        async with semaphore:
-            async with store.lock_for(prev_cid):
-                with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
-                    file_paths = await _materialize_attachments(temp_dir, attach_msgs)
-                    for attempt in range(2):
-                        chat = (
-                            client.start_chat(metadata=list(existing_meta), model=model)
-                            if existing_meta is not None
-                            else client.start_chat(model=model)
-                        )
-                        try:
-                            async for chunk in client.generate_content_stream(
-                                prompt=prompt_text,
-                                model=model,
-                                thinking_level=thinking_level,
-                                files=file_paths or None,
-                                chat=chat,
-                            ):
-                                final_response = chunk
-                                thought_piece = thought_acc.consume(chunk)
-                                if thought_piece:
-                                    yield ("thinking", thought_piece)
-                                text_piece = text_acc.consume(chunk)
-                                if text_piece:
-                                    for ev_kind, ev_payload in tag_filter.feed(text_piece):
-                                        if ev_kind == "text":
-                                            visible_text_parts.append(str(ev_payload))
-                                            yield (ev_kind, ev_payload)
-                                        elif ev_kind == "tool_use":
-                                            tool_calls.append(ev_payload)
-                                            yield (ev_kind, ev_payload)
-                            chat_meta = getattr(chat, "metadata", None) or getattr(final_response, "metadata", None)
-                            if isinstance(chat_meta, (list, tuple)):
-                                observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
-                            break
-                        except Exception as error:
-                            classified = classify_exception(error)
-                            if (
-                                attempt == 0
-                                and final_response is None
-                                and classified.error is not None
-                                and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
-                                and await try_auto_refresh_auth(error)
-                            ):
-                                client = get_gemini_client()
-                                text_acc = _FieldDeltaAccumulator("text_delta", "text")
-                                thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
-                                tag_filter = _StreamTagFilter(allowed_tools)
-                                visible_text_parts.clear()
-                                tool_calls.clear()
-                                continue
-                            raise
+        try:
+            async with semaphore:
+                async with store.lock_for(prev_cid):
+                    with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
+                        file_paths = await _materialize_attachments(temp_dir, attach_msgs)
+                        for attempt in range(2):
+                            chat = (
+                                client.start_chat(metadata=list(existing_meta), model=model)
+                                if existing_meta is not None
+                                else client.start_chat(model=model)
+                            )
+                            active_chat = chat
+                            try:
+                                async for chunk in client.generate_content_stream(
+                                    prompt=prompt_text,
+                                    model=model,
+                                    thinking_level=thinking_level,
+                                    files=file_paths or None,
+                                    chat=chat,
+                                    timeout=upstream_timeout,
+                                ):
+                                    final_response = chunk
+                                    thought_piece = thought_acc.consume(chunk)
+                                    if thought_piece:
+                                        yield ("thinking", thought_piece)
+                                    text_piece = text_acc.consume(chunk)
+                                    if text_piece:
+                                        for ev_kind, ev_payload in tag_filter.feed(text_piece):
+                                            if ev_kind == "text":
+                                                visible_text_parts.append(str(ev_payload))
+                                                yield (ev_kind, ev_payload)
+                                            elif ev_kind == "tool_use":
+                                                tool_calls.append(ev_payload)
+                                                yield (ev_kind, ev_payload)
+                                chat_meta = getattr(chat, "metadata", None) or getattr(final_response, "metadata", None)
+                                if isinstance(chat_meta, (list, tuple)):
+                                    observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
+                                break
+                            except Exception as error:
+                                classified = classify_exception(error)
+                                if (
+                                    attempt == 0
+                                    and final_response is None
+                                    and classified.error is not None
+                                    and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
+                                    and await try_auto_refresh_auth(error)
+                                ):
+                                    client = get_gemini_client()
+                                    text_acc = _FieldDeltaAccumulator("text_delta", "text")
+                                    thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
+                                    tag_filter = _StreamTagFilter(allowed_tools)
+                                    visible_text_parts.clear()
+                                    tool_calls.clear()
+                                    continue
+                                if prev_cid:
+                                    await store.evict_chat(prev_cid)
+                                raise
 
-        for ev_kind, ev_payload in tag_filter.finalize():
-            if ev_kind == "text":
-                visible_text_parts.append(str(ev_payload))
-                yield (ev_kind, ev_payload)
-            elif ev_kind == "tool_use":
-                tool_calls.append(ev_payload)
-                yield (ev_kind, ev_payload)
+            for ev_kind, ev_payload in tag_filter.finalize():
+                if ev_kind == "text":
+                    visible_text_parts.append(str(ev_payload))
+                    yield (ev_kind, ev_payload)
+                elif ev_kind == "tool_use":
+                    tool_calls.append(ev_payload)
+                    yield (ev_kind, ev_payload)
 
-        saved_images = await _save_generated_images(final_response, client, media_dir, base_url)
-        img_md = _format_images_markdown(saved_images)
-        if img_md:
-            visible_text_parts.append(img_md)
-            yield ("text", img_md)
+            saved_images = await _save_generated_images(final_response, client, media_dir, base_url)
+            img_md = _format_images_markdown(saved_images)
+            if img_md:
+                visible_text_parts.append(img_md)
+                yield ("text", img_md)
 
-        full_visible = "".join(visible_text_parts).strip()
-        cid = (
-            observed_meta[0]
-            if observed_meta and observed_meta[0].startswith("c_")
-            else extract_remote_chat_id(final_response)
-        )
-        if observed_meta and (full_visible or tool_calls):
-            assistant_blocks: list[dict[str, Any]] = []
-            if full_visible:
-                assistant_blocks.append({"type": "text", "text": full_visible})
-            for call in tool_calls:
-                assistant_blocks.append({
-                    "type": "tool_use",
-                    "id": call["id"],
-                    "name": call["name"],
-                    "input": call["input"],
-                })
-            assistant_fp = _parse_message({"role": "assistant", "content": assistant_blocks}).fingerprint
-            await store.record(
-                model=model,
-                thinking_level=thinking_level,
-                system_hash=system_hash,
-                fingerprints=[*fingerprints, assistant_fp],
-                metadata=observed_meta,
+            full_visible = "".join(visible_text_parts).strip()
+            if not tool_calls and is_generation_failure_reply(full_visible):
+                if prev_cid:
+                    await store.evict_chat(prev_cid)
+                raise RuntimeError("Gemini Web returned a transient generation error")
+            cid = (
+                observed_meta[0]
+                if observed_meta and observed_meta[0].startswith("c_")
+                else extract_remote_chat_id(final_response)
             )
+            if observed_meta and (full_visible or tool_calls):
+                assistant_blocks: list[dict[str, Any]] = []
+                if full_visible:
+                    assistant_blocks.append({"type": "text", "text": full_visible})
+                for call in tool_calls:
+                    assistant_blocks.append({
+                        "type": "tool_use",
+                        "id": call["id"],
+                        "name": call["name"],
+                        "input": call["input"],
+                    })
+                assistant_fp = _parse_message({"role": "assistant", "content": assistant_blocks}).fingerprint
+                await store.record(
+                    model=model,
+                    thinking_level=thinking_level,
+                    system_hash=system_hash,
+                    fingerprints=[*fingerprints, assistant_fp],
+                    metadata=observed_meta,
+                )
+                recorded = True
 
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        logger.info(
-            "gateway_request endpoint=%s model=%s thinking=%s sticky=%s tools=%d tool_calls=%d elapsed_ms=%d",
-            endpoint,
-            model,
-            thinking_level,
-            "hit" if sticky_hit else "miss",
-            len(allowed_tools),
-            len(tool_calls),
-            elapsed_ms,
-        )
-        yield (
-            "done",
-            {
-                "chat_id": cid,
-                "images": saved_images,
-                "text": full_visible,
-                "thinking": thought_acc.text,
-                "tool_calls": tool_calls,
-            },
-        )
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            logger.info(
+                "gateway_request endpoint=%s model=%s thinking=%s sticky=%s tools=%d tool_calls=%d elapsed_ms=%d",
+                endpoint,
+                model,
+                thinking_level,
+                "hit" if sticky_hit else "miss",
+                len(allowed_tools),
+                len(tool_calls),
+                elapsed_ms,
+            )
+            yield (
+                "done",
+                {
+                    "chat_id": cid,
+                    "images": saved_images,
+                    "text": full_visible,
+                    "thinking": thought_acc.text,
+                    "tool_calls": tool_calls,
+                },
+            )
+        finally:
+            if not recorded and existing_meta is None:
+                active_meta = getattr(active_chat, "metadata", None)
+                orphan_cid = (
+                    str(active_meta[0])
+                    if isinstance(active_meta, (list, tuple)) and active_meta and str(active_meta[0]).startswith("c_")
+                    else extract_remote_chat_id(final_response)
+                )
+                if orphan_cid:
+                    asyncio.create_task(_cleanup_chat_ids([orphan_cid]))
 
     return sticky_hit, prev_cid, run_stream()
 
@@ -1181,6 +1319,8 @@ def create_app() -> Starlette:
             requested_model,
             effort=str(out_cfg.get("effort") or "") or None,
             thinking_type=str(think_cfg.get("type") or "") or None,
+            max_tokens=body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None,
+            has_tools=bool(tools),
         )
         base_url = str(request.base_url).rstrip("/")
         input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
@@ -1198,9 +1338,7 @@ def create_app() -> Starlette:
                 base_url=base_url,
             )
         except Exception as err:
-            classified = classify_exception(err)
-            code = 401 if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED} else 502
-            msg = classified.error.message if classified.error else str(err)
+            code, msg = _api_error_status_and_message(err)
             return JSONResponse({"type": "error", "error": {"type": "api_error", "message": msg}}, status_code=code)
 
         headers = {"X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss"}
@@ -1340,11 +1478,15 @@ def create_app() -> Starlette:
 
         done_info: dict[str, Any] = {}
         thinking_buf: list[str] = []
-        async for kind, payload in events:
-            if kind == "thinking":
-                thinking_buf.append(str(payload))
-            elif kind == "done" and isinstance(payload, dict):
-                done_info = payload
+        try:
+            async for kind, payload in events:
+                if kind == "thinking":
+                    thinking_buf.append(str(payload))
+                elif kind == "done" and isinstance(payload, dict):
+                    done_info = payload
+        except Exception as err:
+            code, msg = _api_error_status_and_message(err)
+            return JSONResponse({"type": "error", "error": {"type": "api_error", "message": msg}}, status_code=code)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         content_blocks: list[dict[str, Any]] = []
@@ -1393,9 +1535,14 @@ def create_app() -> Starlette:
         allowed_tools = {t["name"] for t in tools}
 
         requested_model = str(body.get("model") or "gemini-4-hydrogen")
+        raw_oai_max = body.get("max_completion_tokens")
+        if not isinstance(raw_oai_max, int):
+            raw_oai_max = body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None
         model, thinking_level = _resolve_model_and_thinking(
             requested_model,
             effort=str(body.get("reasoning_effort") or "") or None,
+            max_tokens=raw_oai_max,
+            has_tools=bool(tools),
         )
         base_url = str(request.base_url).rstrip("/")
         prompt_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
@@ -1413,9 +1560,7 @@ def create_app() -> Starlette:
                 base_url=base_url,
             )
         except Exception as err:
-            classified = classify_exception(err)
-            code = 401 if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED} else 502
-            msg = classified.error.message if classified.error else str(err)
+            code, msg = _api_error_status_and_message(err)
             return JSONResponse({"error": {"message": msg, "type": "api_error"}}, status_code=code)
 
         headers = {"X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss"}
@@ -1511,9 +1656,13 @@ def create_app() -> Starlette:
             return StreamingResponse(oai_sse(), media_type="text/event-stream", headers=headers)
 
         done_info: dict[str, Any] = {}
-        async for kind, payload in events:
-            if kind == "done" and isinstance(payload, dict):
-                done_info = payload
+        try:
+            async for kind, payload in events:
+                if kind == "done" and isinstance(payload, dict):
+                    done_info = payload
+        except Exception as err:
+            code, msg = _api_error_status_and_message(err)
+            return JSONResponse({"error": {"message": msg, "type": "api_error"}}, status_code=code)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         final_text = str(done_info.get("text") or "")
@@ -1563,7 +1712,7 @@ def create_app() -> Starlette:
         client = await initialize_client()
         async with semaphore:
             chat = client.start_chat(model=model)
-            response = await client.generate_content(prompt=prompt, model=model, chat=chat)
+            response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
         saved = await _save_generated_images(response, client, media_dir, base_url)
         cid = extract_remote_chat_id(response)
         if cid:

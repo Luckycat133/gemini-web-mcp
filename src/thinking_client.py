@@ -77,6 +77,9 @@ class _MediaReadback:
 _uncapped_generation: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None] | None] = ContextVar(
     "gemini_uncapped_generation", default=None
 )
+_scoped_generation_timeout: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None, float] | None] = ContextVar(
+    "gemini_scoped_generation_timeout", default=None
+)
 _web_request: ContextVar[WebRequestOptions | None] = ContextVar(
     "gemini_web_request",
     default=None,
@@ -326,6 +329,13 @@ class ThinkingLevelGeminiClient(GeminiClient):
                         return float("inf")
                 except RuntimeError:  # A copied context may be used in a synchronous thread.
                     pass
+            scoped = _scoped_generation_timeout.get()
+            if scoped is not None and scoped[0] is self and super().__getattribute__("_running"):
+                try:
+                    if scoped[1] is asyncio.current_task():
+                        return scoped[2]
+                except RuntimeError:  # A copied context may be used in a synchronous thread.
+                    pass
         return super().__getattribute__(name)
 
     async def _init_rpc(self) -> None:
@@ -472,6 +482,12 @@ class ThinkingLevelGeminiClient(GeminiClient):
             kwargs["timeout"] = 0
         wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
                       if kwargs.get("timeout") == 0 else None)
+        raw_scoped_timeout = kwargs.get("timeout")
+        scoped_token = (
+            _scoped_generation_timeout.set((self, asyncio.current_task(), float(raw_scoped_timeout)))
+            if wait_token is None and isinstance(raw_scoped_timeout, (int, float)) and float(raw_scoped_timeout) > 0
+            else None
+        )
         try:
             async for response in super()._generate(*args, **kwargs):
                 reply_text = getattr(response, "text", "")
@@ -492,6 +508,8 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 store.record_flash_exhausted(account)
             raise
         finally:
+            if scoped_token is not None:
+                _scoped_generation_timeout.reset(scoped_token)
             if wait_token is not None:
                 _uncapped_generation.reset(wait_token)
             _web_request.reset(token)
