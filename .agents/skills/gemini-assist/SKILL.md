@@ -3,7 +3,7 @@ name: gemini-assist
 description: "Use this skill when the user wants a second opinion, critique, code or design review, current-web search that names its sources, image or screenshot understanding, file, URL, or mixed-input understanding, or Deep Research. Prefer this focused skill over the gemini-web-mcp compatibility skill for pure assistance and understanding workloads. Do not use it for pure image, video, or music generation, Gemini account administration, or repository development; route those requests to the creation, account, or development capability instead."
 license: MIT-0
 metadata:
-  version: "0.24.7"
+  version: "0.24.10"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -92,7 +92,7 @@ Search and understanding return information to the calling agent. Synthesize the
 
 - the structured result carries an opaque `operation_id` plus the preserved `upstream_operation_id` and `upstream_chat_id`;
 - `state` is `accepted` when the confirmation returned no progress evidence, or the observed upstream state; a started run is never a completed report;
-- `timeout_seconds` bounds only the plan and start phases, never the report itself;
+- Deep Research has no generation deadline. Use the original operation ID for subsequent reads;
 - `retain_chat` defaults to false; the worker saves and verifies the full local report before scheduling source cleanup. The original handle can recover that saved report after restart or an interrupted response;
 - preserve every returned identifier and never start a duplicate run because one call timed out.
 

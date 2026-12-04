@@ -12,7 +12,7 @@ A large tool catalog, a successful raw RPC, or response prose alone is not produ
 
 ### Function surface
 
-Use the installed `gemini-web-mcp` function server for Chat, Task, media, Research and operation recovery. `ask-gemini` keeps the Flash compatibility default, preferring discovered Hydrogen, and retains observed sources. Exact Neon/Carbon choices and verified plan restrictions use the current account registry. Its `inputs`, Notebook IDs and session options are mutually exclusive. Notebook IDs start background ordinary Chat, while `run-task` starts Task. Preserve `execution_mode="chat"|"task"` and the original operation handle. Each public `generate-image`, `generate-video` or `generate-music` call starts one background operation, defaults its media model to discovered Hydrogen and waits up to 120 seconds on that original handle. Zero returns immediately; result recovery also accepts 0–120 seconds without re-submitting. Web video supports 10/15 seconds and landscape/portrait choices. Report derivatives belong to `function-full`. Assist preserves the compatibility `gemini_search` schema. Verify app changes by resource read-back.
+Use the installed `gemini-web-mcp` function server for Chat, Task, media, Research and operation recovery. `ask-gemini` keeps the Flash compatibility default, preferring discovered Hydrogen, and retains observed sources. Exact Neon/Carbon choices and verified plan restrictions use the current account registry. Its `inputs`, Notebook IDs and session options are mutually exclusive. Notebook IDs start background ordinary Chat, while `run-task` starts Task. Preserve `execution_mode="chat"|"task"` and the original operation handle. Each public `generate-image`, `generate-video` or `generate-music` call starts one background operation, defaults its media model to discovered Hydrogen and returns its original handle immediately by default; an optional 0–300 second observation wait or `get-operation` read checks that original operation without re-submitting. Web video supports 10/15 seconds and landscape/portrait choices. Report derivatives belong to `function-full`. Assist preserves the compatibility `gemini_search` schema. Verify app changes by resource read-back.
 
 ### Account surface
 
@@ -145,7 +145,7 @@ prompt
 optional context
 model / thinking controls
 optional inputs
-or notebook_ids / timeout_seconds / operation_id
+or notebook_ids / operation_id
 or start_session / session_id / recover_only
 ```
 

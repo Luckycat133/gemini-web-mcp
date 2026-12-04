@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.24.7 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.24.10 development)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
@@ -33,7 +33,9 @@ Stable verified releases live on `main` (v0.24.2) and active development on `dev
 
 Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli`. Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
-`ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) wait with MCP `notifications/progress` heartbeats by default (`wait_seconds=0` returns a handle immediately) and resume cleanly via `get-operation`.
+`ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
+
+Ordinary chat, mixed input, and session turns in `ask-gemini` wait for the Gemini reply without an MCP generation time limit. Notebook Chat, Task, Deep Research, and media return an `operation_id` immediately by default on the unified surface. A positive `wait_seconds` observes the original operation for that call only. Use `get-operation` with the same ID to continue, including after reconnecting.
 
 Use `check-quota` to verify account credit balances after a request is rate-limited. Honor an explicit cooldown. If the retry time is unknown, wait about 10 minutes or try again off-peak. For pending or unverified work, resume the original handle with `get-operation`. The quota check retries initialization once after a known local browser cooldown.
 
@@ -49,11 +51,11 @@ Account history defaults to compact metadata and bounded explicit text reads. `g
 
 This server delegates MCP protocol behavior — discovery, version negotiation, JSON-RPC framing, the legacy `initialize` handshake, result validation, and structured protocol errors — to the official `mcp` Python SDK v2 through a dedicated `MCPServer` adapter. It contains no custom protocol stack; the codes in `error_handler.py` (`NO_COOKIE`, `INVALID_COOKIE`, `SESSION_NOT_FOUND`, …) are application-level errors returned in tool content, not JSON-RPC protocol errors.
 
-The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both current `server/discover` clients on protocol `2026-07-28` and compatibility clients using the `2025-11-25` initialize path. Every tool advertises an `outputSchema` and returns validated `structuredContent` while retaining its existing text. See the explicit [SDK/client compatibility and v1 end-of-support policy](docs/mcp-sdk-compatibility.md).
+The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both current `server/discover` clients on protocol `2026-07-28` and compatibility clients using the `2025-11-25` initialize path. The unified tools return a single text block with typed evidence in `_meta.domain_result`. Compatibility profiles continue to advertise an `outputSchema` and return validated `structuredContent`. See the explicit [SDK/client compatibility and v1 end-of-support policy](docs/mcp-sdk-compatibility.md).
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.24.7`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The development branch runtime Skill is `0.24.10`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
@@ -130,7 +132,7 @@ Image creation and editing accept ordered `image_paths`. A follow-up edit can pa
 
 Media defaults to discovered Hydrogen. Web music and video use the native browser composer and ProcessSession workflow, verifying the selected model after entering the prompt and before one send. They require Chrome/Chromium; `GEMINI_WEB_MEDIA_TRANSPORT=sdk` explicitly selects compatibility transport without changing image or paid API routing. Video preserves Web `duration_seconds=10|15` and `aspect_ratio="16:9"|"9:16"` only when the current UI supports them. The App chooses the media generator; route labels do not establish its exact version. [Media routing and evidence](docs/models.md)
 
-Native video accepts one local `image_path`, uploaded and verified in the composer before Send; missing or changed attachment evidence blocks submission. A separately recorded Carbon test verified a 10.026667-second reference video and primary `background=false` returning local artifacts with completed cleanup. Legacy primary/compact native calls wait on one protected operation and return its original handle on timeout; unknown results and failed saves do not trigger cleanup. [Media argument and recovery contracts](docs/api-reference.md)
+Native video accepts one local `image_path`, uploaded and verified in the composer before Send; missing or changed attachment evidence blocks submission. A separately recorded Carbon test verified a 10.026667-second reference video and primary `background=false` returning local artifacts with completed cleanup. Legacy primary/compact native calls wait on one protected operation; unknown results and failed saves keep the original operation protected. [Media argument and recovery contracts](docs/api-reference.md)
 
 Music may produce an MP4 with a verified audio track; MP3 is not guaranteed. Authorized installed-MCP tests have saved usable Hydrogen/Neon videos and music, including explicit Neon Low/Short/Instrumental music, with independent artifact QA and cleanup. Other requests returned refusal, notation or pre-submit errors. Keep the exact operation and generation identity when recovering results; success for one request does not establish every model, option or prompt. [Per-build live evidence and limitations](docs/live-media-diagnosis-2026-11-22.md)
 
@@ -146,12 +148,14 @@ To select **Gemini Omni 1.2 Flash** by exact model ID, configure `GEMINI_API_KEY
 
 The explicit API route accepts 3–15 whole seconds and an optional JPEG, PNG or WebP reference. It uses the same background handle and returns a verified local MP4. API interaction cleanup runs after verification unless `retain_chat=true`. See [video routing and usage](docs/models.md#视频生成).
 
-`gemini_create_media` waits up to 120 seconds on its original background operation by default; use `wait_seconds=0` for an immediate handle and `gemini_get_operation_result(wait_seconds=30)` for subsequent waits. No wait resubmits generation.
+Media submission returns its operation handle. Use a positive `wait_seconds` to observe the original operation, or call `gemini_get_operation_result(wait_seconds=30)` later with the same ID.
 
 Music and Deep Research accept `thinking_level="standard"` by default. Native music/video report thinking strength as unverified rather than claiming this input selected a Web setting; Chat and SDK routes preserve their existing behavior. Research recovery keeps the original level. Thinking strength does not identify a media generator version.
 An authorized local Flash/standard test produced verified music files and a separate Flash/standard research report; both conversations were independently verified absent after cleanup. Other requests and account conditions can produce different results.
 
 See [copyable Codex, Claude Desktop, Claude Code, and VS Code configurations plus verified text/image walkthroughs](docs/client-examples.md). Live examples require explicit account opt-in; no live Gemini request is part of PR CI.
+
+Unified replies keep the useful output in one text block. Background starts surface the operation ID and state, and recovery includes any file path, artifact ID, or Task confirmation fields needed for the next call.
 
 ## Compatibility Tool Profiles
 
