@@ -29,9 +29,16 @@ from starlette.routing import Route
 from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
 
 from . import __version__
-from .client_wrapper import delete_remote_chat, get_gemini_client, initialize_client
+from .client_wrapper import (
+    cleanup_due_remote_chats,
+    delete_remote_chat,
+    get_gemini_client,
+    initialize_client,
+    schedule_remote_chat_cleanup,
+)
 from .constants import is_generation_failure_reply
 from .domain.results import DomainErrorCode, classify_exception
+from .services.cleanup_scope import observe_cleanup_frames
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
@@ -40,8 +47,9 @@ from .tools.utils import extract_remote_chat_id
 logger = logging.getLogger(__name__)
 
 _STICKY_MAX_SESSIONS = 128
-_STICKY_IDLE_TTL_SECONDS = 1800.0
+_STICKY_IDLE_TTL_SECONDS = 900.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
+_SWEEP_INTERVAL_SECONDS = 60.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
@@ -175,6 +183,16 @@ class StickyChatStore:
     def misses(self) -> int:
         return self._misses
 
+    @property
+    def idle_ttl_seconds(self) -> float:
+        return self._idle_ttl_seconds
+
+    async def prune_expired(self) -> int:
+        async with self._guard:
+            expired_cids = self._prune_expired_locked()
+        await _cleanup_chat_ids(expired_cids)
+        return len(expired_cids)
+
     async def match_prefix(
         self,
         *,
@@ -236,6 +254,15 @@ class StickyChatStore:
                 oldest_key, oldest = self._entries.popitem(last=False)
                 if oldest.chat_id:
                     self._remove_key_tracking_locked(oldest_key, oldest.chat_id, evict_cids)
+        if cid:
+            with suppress(Exception):
+                schedule_remote_chat_cleanup(
+                    cid,
+                    retain_chat=False,
+                    delete_after_seconds=max(0, int(self._idle_ttl_seconds)),
+                    source="http_api:sticky",
+                    reschedule_pending=True,
+                )
         await _cleanup_chat_ids(evict_cids)
         return cid
 
@@ -294,8 +321,18 @@ async def _cleanup_chat_ids(cids: list[str]) -> None:
         return
 
     async def _delete_one(cid: str) -> None:
+        deleted = False
         with suppress(Exception):
-            await delete_remote_chat(cid)
+            deleted = bool(await delete_remote_chat(cid))
+        if not deleted:
+            with suppress(Exception):
+                schedule_remote_chat_cleanup(
+                    cid,
+                    retain_chat=False,
+                    delete_after_seconds=0,
+                    source="http_api:cleanup_retry",
+                    reschedule_pending=True,
+                )
 
     await asyncio.gather(*(_delete_one(cid) for cid in targets), return_exceptions=True)
 
@@ -345,6 +382,28 @@ def _context_file_bytes() -> int:
     except ValueError:
         return _DEFAULT_CONTEXT_FILE_BYTES
     return parsed if parsed > 0 else 0
+
+
+def _sticky_idle_ttl() -> float:
+    raw = os.environ.get("GEMINI_API_STICKY_IDLE_TTL", "").strip()
+    if not raw:
+        return _STICKY_IDLE_TTL_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return _STICKY_IDLE_TTL_SECONDS
+    return parsed if parsed > 0 else _STICKY_IDLE_TTL_SECONDS
+
+
+def _sweep_interval() -> float:
+    raw = os.environ.get("GEMINI_API_SWEEP_INTERVAL", "").strip()
+    if not raw:
+        return _SWEEP_INTERVAL_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return _SWEEP_INTERVAL_SECONDS
+    return parsed if parsed > 0 else 0.0
 
 
 def _is_retryable_canned_refusal(text: str) -> bool:
@@ -1140,6 +1199,7 @@ async def _execute_gemini_stream(
     allowed_tools: set[str],
     media_dir: Path,
     base_url: str,
+    one_shot: bool = False,
 ) -> tuple[bool, str | None, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + initialize client, then yield normalized stream events."""
     system_hash = _sha256_text(effective_system)
@@ -1177,11 +1237,31 @@ async def _execute_gemini_stream(
         saved_images: list[dict[str, str]] = []
         final_response: Any = None
         observed_meta: list[str] = []
+        observed_cids: list[str] = []
         active_chat: Any = None
         recorded = False
         downstream_emitted = False
         auth_refreshed = False
         stability_retried = False
+
+        def _on_observed_identity(obj: Any) -> None:
+            cand = extract_remote_chat_id(obj)
+            if not (isinstance(cand, str) and cand.startswith("c_")):
+                raw_cid = getattr(obj, "cid", None)
+                if isinstance(raw_cid, str) and raw_cid.startswith("c_"):
+                    cand = raw_cid
+                else:
+                    return
+            if cand not in observed_cids:
+                observed_cids.append(cand)
+            with suppress(Exception):
+                schedule_remote_chat_cleanup(
+                    cand,
+                    retain_chat=False,
+                    delete_after_seconds=0 if one_shot else max(0, int(store.idle_ttl_seconds)),
+                    source="http_api:oneshot" if one_shot else "http_api:sticky",
+                    reschedule_pending=True,
+                )
 
         try:
             while True:
@@ -1200,15 +1280,19 @@ async def _execute_gemini_stream(
 
                 async def _discard_attempt_chat(chat_obj: Any, resp_obj: Any) -> None:
                     nonlocal prev_cid, existing_meta
+                    targets: list[str] = list(observed_cids)
+                    observed_cids.clear()
+                    fallback_cid = _extract_chat_cid(chat_obj, resp_obj)
+                    if fallback_cid and fallback_cid not in targets:
+                        targets.append(fallback_cid)
                     if prev_cid:
                         evict_target = prev_cid
                         prev_cid = None
                         existing_meta = None
                         await store.evict_chat(evict_target)
-                        return
-                    orphan = _extract_chat_cid(chat_obj, resp_obj)
-                    if orphan:
-                        await _cleanup_chat_ids([orphan])
+                        targets = [t for t in targets if t != evict_target]
+                    if targets:
+                        await _cleanup_chat_ids(targets)
 
                 def _flush_provisional() -> list[tuple[str, Any]]:
                     nonlocal provisional_mode, downstream_emitted
@@ -1244,7 +1328,9 @@ async def _execute_gemini_stream(
                                 )
                                 active_chat = chat
                                 try:
-                                    with (client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext()):
+                                    with (
+                                        client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext()
+                                    ), observe_cleanup_frames(_on_observed_identity):
                                         async for chunk in client.generate_content_stream(
                                             prompt=attempt_prompt,
                                             model=model,
@@ -1391,9 +1477,15 @@ async def _execute_gemini_stream(
             cid = (
                 observed_meta[0]
                 if observed_meta and observed_meta[0].startswith("c_")
-                else extract_remote_chat_id(final_response)
+                else (extract_remote_chat_id(final_response) or (observed_cids[-1] if observed_cids else None))
             )
-            if observed_meta and (full_visible or tool_calls):
+            if one_shot:
+                cleanup_targets = list(observed_cids)
+                if cid and cid not in cleanup_targets:
+                    cleanup_targets.append(cid)
+                await _cleanup_chat_ids(cleanup_targets)
+                recorded = True
+            elif observed_meta and (full_visible or tool_calls):
                 assistant_blocks: list[dict[str, Any]] = []
                 if full_visible:
                     assistant_blocks.append({"type": "text", "text": full_visible})
@@ -1437,16 +1529,19 @@ async def _execute_gemini_stream(
             )
         finally:
             if not recorded and existing_meta is None:
+                cleanup_targets = list(observed_cids)
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
-                if orphan_cid:
-                    asyncio.create_task(_cleanup_chat_ids([orphan_cid]))
+                if orphan_cid and orphan_cid not in cleanup_targets:
+                    cleanup_targets.append(orphan_cid)
+                if cleanup_targets:
+                    asyncio.create_task(_cleanup_chat_ids(cleanup_targets))
 
     return sticky_hit, prev_cid, run_stream()
 
 
 def create_app() -> Starlette:
     """Create the ASGI application exposing Anthropic + OpenAI endpoints over Gemini Web."""
-    store = StickyChatStore()
+    store = StickyChatStore(idle_ttl_seconds=_sticky_idle_ttl())
     max_concurrency = max(1, int(os.environ.get("GEMINI_API_MAX_CONCURRENCY", "2")))
     semaphore = asyncio.Semaphore(max_concurrency)
     media_dir = _media_dir()
@@ -1517,13 +1612,15 @@ def create_app() -> Starlette:
         out_cfg: Mapping[str, Any] = raw_out_cfg if isinstance(raw_out_cfg, Mapping) else {}
         think_cfg: Mapping[str, Any] = raw_think_cfg if isinstance(raw_think_cfg, Mapping) else {}
         requested_model = str(body.get("model") or "gemini-4-hydrogen")
+        raw_max_tokens = body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None
         model, thinking_level = _resolve_model_and_thinking(
             requested_model,
             effort=str(out_cfg.get("effort") or "") or None,
             thinking_type=str(think_cfg.get("type") or "") or None,
-            max_tokens=body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None,
+            max_tokens=raw_max_tokens,
             has_tools=bool(tools),
         )
+        one_shot = not tools and isinstance(raw_max_tokens, int) and 0 < raw_max_tokens <= 128 and len(messages) == 1
         base_url = str(request.base_url).rstrip("/")
         input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
@@ -1538,6 +1635,7 @@ def create_app() -> Starlette:
                 allowed_tools=allowed_tools,
                 media_dir=media_dir,
                 base_url=base_url,
+                one_shot=one_shot,
             )
         except Exception as err:
             code, msg = _api_error_status_and_message(err)
@@ -1746,6 +1844,7 @@ def create_app() -> Starlette:
             max_tokens=raw_oai_max,
             has_tools=bool(tools),
         )
+        one_shot = not tools and isinstance(raw_oai_max, int) and 0 < raw_oai_max <= 128 and len(messages) == 1
         base_url = str(request.base_url).rstrip("/")
         prompt_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
@@ -1760,6 +1859,7 @@ def create_app() -> Starlette:
                 allowed_tools=allowed_tools,
                 media_dir=media_dir,
                 base_url=base_url,
+                one_shot=one_shot,
             )
         except Exception as err:
             code, msg = _api_error_status_and_message(err)
@@ -1932,24 +2032,39 @@ def create_app() -> Starlette:
     async def _warmup_client() -> None:
         try:
             await initialize_client()
+            with suppress(Exception):
+                await cleanup_due_remote_chats()
             logger.info("Gemini Web client warmup complete.")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.warning("Gemini Web client warmup failed: %s", exc)
 
+    async def _sweep_loop(interval: float) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            with suppress(Exception):
+                await store.prune_expired()
+            with suppress(Exception):
+                await cleanup_due_remote_chats()
+
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         warmup_task: asyncio.Task[None] | None = None
+        sweep_task: asyncio.Task[None] | None = None
         if os.environ.get("GEMINI_API_SKIP_WARMUP") != "1":
             warmup_task = asyncio.create_task(_warmup_client())
+        sweep_interval = _sweep_interval()
+        if sweep_interval > 0:
+            sweep_task = asyncio.create_task(_sweep_loop(sweep_interval))
         try:
             yield
         finally:
-            if warmup_task is not None and not warmup_task.done():
-                warmup_task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await warmup_task
+            for bg_task in (sweep_task, warmup_task):
+                if bg_task is not None and not bg_task.done():
+                    bg_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await bg_task
             await store.close()
 
     return Starlette(

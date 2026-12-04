@@ -703,3 +703,126 @@ def test_pre_emission_retry_on_timeout_and_canned_refusal(monkeypatch, tmp_path)
 
     assert "c_timeout_orphan" in deleted
     assert "c_refusal_orphan" in deleted
+
+
+def test_early_frame_observer_and_one_shot_cleanup(monkeypatch, tmp_path):
+    from src.services.cleanup_scope import observe_upstream_identity
+
+    deleted: list[str] = []
+    scheduled: list[tuple[str, dict]] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class ObserverTestClient:
+        client = object()
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                # Emit upstream cid via cleanup frame observer, then fail before chat.metadata is populated
+                observe_upstream_identity(SimpleNamespace(cid="c_early_orphan_frame"))
+                raise RuntimeError("mid-stream disconnect before chat.metadata")
+            # Call 2: one-shot utility response
+            kwargs["chat"].metadata = ["c_oneshot_1", "r_o", "rc_o"]
+            observe_upstream_identity(SimpleNamespace(cid="c_oneshot_1"))
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta="FAST_TITLE", text="FAST_TITLE",
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = ObserverTestClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(side_effect=lambda cid: deleted.append(cid) or True))
+    monkeypatch.setattr(
+        http_api,
+        "schedule_remote_chat_cleanup",
+        lambda cid, **kwargs: scheduled.append((cid, kwargs)),
+    )
+
+    with TestClient(http_api.create_app()) as tc:
+        r_err = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "Trigger mid-stream error"}],
+        })
+        assert r_err.status_code == 502
+
+        r_oneshot = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": "Say FAST_TITLE"}],
+        })
+        assert r_oneshot.status_code == 200
+        assert r_oneshot.json()["content"][0]["text"] == "FAST_TITLE"
+        h = tc.get("/health").json()
+        assert h["sticky_sessions"] == 0 and h["sticky_chats"] == 0
+
+    assert "c_early_orphan_frame" in deleted
+    assert "c_oneshot_1" in deleted
+    assert any(cid == "c_early_orphan_frame" and kw["source"] == "http_api:sticky" for cid, kw in scheduled)
+    assert any(cid == "c_oneshot_1" and kw["delete_after_seconds"] == 0 and kw["source"] == "http_api:oneshot" for cid, kw in scheduled)
+
+
+def test_sticky_prune_expired_and_failed_delete_reschedules(monkeypatch):
+    import time as time_mod
+
+    deleted: list[str] = []
+    scheduled: list[tuple[str, dict]] = []
+    fail_delete = False
+
+    async def fake_delete(cid: str) -> bool:
+        deleted.append(cid)
+        if fail_delete:
+            return False
+        return True
+
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_delete)
+    monkeypatch.setattr(
+        http_api,
+        "schedule_remote_chat_cleanup",
+        lambda cid, **kwargs: scheduled.append((cid, kwargs)),
+    )
+
+    async def _run() -> None:
+        nonlocal fail_delete
+        store = http_api.StickyChatStore(max_sessions=16, idle_ttl_seconds=1.0)
+        await store.record(
+            model="hydrogen",
+            thinking_level="medium",
+            system_hash="sys",
+            fingerprints=["fp1"],
+            metadata=["c_expire_ok", "r1", "rc1"],
+        )
+        assert any(cid == "c_expire_ok" and kw["source"] == "http_api:sticky" and kw["delete_after_seconds"] == 1 for cid, kw in scheduled)
+        # Age the entry past idle_ttl_seconds
+        next(iter(store._entries.values())).updated_at = time_mod.monotonic() - 10.0
+        pruned = await store.prune_expired()
+        assert pruned == 1
+        assert "c_expire_ok" in deleted
+        assert store.active_count == 0
+
+        fail_delete = True
+        await store.record(
+            model="hydrogen",
+            thinking_level="medium",
+            system_hash="sys",
+            fingerprints=["fp2"],
+            metadata=["c_retry_sched", "r2", "rc2"],
+        )
+        await store.evict_chat("c_retry_sched")
+        assert any(
+            cid == "c_retry_sched" and kw["source"] == "http_api:cleanup_retry" and kw["delete_after_seconds"] == 0
+            for cid, kw in scheduled
+        )
+
+    asyncio.run(_run())
