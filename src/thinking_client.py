@@ -196,7 +196,6 @@ def _apply_no_hang_slots(
         inner_request[30] = []
         inner_request[49] = 40
         inner_request[68] = 2
-        inner_request[83] = 1
         inner_request[91] = 1
         inner_request[96] = 1
         inner_request[98] = 1

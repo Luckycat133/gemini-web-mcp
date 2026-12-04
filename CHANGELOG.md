@@ -12,8 +12,8 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 ### Added
 
 - Local Anthropic/OpenAI HTTP API gateway (`gemini-web-cli serve`) with sticky same-context chat reuse, client tool-call XML bridge, generated media `/v1/media/{filename}` serving, SSE keepalives, and client warmup.
-- Paid-tier no-hang payload slot scope (`ThinkingLevelGeminiClient.no_hang_scope`), oversized prompt `message.txt` context spillover (`GEMINI_API_CONTEXT_FILE_BYTES`), tiered `45s`/`90s` upstream watchdog timeouts, and single pre-emission retry on timeout or canned refusal in `src/http_api.py`.
-- Persistent `cleanup.sqlite3` registration (`observe_cleanup_frames` + sticky TTL scheduling), immediate cleanup of one-shot utility calls (`max_tokens <= 128` without tools), startup overdue drain, and active background expiration sweeping in `src/http_api.py`.
+- Paid-tier no-hang payload slot scope (`ThinkingLevelGeminiClient.no_hang_scope`), oversized prompt `message.txt` context spillover (`GEMINI_API_CONTEXT_FILE_BYTES`), tiered `45s`/`90s` upstream watchdog timeouts, and single pre-emission retry on timeout or canned refusal in `src/http_api.py` (without enabling `agent84` on ordinary Carbon chat requests).
+- Persistent `cleanup.sqlite3` registration (`observe_cleanup_frames` + 180s sticky TTL scheduling + Task-aware `delete_task_metadata` and chat-absence fallback for `http_api:*` / retried cleanups), immediate cleanup of one-shot utility calls (`max_tokens <= 128` without tools), startup overdue drain, and 30s active background expiration sweeping in `src/http_api.py`.
 - Task confirmation card `button[9]` post-click label support, multi-card confirmation lookup, subagent Task discovery in `WebTaskApprovalWatcher`, persistent watcher activation inside `gemini-web-cli serve`, and `gemini-web-cli approve-tasks [--watch]`.
 - Direct runtime dependency declarations for `starlette` and `uvicorn` in `pyproject.toml` and `scripts/dependency_contract.py`.
 

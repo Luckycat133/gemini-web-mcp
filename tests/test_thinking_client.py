@@ -1360,7 +1360,7 @@ def test_inject_web_request_options_apply_no_hang_slots():
     ))
     assert out_neon[49] == 40
 
-    # Carbon / Argon (mode 8) -> full 99-slot layout with inner[49]=40
+    # Carbon / Argon (mode 8) -> 99-slot layout with inner[49]=40 without forcing agent84=1
     carbon = [None] * 81
     carbon[79] = 8
     carbon[80] = 4
@@ -1373,7 +1373,8 @@ def test_inject_web_request_options_apply_no_hang_slots():
     assert out_carbon[30] == []
     assert out_carbon[49] == 40
     assert out_carbon[68] == 2
-    assert (out_carbon[83], out_carbon[91], out_carbon[96], out_carbon[98]) == (1, 1, 1, 1)
+    assert out_carbon[83] is None
+    assert (out_carbon[91], out_carbon[96], out_carbon[98]) == (1, 1, 1)
 
     # Media tool value in inner[49] must never be overwritten
     media_inner = [None] * 81

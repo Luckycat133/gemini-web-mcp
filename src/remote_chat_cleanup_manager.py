@@ -471,10 +471,13 @@ class RemoteChatCleanupManager:
             source = pending.source if pending is not None else ""
             attempts = (pending.attempts if pending is not None else 0) + 1
 
+        record = self._store.get(account, cid)
+        if not source and record is not None:
+            source = record["source"] or ""
         if force:
             self._store.schedule(account, cid, time.time(), source, retain=False)
             self._store.expedite_pending(account, cid)
-        record = self._store.get(account, cid)
+            record = self._store.get(account, cid)
         if record and record["state"] in {"retained", "completed"}:
             state = CleanupState.RETAINED if record["state"] == "retained" else CleanupState.ALREADY_COMPLETED
             return CleanupObservation(state=state, upstream_chat_id=cid, idempotent=True, source=source)
@@ -520,7 +523,15 @@ class RemoteChatCleanupManager:
             from .services.web_context_transport import delete_task_metadata, refresh_task_schedule_guard
 
             known_task = self._is_known_task(account, cid, source)
-            task_present = known_task and await self._task_is_present(client, account, cid)
+            if known_task:
+                task_present = await self._task_is_present(client, account, cid)
+            elif source.startswith("http_api:") or not source:
+                try:
+                    task_present = await self._task_is_present(client, account, cid)
+                except Exception:
+                    task_present = False
+            else:
+                task_present = False
             schedules = await refresh_task_schedule_guard(client, cid) if task_present else []
             already_absent = False
             if not task_present and (known_task or attempts > 1):
@@ -555,7 +566,13 @@ class RemoteChatCleanupManager:
                 absent, _details = await observe_chat_absence(
                     client, cid, expected_account=account, account_key_provider=self._account_key_provider,
                 )
-                if absent is not True:
+                if absent is False:
+                    result = await delete_with_readback(
+                        client, cid, expected_account=account, account_key_provider=self._account_key_provider,
+                    )
+                    if result.meta.verification_status != "verified_absent":
+                        raise RuntimeError("Cleanup Task conversation absence could not be verified")
+                elif absent is not True:
                     raise RuntimeError("Cleanup Task conversation absence could not be verified")
             elif not already_absent:
                 result = await delete_with_readback(client, cid, expected_account=account,

@@ -48,9 +48,9 @@ from .tools.utils import extract_remote_chat_id
 logger = logging.getLogger(__name__)
 
 _STICKY_MAX_SESSIONS = 128
-_STICKY_IDLE_TTL_SECONDS = 900.0
+_STICKY_IDLE_TTL_SECONDS = 180.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
-_SWEEP_INTERVAL_SECONDS = 60.0
+_SWEEP_INTERVAL_SECONDS = 30.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
@@ -1259,7 +1259,7 @@ async def _execute_gemini_stream(
                 schedule_remote_chat_cleanup(
                     cand,
                     retain_chat=False,
-                    delete_after_seconds=max(300, int(store.idle_ttl_seconds)),
+                    delete_after_seconds=max(60, int(store.idle_ttl_seconds)),
                     source="http_api:oneshot" if one_shot else "http_api:sticky",
                     reschedule_pending=True,
                 )
@@ -2042,6 +2042,9 @@ def create_app() -> Starlette:
             logger.warning("Gemini Web client warmup failed: %s", exc)
 
     async def _sweep_loop(interval: float) -> None:
+        await asyncio.sleep(min(5.0, interval))
+        with suppress(Exception):
+            await cleanup_due_remote_chats()
         while True:
             await asyncio.sleep(interval)
             with suppress(Exception):

@@ -256,3 +256,33 @@ def test_late_frame_registration_stays_in_the_original_accounts_queue(tmp_path):
     assert instance._store.get("account-a", "c_owned")["state"] == "pending"
     assert instance._store.get("account-b", "c_owned") is None
     assert not instance._pending_cleanup and not instance._inflight_cleanup
+
+
+def test_http_api_sticky_task_cleanup_deletes_task_metadata_and_remaining_chat(tmp_path, monkeypatch):
+    from src.services import web_context_transport
+
+    task_present = {"c_http_task"}
+    deleted_tasks = []
+
+    async def fake_fetch_task_metadata(client, cid):
+        return {"chat_id": cid} if cid in task_present else None
+
+    async def fake_refresh_schedule_guard(client, cid):
+        return []
+
+    async def fake_delete_task_metadata(client, cid):
+        deleted_tasks.append(cid)
+        task_present.discard(cid)
+
+    monkeypatch.setattr(web_context_transport, "fetch_task_metadata", fake_fetch_task_metadata)
+    monkeypatch.setattr(web_context_transport, "refresh_task_schedule_guard", fake_refresh_schedule_guard)
+    monkeypatch.setattr(web_context_transport, "delete_task_metadata", fake_delete_task_metadata)
+
+    instance = manager(tmp_path)
+    instance._store.schedule("account", "c_http_task", 0, "http_api:sticky", retain=False)
+    client = Client(present={"c_http_task"})
+    observation = asyncio.run(instance.delete_chat_result("c_http_task", client=client))
+    assert observation.state is CleanupState.COMPLETED
+    assert deleted_tasks == ["c_http_task"]
+    assert client.delete_calls == ["c_http_task"]
+    assert not task_present and "c_http_task" not in client.present
