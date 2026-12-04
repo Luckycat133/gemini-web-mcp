@@ -18,7 +18,6 @@ from ..infrastructure.account_identity import (
 from ..infrastructure.omni_video_api import MAX_OMNI_IMAGE_BYTES, OmniVideoAPI, OmniVideoError, OmniVideoInteraction
 from ..infrastructure.operation_store import OperationRecord, OperationStore
 from .artifacts import detect_image_mime_type
-from .media_generation import media_timeout
 from .media_storage import OMNI_ARTIFACT_MODEL_VERIFIED, _save_generated_media, read_verified_media_artifacts
 
 
@@ -97,7 +96,7 @@ async def _finish_cleanup(api: OmniVideoAPI, store: OperationStore, record: Oper
 
 async def run_omni_video_job(
     store: OperationStore, operation_id: str, token: str, *,
-    request: dict[str, Any] | None, observation_seconds: float, poll_seconds: float,
+    request: dict[str, Any] | None, poll_seconds: float,
 ) -> None:
     """Start at most once. Recovery observes an exact API interaction, never a Web chat."""
     record = store.get(operation_id)
@@ -106,9 +105,6 @@ async def run_omni_video_job(
     key = omni_video_api_key()
     if omni_video_owner(key) != record.account_key:
         return
-    timeout = observation_seconds
-    if request is not None:
-        timeout = min(timeout, media_timeout("video", request.get("timeout_seconds")))
 
     def finish(state: str, phase: str, verification: str, code: DomainErrorCode | None = None) -> bool:
         return bool(operation_account_matches(record) and store.finish_worker(
@@ -117,7 +113,7 @@ async def run_omni_video_job(
         ))
 
     try:
-        async with asyncio.timeout(timeout), httpx2.AsyncClient(timeout=60, follow_redirects=False) as http:
+        async with httpx2.AsyncClient(timeout=60, follow_redirects=False) as http:
             api = OmniVideoAPI(http, key)
             if request is not None:
                 if not store.begin_omni_video(operation_id, worker_token=token):
@@ -171,7 +167,5 @@ async def run_omni_video_job(
                         else DomainErrorCode.CAPABILITY_UNAVAILABLE)
                 finish("partial", "omni_artifact_unverified", "artifact_not_verified", code)
                 return
-    except TimeoutError:
-        finish("partial", "omni_observation_timeout", "outcome_unverified", DomainErrorCode.TIMED_OUT)
     except OmniVideoError as error:
         finish("partial", "omni_observation_unverified", "outcome_unverified", error.code)

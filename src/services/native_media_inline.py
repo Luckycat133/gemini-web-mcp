@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from math import ceil
 from typing import Any
 
-from ..domain import ArtifactState, DomainResult, InlineMediaArtifactData, OperationState, result_from_exception
+from ..domain import ArtifactState, DomainResult, InlineMediaArtifactData, result_from_exception
 from ..domain.operations import LongOperationData, OperationReadData
 from ..infrastructure.operation_store import OperationStore
-from .deadlines import await_before_deadline
 from .operations import MAX_RESULT_WAIT_SECONDS, OperationService
 
 logger = logging.getLogger(__name__)
@@ -24,7 +21,7 @@ def _with_data(result: DomainResult[Any], data: InlineMediaData | None) -> Domai
 
 
 async def submit_and_wait_native_media(
-    request: dict[str, Any], *, operation: str, timeout_seconds: int,
+    request: dict[str, Any], *, operation: str,
 ) -> DomainResult[InlineMediaData]:
     from ..client_wrapper import get_gemini_client, initialize_client
     from .background import submit_media
@@ -39,29 +36,14 @@ async def submit_and_wait_native_media(
         return _with_data(submission, accepted)
 
     handle = accepted.operation_id
-    clock = asyncio.get_running_loop().time
-    deadline = clock() + timeout_seconds
-
-    def elapsed() -> DomainResult[InlineMediaData]:
-        data = OperationReadData(handle, operation, OperationState.PARTIAL, accepted.continuation_possible,
-                                 False, "wait_elapsed", media_type=accepted.media_type)
-        return DomainResult.success(data, operation_state=data.state, verification_status=data.verification_status)
-
     try:
-        # The worker owns cleanup. Inline polling only reads or recovers the accepted operation.
+        # The worker owns cleanup. Observation windows do not limit generation.
         service = OperationService(OperationStore(), get_gemini_client, initialize_client)
-        while (remaining := deadline - clock()) > 0:
-            result = await await_before_deadline(
-                service.get_result(handle, wait_seconds=min(MAX_RESULT_WAIT_SECONDS, ceil(remaining))),
-                timeout=remaining,
-            )
+        while True:
+            result = await service.get_result(handle, wait_seconds=MAX_RESULT_WAIT_SECONDS)
             data = result.data
             if data is None or data.verification_status != "wait_elapsed":
                 break
-        else:
-            return elapsed()
-    except TimeoutError:
-        return elapsed()
     except Exception as error:
         result = result_from_exception(error, logger=logger, operation=operation)
         data = None

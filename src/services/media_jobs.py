@@ -29,7 +29,7 @@ from .artifacts import is_response_queued, observed_backend_from_response, respo
 from .client_timeouts import client_readback_scope
 from .deadlines import await_before_deadline
 from .media_generation import (
-    VideoModeUnavailable, compose_media_prompt, generate_media_response, media_timeout, media_timeout_scope,
+    VideoModeUnavailable, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error,
 )
 from .media_inputs import MediaSourceUnavailable, source_image_upload
@@ -527,7 +527,6 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                     raise
             if not store.is_worker_owner(operation_id, worker_token) or (record is not None and not operation_account_matches(record)):
                 return
-            timeout = media_timeout(media_type, request.get("timeout_seconds"))
             source_operation = getattr(record, "source_operation_id", None)
             source_artifact = getattr(record, "source_artifact_id", None)
             valid, files, _ = validate_image_paths(request.get("image_paths"))
@@ -552,12 +551,11 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                         prompt = compose_media_prompt(media_type, prompt)
                 if not store.is_worker_owner(operation_id, worker_token) or (record is not None and not operation_account_matches(record)):
                     return
-                stack.enter_context(media_timeout_scope(client, timeout))
                 generation_arguments = dict(prompt=prompt, files=files or None, model=settings["request_model"],
-                                            thinking_level=request.get("thinking_level", "standard"), timeout=timeout)
+                                            thinking_level=request.get("thinking_level", "standard"))
                 if transport is not None:
                     generation_arguments["web_media_transport"] = transport
-                response = await asyncio.wait_for(generate_media_response(
+                response = await generate_media_response(
                     client, arguments=generation_arguments,
                     schedule_cleanup=schedule_remote_chat_cleanup_from_response,
                     retain_chat=request.get("retain_chat", False),
@@ -570,7 +568,7 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                         request.get("music_genre"),
                     ),
                     checkpoint=lambda response: _checkpoint(store, operation_id, worker_token, response),
-                ), timeout=timeout)
+                )
             if not store.is_worker_owner(operation_id, worker_token):
                 return
             record = store.get(operation_id)
