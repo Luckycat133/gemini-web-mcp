@@ -31,7 +31,7 @@ from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_
 logger = logging.getLogger(__name__)
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
-_SUBAGENT_PARENT_SCAN_LIMIT = 6
+_SUBAGENT_PARENT_SCAN_LIMIT = 20
 
 
 def web_task_approvals_enabled() -> bool:
