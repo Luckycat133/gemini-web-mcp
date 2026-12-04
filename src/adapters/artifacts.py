@@ -33,11 +33,21 @@ def format_artifact_block(
     artifacts: Sequence[Artifact],
     *,
     heading: str = "Artifacts",
+    compact: bool = False,
 ) -> str:
     if not artifacts:
         return ""
     lines = [f"{heading}:"]
     for artifact in artifacts:
+        if compact:
+            entry = f"- [{artifact.kind.value}] `{artifact.id}`"
+            location = artifact.local_path or artifact.uri
+            if location:
+                entry += f": {location}"
+            if not location or artifact.verification.status is not ArtifactVerificationStatus.VERIFIED:
+                entry += f" ({artifact.state.value}, {artifact.verification.status.value})"
+            lines.append(entry)
+            continue
         summary = [f"- [{artifact.kind.value}] `{artifact.id}`", f"state={artifact.state.value}"]
         if artifact.title:
             summary.append(artifact.title)
@@ -63,8 +73,9 @@ def append_artifact_block(
     artifacts: Sequence[Artifact],
     *,
     heading: str = "Artifacts",
+    compact: bool = False,
 ) -> list[TextContent]:
-    block = format_artifact_block(artifacts, heading=heading)
+    block = format_artifact_block(artifacts, heading=heading, compact=compact)
     if not content or not block:
         return content
     separator = "\n\n" if content[0].text.strip() else ""

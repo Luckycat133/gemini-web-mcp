@@ -23,6 +23,8 @@ REQUIRED_IMPORTS = {
     "mcp_types": "mcp-types",
     "orjson": "orjson",
     "pydantic": "pydantic",
+    "starlette": "starlette",
+    "uvicorn": "uvicorn",
 }
 
 
@@ -49,6 +51,8 @@ EXPECTED_REQUIREMENTS = {
     "mcp-types": "mcp-types>=2.0.0,<3",
     "orjson": "orjson>=3.11.7,<4",
     "pydantic": "pydantic>=2.0.0,<3",
+    "starlette": "starlette>=0.27,<2",
+    "uvicorn": "uvicorn>=0.31.1,<1",
 }
 
 EXPECTED_OPTIONAL_REQUIREMENTS = {

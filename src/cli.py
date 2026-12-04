@@ -678,6 +678,12 @@ def _build_parser() -> argparse.ArgumentParser:
         p_ca.add_argument("--offset", type=int, default=0)
         p_ca.add_argument("--include-completed", action="store_true")
 
+    # HTTP API gateway
+    p_serve = sub.add_parser("serve", help="Run local Anthropic/OpenAI HTTP API over Gemini Web.")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=18090)
+    p_serve.add_argument("--log-level", default="info")
+
     return parser
 
 
@@ -706,6 +712,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     compact = bool(args.compact)
     load_mcp_env_defaults()
+    if args.command == "serve":
+        import uvicorn
+        from .http_api import create_app
+
+        init_startup_infrastructure()
+        uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level)
+        return
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     try:
         with redirect_stdout(sys.stderr):

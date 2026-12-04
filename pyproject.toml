@@ -1,6 +1,6 @@
 [project]
 name = "gemini-mcp-server"
-version = "0.24.7"
+version = "0.24.10"
 description = "MCP server for Gemini Web API reverse engineering"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -26,6 +26,8 @@ dependencies = [
     "mcp-types>=2.0.0,<3",
     "orjson>=3.11.7,<4",
     "pydantic>=2.0.0,<3",
+    "starlette>=0.27,<2",
+    "uvicorn>=0.31.1,<1",
 ]
 
 [project.optional-dependencies]
