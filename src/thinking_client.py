@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+import os
 import re
 from typing import Any, AsyncGenerator, Callable, Iterator
 
@@ -65,6 +67,7 @@ class WebRequestOptions:
     task_conversation_id: str | None = None
     task_action_choice_id: str | None = None
     notebooks: tuple[tuple[str, str], ...] = ()
+    apply_no_hang: bool = False
 
 
 @dataclass
@@ -73,6 +76,12 @@ class _MediaReadback:
     rate_limit: Exception | None = None
 
 
+_uncapped_generation: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None] | None] = ContextVar(
+    "gemini_uncapped_generation", default=None
+)
+_scoped_generation_timeout: ContextVar[tuple[GeminiClient, asyncio.Task[Any] | None, float] | None] = ContextVar(
+    "gemini_scoped_generation_timeout", default=None
+)
 _web_request: ContextVar[WebRequestOptions | None] = ContextVar(
     "gemini_web_request",
     default=None,
@@ -93,6 +102,7 @@ _media_readback: ContextVar[_MediaReadback | None] = ContextVar("gemini_media_re
 _mutation_dispatch_owner: ContextVar[tuple[str, Callable[[], str | None]] | None] = ContextVar(
     "gemini_mutation_dispatch_owner", default=None
 )
+_no_hang_enabled: ContextVar[bool] = ContextVar("gemini_no_hang_enabled", default=False)
 
 
 @contextmanager
@@ -167,6 +177,36 @@ def _encode_learning_x9b(field_name: str, value: int) -> list[Any]:
 def _encode_learning_goa(mode_id: int) -> list[Any]:
     """Encode GOa.H4 selected companion ids in JSPB array form."""
     return [[mode_id]]
+
+
+def _apply_no_hang_slots(
+    inner_request: list[Any],
+    *,
+    mode_id: int | None,
+    level_id: int | None,
+) -> bool:
+    """Apply browser-captured inner-request slots that prevent silent hangs on paid accounts."""
+    if len(inner_request) > 49 and inner_request[49] is not None:
+        return False
+    changed = False
+    if mode_id == 8:
+        if len(inner_request) < 99:
+            inner_request.extend([None] * (99 - len(inner_request)))
+        inner_request[6] = [1]
+        inner_request[30] = []
+        inner_request[49] = 40
+        inner_request[68] = 2
+        inner_request[83] = 1
+        inner_request[91] = 1
+        inner_request[96] = 1
+        inner_request[98] = 1
+        changed = True
+    elif mode_id == 3 or (mode_id in {1, 6} and level_id != 2):
+        if len(inner_request) < 50:
+            inner_request.extend([None] * (50 - len(inner_request)))
+        inner_request[49] = 40
+        changed = True
+    return changed
 
 
 def inject_thinking_level(
@@ -246,7 +286,8 @@ def inject_web_request_options(
             raise WebWorkflowTransportChanged("Image generation requires an ordinary image request.")
         apply_image_generation_transport(inner_request)
 
-    if (len(inner_request) >= 81 and not (workflow or options.video_generation or options.learning_mode_id)
+    if (not options.apply_no_hang
+            and len(inner_request) >= 81 and not (workflow or options.video_generation or options.learning_mode_id)
             and type(inner_request[79]) is int and inner_request[79] > 0
             and type(inner_request[80]) is int and inner_request[80] == options.thinking_level_id):
         # The SDK already writes low and high to the ordinary request body.
@@ -294,6 +335,18 @@ def inject_web_request_options(
                                         action_choice_id=options.task_action_choice_id)
     if options.notebooks:
         apply_notebook_attachments(inner_request, options.notebooks, use_file_reference=not options.task_generation)
+    if options.apply_no_hang and not (workflow or options.video_generation or options.learning_mode_id):
+        effective_mode = (
+            inner_request[79]
+            if type(inner_request[79]) is int and inner_request[79] > 0
+            else options.thinking_mode_id
+        )
+        effective_level = (
+            options.thinking_level_id
+            if options.thinking_level_id is not None
+            else (inner_request[80] if type(inner_request[80]) is int else 1)
+        )
+        _apply_no_hang_slots(inner_request, mode_id=effective_mode, level_id=effective_level)
 
     patched = dict(request_data)
     outer_request[1] = orjson.dumps(inner_request).decode("utf-8")
@@ -312,6 +365,24 @@ class _ObservedChatSession(ChatSession):
 
 class ThinkingLevelGeminiClient(GeminiClient):
     """Gemini client that carries the current Web UI thinking-level selector."""
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in {"timeout", "watchdog_timeout"}:
+            owner = _uncapped_generation.get()
+            if owner is not None and owner[0] is self and super().__getattribute__("_running"):
+                try:
+                    if owner[1] is asyncio.current_task():
+                        return float("inf")
+                except RuntimeError:  # A copied context may be used in a synchronous thread.
+                    pass
+            scoped = _scoped_generation_timeout.get()
+            if scoped is not None and scoped[0] is self and super().__getattribute__("_running"):
+                try:
+                    if scoped[1] is asyncio.current_task():
+                        return scoped[2]
+                except RuntimeError:  # A copied context may be used in a synchronous thread.
+                    pass
+        return super().__getattribute__(name)
 
     async def _init_rpc(self) -> None:
         token = _initializing_client.set(self)
@@ -439,6 +510,9 @@ class ThinkingLevelGeminiClient(GeminiClient):
             kwargs["extended_thinking"] = False
             if options is not None:
                 options = replace(options, thinking_mode_id=None, thinking_level_id=None, thinking_level_name=None)
+        no_hang_enabled = os.getenv("GEMINI_WEB_NO_HANG_SLOTS", "1").strip().lower() not in {"0", "false", "no", "off"}
+        if _no_hang_enabled.get() and no_hang_enabled and tier in {"plus", "pro", "ultra"} and not kwargs.get("deep_research"):
+            options = replace(options, apply_no_hang=True) if options is not None else WebRequestOptions(apply_no_hang=True)
         token = _web_request.set(options)
         selection = ModelSelection(requested_model=requested_name, effective_model=selected.model_name,
                                    fallback_reason=reason, thinking_selectable=selectable,
@@ -449,6 +523,19 @@ class ThinkingLevelGeminiClient(GeminiClient):
         observed_success = False
         basic_thinking = (options is None or options.thinking_level_id in (None, 1)) and not kwargs.get(
             "extended_thinking"
+        )
+        # curl's per-request timeout=0 disables its streaming cutoff. The SDK
+        # also reads client timeout attributes for its independent watchdog.
+        # Scope that override to this generator task so other calls keep their limits.
+        if policy.purpose == "research" or kwargs.get("deep_research"):
+            kwargs["timeout"] = 0
+        wait_token = (_uncapped_generation.set((self, asyncio.current_task()))
+                      if kwargs.get("timeout") == 0 else None)
+        raw_scoped_timeout = kwargs.get("timeout")
+        scoped_token = (
+            _scoped_generation_timeout.set((self, asyncio.current_task(), float(raw_scoped_timeout)))
+            if wait_token is None and isinstance(raw_scoped_timeout, (int, float)) and float(raw_scoped_timeout) > 0
+            else None
         )
         try:
             async for response in super()._generate(*args, **kwargs):
@@ -470,6 +557,10 @@ class ThinkingLevelGeminiClient(GeminiClient):
                 store.record_flash_exhausted(account)
             raise
         finally:
+            if scoped_token is not None:
+                _scoped_generation_timeout.reset(scoped_token)
+            if wait_token is not None:
+                _uncapped_generation.reset(wait_token)
             _web_request.reset(token)
             if (completed and observed_success and family == "flash" and policy.purpose == "query"
                     and not kwargs.get("deep_research") and basic_thinking
@@ -857,6 +948,15 @@ class ThinkingLevelGeminiClient(GeminiClient):
             yield
         finally:
             _web_request.reset(token)
+
+    @contextmanager
+    def no_hang_scope(self, enabled: bool = True) -> Iterator[None]:
+        """Enable paid-tier no-hang payload slots within this context."""
+        token = _no_hang_enabled.set(enabled)
+        try:
+            yield
+        finally:
+            _no_hang_enabled.reset(token)
 
     @contextmanager
     def image_generation_scope(self, *, aspect_ratio: str | None = None) -> Iterator[None]:

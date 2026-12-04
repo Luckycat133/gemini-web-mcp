@@ -50,7 +50,7 @@ class _AnalysisCleanupObserver:
     def __init__(self, *, owner: str, retain_chat: bool, delay: int | None, source: str):
         self.owner = owner
         self.retain_chat = retain_chat
-        self.delay = delay if retain_chat else max(1800, delay or 0)
+        self.interrupted_delay = max(1800, delay or 0)
         self.source = source
         self.registered: set[str] = set()
         self.failed: set[str] = set()
@@ -61,7 +61,7 @@ class _AnalysisCleanupObserver:
             return
         try:
             result = schedule_remote_chat_cleanup(
-                cid, retain_chat=self.retain_chat, delete_after_seconds=self.delay,
+                cid, retain_chat=True,
                 source=f"{self.source}:in_progress", _owner_account=self.owner,
             )
             if not isinstance(result, CleanupObservation) or result.state in {
@@ -74,6 +74,20 @@ class _AnalysisCleanupObserver:
         except Exception:
             self.failed.add(cid)
 
+    def settle_interrupted(self, response: Any) -> None:
+        if response is not None:
+            self.observe(response)
+        if self.retain_chat:
+            return
+        for cid in self.registered | self.failed:
+            try:
+                schedule_remote_chat_cleanup(
+                    cid, delete_after_seconds=self.interrupted_delay,
+                    source=f"{self.source}:interrupted", _owner_account=self.owner,
+                )
+            except Exception as error:
+                logger.warning("Could not persist interrupted analysis cleanup error_type=%s", type(error).__name__)
+
 
 async def _generate_analysis(client: Any, prompt: str, *, observer: _AnalysisCleanupObserver,
                              **kwargs: Any) -> Any:
@@ -84,7 +98,7 @@ async def _generate_analysis(client: Any, prompt: str, *, observer: _AnalysisCle
         kwargs["chat"] = chat
     try:
         with observe_cleanup_frames(observer.observe):
-            return await asyncio.wait_for(client.generate_content(prompt, **kwargs), timeout=60)
+            return await client.generate_content(prompt, timeout=0, **kwargs)
     finally:
         if chat is not None:
             observer.observe(chat)
@@ -336,7 +350,7 @@ def register_file_tools(mcp: MCPServer) -> None:
             prompt = analysis_prompt or "Please analyze this file and tell me what you see."
 
             response = await _generate_analysis(client, prompt, observer=observer, files=[safe_file_path],
-                                                model=model_name, thinking_level=thinking_level, timeout=60)
+                                                model=model_name, thinking_level=thinking_level)
             observer.observe(response)
             if current_account_key() != owner:
                 raise PermissionError("Conversation account changed")
@@ -375,12 +389,8 @@ def register_file_tools(mcp: MCPServer) -> None:
         except Exception as e:
             return _analysis_failure_response(e, context, "❌ Error: 文件分析失败，请查看结构化错误详情。", observer)
         finally:
-            if response is not None and not cleanup_finalized:
-                try:
-                    if observer is not None:
-                        observer.observe(response)
-                except Exception as cleanup_error:
-                    logger.warning("Could not persist interrupted file cleanup error_type=%s", type(cleanup_error).__name__)
+            if observer is not None and not cleanup_finalized:
+                observer.settle_interrupted(response)
 
     @mcp.tool(annotations=MUTATES_REMOTE)
     async def gemini_analyze_url(
@@ -453,7 +463,7 @@ def register_file_tools(mcp: MCPServer) -> None:
             observer = _AnalysisCleanupObserver(owner=owner, retain_chat=retain_chat, delay=delete_after_seconds,
                                                 source="gemini_analyze_url")
             response = await _generate_analysis(client, prompt, observer=observer, model=model_name,
-                                                thinking_level=thinking_level, timeout=60)
+                                                thinking_level=thinking_level)
             observer.observe(response)
             if current_account_key() != owner:
                 raise PermissionError("Conversation account changed")
@@ -490,9 +500,5 @@ def register_file_tools(mcp: MCPServer) -> None:
         except Exception as e:
             return _analysis_failure_response(e, context, "❌ Error: URL 分析失败，请查看结构化错误详情。", observer)
         finally:
-            if response is not None and not cleanup_finalized:
-                try:
-                    if observer is not None:
-                        observer.observe(response)
-                except Exception as cleanup_error:
-                    logger.warning("Could not persist interrupted URL cleanup error_type=%s", type(cleanup_error).__name__)
+            if observer is not None and not cleanup_finalized:
+                observer.settle_interrupted(response)
