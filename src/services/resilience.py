@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import logging
 import math
+import os
 import time
 from typing import Any
 
@@ -71,19 +72,43 @@ def is_transient_error(error: BaseException) -> bool:
 
 
 async def try_auto_refresh_auth(error: BaseException) -> bool:
-    """Silently reload fresh Chrome cookies once when a cached session expired."""
-    from ..client_manager import browser_cookie_auto_load_enabled, invalidate_verified_browser_session_cache
-    from ..client_wrapper import ensure_web_cookie, initialize_client, reset_client_async
+    """Silently reload fresh browser cookies once when a borrowed session expired."""
+    from ..client_manager import (
+        COOKIE_MANAGER_AVAILABLE,
+        browser_cookie_auto_load_enabled,
+        get_cookie_manager,
+        invalidate_verified_browser_session_cache,
+        prepare_browser_cookie_cache,
+    )
+    from ..client_wrapper import _client_manager, ensure_web_cookie, initialize_client, reset_client_async
     from ..domain.results import DomainErrorCode, classify_exception
 
     if not browser_cookie_auto_load_enabled():
         return False
     classified = classify_exception(error)
-    if classified.error is None or classified.error.code != DomainErrorCode.AUTH_EXPIRED:
+    if classified.error is None or classified.error.code not in {
+        DomainErrorCode.AUTH_EXPIRED,
+        DomainErrorCode.AUTH_REQUIRED,
+    }:
+        return False
+    cookie_source = ""
+    if COOKIE_MANAGER_AVAILABLE:
+        try:
+            cookie_info = get_cookie_manager().get_cookie()
+            cookie_source = str(getattr(cookie_info, "source", "") or "")
+        except Exception:
+            cookie_source = ""
+    if os.environ.get("GEMINI_PSID") and not cookie_source.startswith(("browser_", "browser_worker")):
         return False
     try:
         invalidate_verified_browser_session_cache()
+        prepare_browser_cookie_cache(force=True)
         await reset_client_async()
+        os.environ.pop("GEMINI_PSID", None)
+        os.environ.pop("GEMINI_PSIDTS", None)
+        if getattr(_client_manager, "browser_auth_reason", None) != "BROWSER_COOKIE_RATE_LIMITED":
+            _client_manager.browser_auth_reason = None
+            _client_manager._browser_retry_at = 0.0
         await asyncio.to_thread(ensure_web_cookie)
         await initialize_client()
         return True

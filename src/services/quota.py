@@ -11,8 +11,9 @@ from typing import Any
 from gemini_webapi.constants import GRPC
 from gemini_webapi.types import RPCData
 
-from ..client_manager import ClientRateLimited
+from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
 from ..domain import DomainErrorCode, DomainResult, result_from_exception
+from .resilience import try_auto_refresh_auth
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,7 @@ async def fetch_quota_summary(client: Any) -> DomainResult[dict[str, Any]]:
         return result_from_exception(error, logger=logger, operation="check_quota")
 
 
-def _format_window_line(label: str, window: Mapping[str, Any] | None) -> str:
+def _format_window_line(label: str, window: Mapping[str, Any] | None, *, compact: bool = False) -> str:
     if not isinstance(window, Mapping):
         return f"- {label}: unavailable"
     rem = window.get("remaining_credits")
@@ -209,22 +210,26 @@ def _format_window_line(label: str, window: Mapping[str, Any] | None) -> str:
         parts.append(f"{rem:,} / {tot:,} credits remaining")
     elif rem is not None:
         parts.append(f"{rem:,} credits remaining")
-    if pct is not None:
+    if pct is not None and (not compact or rem is None or tot is None):
         parts.append(f"{pct:g}% used")
     summary = ", ".join(parts) if parts else "reported without credit breakdown"
     return f"- {label}: {summary} (resets: {reset_at})"
 
 
-def format_quota_markdown(payload: Mapping[str, Any]) -> str:
+def format_quota_markdown(payload: Mapping[str, Any], *, compact: bool = False) -> str:
     tier_raw = payload.get("tier")
     tier: Mapping[str, Any] = tier_raw if isinstance(tier_raw, Mapping) else {}
     tier_label = tier.get("label") or tier.get("id") or "unknown"
     overage = payload.get("use_overage_ai_credits")
+    title = (f"Gemini Web quota ({tier_label})" if compact
+             else f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})")
     lines = [
-        f"Gemini Web Quota (tier: {tier_label}, overage_ai_credits: {overage})",
-        _format_window_line("5h window", payload.get("current_5h")),
-        _format_window_line("Weekly window", payload.get("weekly")),
+        title,
+        _format_window_line("5h window", payload.get("current_5h"), compact=compact),
+        _format_window_line("Weekly window", payload.get("weekly"), compact=compact),
     ]
+    if compact and isinstance(overage, bool):
+        lines.append(f"- Overage credits: {'enabled' if overage else 'disabled'}")
     if payload.get("ai_credits_remaining") is not None:
         lines.append(f"- AI credits remaining: {payload['ai_credits_remaining']}")
     return "\n".join(lines)
@@ -236,13 +241,25 @@ async def fetch_initialized_quota_summary(
 ) -> DomainResult[dict[str, Any]]:
     try:
         try:
-            await client_initializer()
-        except ClientRateLimited as error:
-            delay = error.retry_after_seconds
-            if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
+            try:
+                await client_initializer()
+            except ClientRateLimited as error:
+                delay = error.retry_after_seconds
+                if error.quota_window != "browser_probe_cooldown" or type(delay) is not int or not 1 <= delay <= 30:
+                    raise
+                await asyncio.sleep(delay)
+                await client_initializer()
+        except Exception as error:
+            if not await try_auto_refresh_auth(error):
                 raise
-            await asyncio.sleep(delay)
-            await client_initializer()
-        return await fetch_quota_summary(client_provider())
+        result = await fetch_quota_summary(client_provider())
+        if (
+            not result.ok
+            and result.error is not None
+            and result.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
+            and await try_auto_refresh_auth(ClientAuthenticationRequired(result.error.message))
+        ):
+            result = await fetch_quota_summary(client_provider())
+        return result
     except Exception as error:
         return result_from_exception(error, logger=logger, operation="check_quota")

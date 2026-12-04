@@ -8,8 +8,8 @@ waits for the final report: it returns a typed
 rides on the preserved upstream identifiers instead of any connection-local
 MCP state. The plan/start orchestration is shared with the compatibility
 ``gemini_deep_research`` tool through
-:func:`run_deep_research_start_phase`, so both surfaces keep identical phase
-deadlines, TIMED_OUT classification, and chat-cleanup scheduling.
+:func:`run_deep_research_start_phase`, so both surfaces share upstream observation, recovery,
+and chat-cleanup scheduling.
 """
 
 from __future__ import annotations
@@ -42,7 +42,6 @@ from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from ..infrastructure.rpc_contracts import execute_contract, get_contract
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .client_timeouts import client_timeout_scope
 from .cleanup_scope import observe_cleanup_frames
 from .deadlines import await_before_deadline, consume_finished_task as consume_finished_task
 from .model_policy import model_policy_scope
@@ -64,13 +63,15 @@ class _SafeResearchLogger(logging.Logger):
 _safe_failure_logger = _SafeResearchLogger(__name__ + ".safe")
 
 RESEARCH_CLEANUP_SOURCE = "gemini_research"
-DEFAULT_RESEARCH_TIMEOUT_SECONDS = 600
-RESEARCH_START_TIMEOUT_SECONDS = 120
 RESEARCH_DEFERRED_CLEANUP_SECONDS = 1800
 
 
 class ResearchCleanupPreconditionError(RuntimeError):
     """A research confirmation cannot proceed without durable cleanup evidence."""
+
+
+class _NativeResearchOutcomeUnknown(RuntimeError):
+    """A native Send may have reached Gemini before browser observation failed."""
 
 
 @dataclass(frozen=True)
@@ -234,7 +235,6 @@ class ResearchRequest:
     query: str
     model: str = "flash"
     thinking_level: str = "standard"
-    timeout_seconds: int = DEFAULT_RESEARCH_TIMEOUT_SECONDS
     retain_chat: bool = False
     delete_after_seconds: int | None = None
     cleanup_source: str = RESEARCH_CLEANUP_SOURCE
@@ -300,7 +300,7 @@ class ResearchService:
             if record.operation != request.operation:
                 return _input_rejected("operation_id is already used by a different operation.")
             if recoverable_plan:
-                return await self._resume_existing_plan(store, record, request.timeout_seconds)
+                return await self._resume_existing_plan(store, record)
             data = LongOperationData(
                 operation=record.operation, state=OperationState(record.state),
                 operation_id=record.operation_id, upstream_chat_id=record.upstream_chat_id,
@@ -353,7 +353,6 @@ class ResearchService:
             research_model=research_model,
             model_note=model_note,
             thinking_level=request.thinking_level,
-            timeout_seconds=request.timeout_seconds,
             operation=request.operation,
             operation_id=operation_id,
             schedule_chat_cleanup=self._dependencies.schedule_chat_cleanup,
@@ -399,8 +398,10 @@ class ResearchService:
         try:
             store.update(
                 operation_id, state=result.data.state.value,
-                phase=("plan_outcome_unverified" if research_start_outcome_unknown(start)
-                       or (start.timed_out is not None and start.failure_phase == "plan") else "start_returned"),
+                phase=("plan_outcome_unverified"
+                       if start.failure_phase == "plan" and
+                       (research_start_outcome_unknown(start) or start.timed_out is not None)
+                       else "start_returned"),
                 upstream_chat_id=result.data.upstream_chat_id,
                 upstream_operation_id=result.data.upstream_operation_id,
                 verification_status=result.meta.verification_status,
@@ -456,7 +457,7 @@ class ResearchService:
                 )))
         return result
 
-    async def _resume_existing_plan(self, store: OperationStore, record: Any, timeout: int) -> DomainResult[LongOperationData]:
+    async def _resume_existing_plan(self, store: OperationStore, record: Any) -> DomainResult[LongOperationData]:
         """Confirm an observed original plan once, without submitting its query again."""
         if not operation_account_matches(record):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
@@ -470,7 +471,7 @@ class ResearchService:
                     return client, None
                 return client, await read_existing_research_plan(client, record.upstream_chat_id)
 
-            client, plan = await await_before_deadline(prepare_and_read(), timeout=phase_timeout(timeout))
+            client, plan = await prepare_and_read()
             if plan is None:
                 return original
             if isinstance(plan, _ResearchPlanRejection):
@@ -533,7 +534,7 @@ class ResearchService:
             with research_thinking_scope(client, model, self._dependencies.resolve_model(record.requested_model),
                                          record.thinking_level), model_policy_scope("research"):
                 output = await start_deep_research_with_recovery(
-                    client, plan, chat, timeout=min(phase_timeout(timeout), RESEARCH_START_TIMEOUT_SECONDS),
+                    client, plan, chat,
                 )
             if not operation_account_matches(record):
                 return original
@@ -630,7 +631,6 @@ async def _run_native_research_start(
     requested_model: str,
     research_model: Any,
     thinking_level: str,
-    timeout_seconds: int,
     operation: str,
     operation_id: str | None,
     schedule_chat_cleanup: Callable[..., Any],
@@ -671,28 +671,15 @@ async def _run_native_research_start(
             return False
         return True
 
-    obs = None
-    for browser_attempt in range(2):
-        obs = await run_native_research_browser(
-            query,
-            model_label,
-            cookies,
-            timeout=phase_timeout(timeout_seconds),
-            account_matches=lambda: bool(expected_account and current_account_key() == expected_account),
-            thinking_level=thinking_level,
-            on_chat=on_chat,
-            claim_confirmation=claim_confirm,
-        )
-        if not (
-            browser_attempt == 0
-            and not obs.confirmed
-            and not start_attempted
-            and (obs.chat_id or observed_cid) is None
-            and obs.state == "unverified"
-            and obs.error_code == "TIMED_OUT"
-        ):
-            break
-    assert obs is not None
+    obs = await run_native_research_browser(
+        query,
+        model_label,
+        cookies,
+        account_matches=lambda: bool(expected_account and current_account_key() == expected_account),
+        thinking_level=thinking_level,
+        on_chat=on_chat,
+        claim_confirmation=claim_confirm,
+    )
     cid = obs.chat_id or observed_cid
     chat_obj = SimpleNamespace(cid=cid, metadata=[cid]) if cid else None
     plan_obj = (
@@ -728,6 +715,14 @@ async def _run_native_research_start(
     if obs.state == "started" and cid:
         start_output = SimpleNamespace(cid=cid, metadata=[cid], state="running", text="")
         return DeepResearchStart(chat_obj, plan_obj, start_output, start_attempted=True)
+    if obs.submitted:
+        return DeepResearchStart(
+            chat_obj,
+            plan_obj,
+            error=_NativeResearchOutcomeUnknown(),
+            start_attempted=start_attempted,
+            failure_phase="start" if start_attempted or obs.confirmed else "plan",
+        )
     if obs.error_code == "TIMED_OUT":
         return DeepResearchStart(
             chat_obj,
@@ -758,7 +753,6 @@ async def run_deep_research_start_phase(
     research_model: Any,
     model_note: str,
     thinking_level: str,
-    timeout_seconds: int,
     operation: str,
     operation_id: str | None,
     schedule_chat_cleanup: Callable[..., Any],
@@ -774,13 +768,10 @@ async def run_deep_research_start_phase(
 
     The asynchronous ``gemini_research`` service and the compatibility
     ``gemini_deep_research`` tool start Deep Research identically: fresh
-    research chat, optional thinking scope, plan under the request deadline
-    (with the ``phase_timeout`` floor), and start-with-recovery capped at
-    ``RESEARCH_START_TIMEOUT_SECONDS``. This coroutine owns that
-    orchestration: it converts a missed phase deadline into one typed
-    TIMED_OUT result, captures any other exception for the caller's
-    classifier, and schedules retention-aware chat cleanup exactly once in
-    ``finally``.
+    research chat, optional thinking scope, plan creation and confirmation.
+    Time spent generating either response does not end the operation.
+    This coroutine also captures transport errors and schedules retention-aware
+    chat cleanup in ``finally``.
     """
     if native_research_enabled(client):
         return await _run_native_research_start(
@@ -789,7 +780,6 @@ async def run_deep_research_start_phase(
             requested_model=requested_model,
             research_model=research_model,
             thinking_level=thinking_level,
-            timeout_seconds=timeout_seconds,
             operation=operation,
             operation_id=operation_id,
             schedule_chat_cleanup=schedule_chat_cleanup,
@@ -859,7 +849,7 @@ async def run_deep_research_start_phase(
     try:
         chat = start_fresh_research_chat(client, research_model)
         scope = research_thinking_scope(client, research_model, resolved_model, thinking_level)
-        with client_timeout_scope(client, phase_timeout(timeout_seconds)), scope, observe_cleanup_frames(observe_identity), model_policy_scope("research"):
+        with scope, observe_cleanup_frames(observe_identity), model_policy_scope("research"):
             phase = "plan"
             plan = await await_before_deadline(
                 create_deep_research_plan(
@@ -868,7 +858,7 @@ async def run_deep_research_start_phase(
                     chat=chat,
                     model=research_model,
                 ),
-                timeout=phase_timeout(timeout_seconds),
+                timeout=None,
                 on_late=checkpoint_late,
             )
             if observed_chat is not None and research_chat_id(plan=plan, chat=chat) != observed_chat.cid:
@@ -884,7 +874,6 @@ async def run_deep_research_start_phase(
                 client,
                 plan,
                 chat,
-                timeout=min(phase_timeout(timeout_seconds), RESEARCH_START_TIMEOUT_SECONDS),
                 on_late=checkpoint_late,
             )
             if getattr(start_output, "timeout_during_start", False):
@@ -1094,6 +1083,8 @@ def research_operation_data(
 
 
 def research_start_outcome_unknown(start: DeepResearchStart) -> bool:
+    if isinstance(start.error, _NativeResearchOutcomeUnknown):
+        return True
     return bool(
         start.error is not None
         and not isinstance(start.error, _ResearchPlanRejectedError)
@@ -1131,14 +1122,10 @@ def research_domain_result(
     if data.state is OperationState.TIMED_OUT:
         return DomainResult.failure(
             DomainErrorCode.TIMED_OUT,
-            message or "Deep Research did not complete before the configured deadline.",
+            message or "Deep Research completion was not observed after a transport timeout.",
             data=data,
             retryable=True,
-            suggested_action=(
-                "Use the preserved upstream chat ID to inspect the report later, or retry with a longer timeout."
-                if data.continuation_possible
-                else "Retry with a longer timeout."
-            ),
+            suggested_action="Use the original operation handle or upstream chat ID to inspect progress.",
             operation_state=OperationState.TIMED_OUT,
             verification_status="completion_not_observed",
             details=details,
@@ -1188,7 +1175,7 @@ def research_timed_out_result(
     chat: Any = None,
     start_output: Any = None,
 ) -> DomainResult[LongOperationData]:
-    """Build the typed TIMED_OUT result for one missed Deep Research deadline."""
+    """Build the typed TIMED_OUT result for a research transport timeout."""
     data = research_operation_data(
         OperationState.TIMED_OUT,
         operation=operation,
@@ -1289,17 +1276,17 @@ def start_fresh_research_chat(client: Any, model: Any):
 
 
 async def start_deep_research_with_recovery(
-    client: Any, plan: Any, chat: Any, timeout: int,
+    client: Any, plan: Any, chat: Any,
     on_late: Callable[[asyncio.Future[Any]], None] | None = None,
 ):
     try:
         return await await_before_deadline(
             client.start_deep_research(plan, chat=chat),
-            timeout=timeout,
+            timeout=None,
             on_late=on_late,
         )
     except asyncio.TimeoutError:
-        logger.warning("Deep Research start timed out; continuing with chat-history polling")
+        logger.warning("Deep Research start response was lost; reading the original chat")
         latest = None
         cid = getattr(chat, "cid", None) or getattr(plan, "cid", None)
         if cid and hasattr(client, "fetch_latest_chat_response"):
@@ -1385,10 +1372,6 @@ def format_research_query(query: str, requested_model: str, model_note: str) -> 
         "The client enforces this model selection; report capability limits "
         "rather than claiming that this text selected a different model."
     )
-
-
-def phase_timeout(timeout_seconds: int) -> int:
-    return max(30, timeout_seconds)
 
 
 class null_scope:
