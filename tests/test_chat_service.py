@@ -139,12 +139,12 @@ def test_generate_preserves_adapter_specific_request_shape(
         "model": "web-flash",
         "thinking_level": "extended",
         "learning_mode": "quiz",
-        "timeout": 300,
+        "timeout": 0,
         **expected_optional,
     }
     assert events[4][2] == {
         "retain_chat": True,
-        "delete_after_seconds": 60,
+        "delete_after_seconds": None,
         "source": "gemini_chat" if include_gem else "skill_chat",
     }
     payload = result.to_dict()
@@ -256,7 +256,7 @@ def test_session_request_fallback_and_cleanup_strategy_are_centralized():
             "files": None,
             "thinking_level": "extended",
             "learning_mode": "quiz",
-            "timeout": 300,
+            "timeout": 0,
         },
     )
     assert events[4][0] == "cleanup_response"
@@ -535,7 +535,8 @@ def test_interrupted_stream_schedules_known_conversation_with_the_requested_poli
         asyncio.run(service.generate_stream(ChatRequest(message="test", retain_chat=retain)))
     jobs = [event for event in events if isinstance(event, tuple) and event[0] == "cleanup_chat"]
     assert jobs[0][1] == "c_partial"
-    assert jobs[0][2]["delete_after_seconds"] == 1800
+    assert jobs[0][2]["retain_chat"] is True
+    assert jobs[0][2]["delete_after_seconds"] is None
     assert jobs[-1][1] == "c_partial"
     assert jobs[-1][2]["retain_chat"] is retain
     assert jobs[-1][2]["delete_after_seconds"] is None
@@ -751,7 +752,7 @@ def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypa
         "files": None,
         "model": "web-flash",
         "thinking_level": "standard",
-        "timeout": 300,
+        "timeout": 0,
     }
     assert upstream_calls == [
         {**common_kwargs, "gem": None, "temporary": False},
@@ -940,8 +941,9 @@ def test_late_oneshot_cid_is_registered_to_original_account_after_switch(monkeyp
     client.generate_content = switched
     result = asyncio.run(service.generate(ChatRequest(message="test")))
     jobs = [event for event in events if isinstance(event, tuple) and event[0] == "cleanup_chat"]
-    assert len(jobs) == 1 and jobs[0][1] == "c_late"
-    assert jobs[0][2]["_owner_account"] == owner
+    assert [job[1] for job in jobs] == ["c_late", "c_late"]
+    assert all(job[2]["_owner_account"] == owner for job in jobs)
+    assert [job[2]["retain_chat"] for job in jobs] == [True, False]
     finalize.assert_not_awaited()
     assert result.ok and result.data.lifecycle.cleanup.state == CleanupState.FAILED
 

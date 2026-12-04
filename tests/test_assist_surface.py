@@ -22,21 +22,17 @@ surface-local copy of request construction. These tests pin:
 - research delegation: the asynchronous start contract (one opaque
   high-entropy ``operation_id``, preserved upstream operation/chat IDs, a
   typed ``state``, ``retain_chat`` defaulting to false, and no wait for the
-  final report), plus the plan-phase deadline contract (a missed deadline
-  returns one typed TIMED_OUT result with the issued handle preserved, and
-  ``timeout_seconds`` keeps its 30-second phase floor).
+  final report), and preserves the issued handle if a transport fails.
 """
 
 import asyncio
 import re
 from types import SimpleNamespace
 
-import src.services.research as research_service
 import src.surfaces.assist as assist
 
 from src import __version__
 from src.domain import CleanupObservation, CleanupState, DomainErrorCode, DomainResult
-from src.services.research import phase_timeout
 
 
 async def _call_tool(name: str, **kwargs):
@@ -392,7 +388,6 @@ def test_gemini_research_input_schema_is_deterministic():
         "query",
         "model",
         "thinking_level",
-        "timeout_seconds",
         "retain_chat",
         "delete_after_seconds",
         "operation_id",
@@ -402,7 +397,6 @@ def test_gemini_research_input_schema_is_deterministic():
     }
     assert schema["properties"]["model"]["default"] == "flash"
     assert schema["properties"]["thinking_level"]["default"] == "standard"
-    assert schema["properties"]["timeout_seconds"]["default"] == 600
     # Default research chats are scheduled for cleanup.
     assert schema["properties"]["retain_chat"]["default"] is False
     assert schema["properties"]["background"]["default"] is True
@@ -1456,19 +1450,16 @@ def test_gemini_research_failure_is_typed_with_the_issued_handle(monkeypatch):
     ]
 
 
-def test_gemini_research_plan_phase_hang_returns_timed_out_with_issued_handle(monkeypatch):
-    class _HangingPlanClient(_FakeResearchClient):
+def test_gemini_research_plan_transport_timeout_keeps_issued_handle(monkeypatch):
+    class _TransportTimeoutPlanClient(_FakeResearchClient):
         async def create_deep_research_plan(self, query, chat=None, model=None):
-            await asyncio.Event().wait()
+            raise asyncio.TimeoutError
 
-    client = _HangingPlanClient()
+    client = _TransportTimeoutPlanClient()
     captured_schedule = []
     _patch_research_client_env(monkeypatch, client, captured_schedule=captured_schedule)
-    # Shrink only the phase deadline so the hanging plan phase misses it
-    # immediately; the real 30-second floor is pinned in the test below.
-    monkeypatch.setattr(research_service, "phase_timeout", lambda timeout_seconds: 0.05)
 
-    content = asyncio.run(_call_tool("gemini_research", query="Slow plan.", timeout_seconds=1))
+    content = asyncio.run(_call_tool("gemini_research", query="Slow plan."))
 
     domain_result = content[0].meta["domain_result"]
     assert domain_result["ok"] is False
@@ -1478,14 +1469,14 @@ def test_gemini_research_plan_phase_hang_returns_timed_out_with_issued_handle(mo
     assert domain_result["meta"]["verification_status"] == "completion_not_observed"
     data = domain_result["data"]
     assert data["state"] == "timed_out"
-    # The handle issued before the deadline is preserved for diagnostics.
+    # The handle issued before the transport error is preserved for diagnostics.
     assert re.fullmatch(r"op_[0-9a-f]{32}", data["operation_id"])
     # The plan never completed, so no upstream identifiers were observed and
     # there is no research chat id to schedule for cleanup.
     assert data["upstream_operation_id"] is None
     assert data["upstream_chat_id"] is None
     assert data["continuation_possible"] is False
-    # A missed plan deadline never turns into a wait for the final report.
+    # A plan transport timeout never turns into a wait for the final report.
     assert client.wait_calls == []
     assert captured_schedule == []
     # Compatibility text stays derived from the typed failure.
@@ -1493,16 +1484,15 @@ def test_gemini_research_plan_phase_hang_returns_timed_out_with_issued_handle(mo
 
 
 def test_gemini_research_start_timeout_without_readback_is_not_reported_running(monkeypatch):
-    class _HangingStartClient(_FakeResearchClient):
+    class _TransportTimeoutStartClient(_FakeResearchClient):
         async def start_deep_research(self, plan, chat=None):
-            await asyncio.Event().wait()
+            raise asyncio.TimeoutError
 
-    client = _HangingStartClient()
+    client = _TransportTimeoutStartClient()
     captured_schedule = []
     _patch_research_client_env(monkeypatch, client, captured_schedule=captured_schedule)
-    monkeypatch.setattr(research_service, "phase_timeout", lambda timeout_seconds: 0.05)
 
-    content = asyncio.run(_call_tool("gemini_research", query="Slow start.", timeout_seconds=1))
+    content = asyncio.run(_call_tool("gemini_research", query="Slow start."))
 
     domain_result = content[0].meta["domain_result"]
     assert domain_result["ok"] is False
@@ -1535,11 +1525,3 @@ def test_gemini_research_fresh_chat_failure_keeps_issued_handle(monkeypatch):
     assert domain_result["data"]["state"] == "failed"
     assert re.fullmatch(r"op_[0-9a-f]{32}", domain_result["data"]["operation_id"])
     assert domain_result["data"]["upstream_chat_id"] is None
-
-
-def test_gemini_research_timeout_seconds_keeps_thirty_second_phase_floor():
-    # timeout_seconds bounds only the plan/start phases and never shrinks
-    # below a 30-second deadline, even when a smaller value is requested.
-    assert phase_timeout(1) == 30
-    assert phase_timeout(30) == 30
-    assert phase_timeout(600) == 600

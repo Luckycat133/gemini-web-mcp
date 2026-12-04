@@ -1,4 +1,4 @@
-"""One-shot and session HTTP and SDK timeout budgets, without network access."""
+"""Uncapped generation and explicit cancellation, without network access."""
 
 import asyncio
 import json
@@ -11,14 +11,12 @@ from gemini_webapi.exceptions import APIError
 
 from src.domain import CleanupObservation, CleanupState
 from src.services import ChatRequest, ChatService, ChatServiceDependencies
-from src.services import chat as chat_module
 from src.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, stream):
     """A slow first metadata frame remains observable and a failure dispatches once."""
-    monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 1)
     inner = json.dumps([None, ["c_synthetic", "r_synthetic"]], separators=(",", ":"))
     body = json.dumps([[None, None, inner]], separators=(",", ":"))
     wire = (str(len(body) + 1) + "\n" + body).encode()
@@ -28,6 +26,9 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         status_code = 200
         http_version = 2
         async def aiter_content(self):
+            async def other_call():
+                assert (client.timeout, client.watchdog_timeout) == (0.01, 0.01)
+            await asyncio.create_task(other_call())
             await asyncio.sleep(0.05)
             yield b" "
             yield wire
@@ -41,8 +42,8 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         requests = 0
         def stream(self, *_args, **kwargs):
             self.requests += 1
-            assert kwargs["timeout"] == 1
-            assert (client.timeout, client.watchdog_timeout) == (1, 1)
+            assert kwargs["timeout"] == 0
+            assert (client.timeout, client.watchdog_timeout) == (float("inf"), float("inf"))
             return Response()
 
     monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
@@ -67,21 +68,22 @@ def test_real_sdk_chat_waits_past_old_watchdog_and_never_replays(monkeypatch, st
         account_key_provider=lambda: "synthetic-account",
     ))
 
+    request = ChatRequest(message="synthetic")
     with pytest.raises(APIError):
-        asyncio.run((service.generate_stream if stream else service.generate)(ChatRequest(message="synthetic")))
+        asyncio.run((service.generate_stream if stream else service.generate)(request))
     assert transport.requests == 1
     assert scheduled and all(cid == "c_synthetic" for cid, _ in scheduled)
     assert (client.timeout, client.watchdog_timeout) == (0.01, 0.01)
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_timeout_lease_ends_before_cleanup(stream):
+def test_generation_does_not_change_transport_limits_for_cleanup(stream):
     class Client:
         timeout = 30
         watchdog_timeout = 40
         async def generate_content(self, **kwargs):
-            assert kwargs["timeout"] == 300
-            assert (self.timeout, self.watchdog_timeout) == (300, 300)
+            assert kwargs["timeout"] == 0
+            assert (self.timeout, self.watchdog_timeout) == (30, 40)
             return SimpleNamespace(text="answer", metadata=["c_synthetic"])
         async def generate_content_stream(self, **kwargs):
             yield await self.generate_content(**kwargs)
@@ -98,19 +100,20 @@ def test_timeout_lease_ends_before_cleanup(stream):
         normalize_model=lambda value: value, resolve_model=lambda value: value,
         finalize_response_cleanup=finalize, account_key_provider=lambda: "synthetic-account",
     ))
-    result = asyncio.run((service.generate_stream if stream else service.generate)(ChatRequest(message="synthetic")))
+    request = ChatRequest(message="synthetic")
+    result = asyncio.run((service.generate_stream if stream else service.generate)(request))
     assert result.ok and result.data.lifecycle.cleanup.state is CleanupState.COMPLETED
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_total_deadline_rejects_late_result_despite_heartbeats_and_suppressed_cancel(monkeypatch, stream):
+def test_explicit_cancellation_handles_late_result_despite_heartbeats(stream):
     from src.services.cleanup_scope import observe_upstream_identity
 
-    monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 0.05)
     scheduled = []
     async def run():
         release = asyncio.Event()
         late_done = asyncio.Event()
+        entered = asyncio.Event()
         class Client:
             timeout = 0.01
             watchdog_timeout = 0.01
@@ -118,6 +121,7 @@ def test_total_deadline_rejects_late_result_despite_heartbeats_and_suppressed_ca
             async def generate_content(self, **_kwargs):
                 self.calls += 1
                 observe_upstream_identity(SimpleNamespace(cid="c_synthetic"))
+                entered.set()
                 try:
                     while True:
                         await asyncio.sleep(0.005)
@@ -128,6 +132,7 @@ def test_total_deadline_rejects_late_result_despite_heartbeats_and_suppressed_ca
             async def generate_content_stream(self, **_kwargs):
                 self.calls += 1
                 yield SimpleNamespace(text="heartbeat", text_delta="heartbeat", metadata=["c_synthetic"])
+                entered.set()
                 try:
                     while True:
                         await asyncio.sleep(0.005)
@@ -149,21 +154,27 @@ def test_total_deadline_rejects_late_result_despite_heartbeats_and_suppressed_ca
             normalize_model=lambda value: value, resolve_model=lambda value: value,
             finalize_response_cleanup=finalize, account_key_provider=lambda: "synthetic-account",
         ))
-        with pytest.raises(TimeoutError):
-            await (service.generate_stream if stream else service.generate)(ChatRequest(message="synthetic"))
+        generate = service.generate_stream if stream else service.generate
+        running = asyncio.create_task(generate(ChatRequest(message="synthetic")))
+        await entered.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
         assert client.calls == 1 and (client.timeout, client.watchdog_timeout) == (0.01, 0.01)
         assert scheduled and all(cid == "c_synthetic" for cid, _ in scheduled)
+        assert all(options["retain_chat"] for _, options in scheduled)
         finalize.assert_not_awaited()
         release.set()
         await asyncio.wait_for(late_done.wait(), 1)
         await asyncio.sleep(0)
+        assert scheduled[-1][1]["retain_chat"] is False
         finalize.assert_not_awaited()
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
-def test_session_send_uses_and_restores_timeout_lease(stream, failure):
+def test_session_send_disables_generation_timeout(stream, failure):
     from src.session_manager import SessionData, SessionOperationResult
     from src.services.chat import SessionMessageRequest
 
@@ -175,8 +186,8 @@ def test_session_send_uses_and_restores_timeout_lease(stream, failure):
 
     async def send(_session_id, **kwargs):
         calls.append(kwargs)
-        assert kwargs["timeout"] == 300
-        assert (client.timeout, client.watchdog_timeout) == (300, 300)
+        assert kwargs["timeout"] == 0
+        assert (client.timeout, client.watchdog_timeout) == (30, 40)
         if failure:
             raise TimeoutError("synthetic timeout")
         return SessionOperationResult.success(state, [response] if stream else response)
@@ -200,11 +211,10 @@ def test_session_send_uses_and_restores_timeout_lease(stream, failure):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_real_sdk_session_uses_timeout_budget_and_never_replays(monkeypatch, stream):
+def test_real_sdk_session_waits_past_old_watchdog_and_never_replays(monkeypatch, stream):
     from src.services.chat import SessionMessageRequest
     from src.session_manager import SessionService
 
-    monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 1)
     inner = json.dumps([None, ["c_session", "r_session"]], separators=(",", ":"))
     frame = json.dumps([[None, None, inner]], separators=(",", ":"))
     wire = (str(len(frame) + 1) + "\n" + frame).encode()
@@ -226,8 +236,8 @@ def test_real_sdk_session_uses_timeout_budget_and_never_replays(monkeypatch, str
         requests = 0
         def stream(self, *_args, **kwargs):
             self.requests += 1
-            assert kwargs["timeout"] == 1
-            assert (client.timeout, client.watchdog_timeout) == (1, 1)
+            assert kwargs["timeout"] == 0
+            assert (client.timeout, client.watchdog_timeout) == (float("inf"), float("inf"))
             return Response()
 
     monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
@@ -268,13 +278,12 @@ def test_real_sdk_session_uses_timeout_budget_and_never_replays(monkeypatch, str
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_session_deadline_keeps_late_send_protected_until_exact_recovery(monkeypatch, tmp_path, stream):
+def test_cancelled_session_keeps_late_send_protected_until_exact_recovery(monkeypatch, tmp_path, stream):
     from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
     from src.services.chat import SessionMessageRequest
     from src.services.cleanup_scope import observe_upstream_identity
     from src.session_manager import SessionService, session_cleanup_protected
 
-    monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 0.05)
     client = SimpleNamespace(timeout=0.01, watchdog_timeout=0.01)
     owner = "synthetic-account"
     cleanup = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: owner)
@@ -288,6 +297,7 @@ def test_session_deadline_keeps_late_send_protected_until_exact_recovery(monkeyp
     async def run():
         release = asyncio.Event()
         late_identity = asyncio.Event()
+        entered = asyncio.Event()
         finished = asyncio.Event()
         calls = []
         response = SimpleNamespace(text="late transport reply", metadata=["c_session", "r_new", "rc_new"])
@@ -299,8 +309,9 @@ def test_session_deadline_keeps_late_send_protected_until_exact_recovery(monkeyp
 
             async def send_message(self, **_kwargs):
                 calls.append(1)
+                entered.set()
                 try:
-                    await asyncio.sleep(0.2)
+                    await asyncio.Future()
                 except asyncio.CancelledError:
                     self.metadata = response.metadata
                     observe_upstream_identity(response)
@@ -328,8 +339,11 @@ def test_session_deadline_keeps_late_send_protected_until_exact_recovery(monkeyp
         recovery_request = SessionMessageRequest(session_id="sess_test", message="", recover_only=True)
 
         try:
-            result = await method(request)
-            assert not result.ok and result.meta.verification_status == "session_reply_unverified"
+            running = asyncio.create_task(method(request))
+            await entered.wait()
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
             await asyncio.wait_for(late_identity.wait(), 1)
             assert state._send_lock.locked() and not finished.is_set()
             assert state.pending_turn == ("c_session", "r_new", "rc_new")
@@ -355,12 +369,11 @@ def test_session_deadline_keeps_late_send_protected_until_exact_recovery(monkeyp
     asyncio.run(run())
 
 
-def test_automatic_session_readback_cannot_publish_a_result_past_the_send_deadline(monkeypatch):
+def test_automatic_session_readback_recovers_the_original_turn_after_upstream_error(monkeypatch):
     from src.services.chat import SessionMessageRequest
     from src.services.cleanup_scope import observe_upstream_identity
     from src.session_manager import SessionData, SessionOperationResult
 
-    monkeypatch.setattr(chat_module, "CHAT_GENERATION_TIMEOUT_SECONDS", 0.05)
     client = SimpleNamespace(timeout=0.01, watchdog_timeout=0.01)
     state = SessionData(session=SimpleNamespace(geminiclient=client, metadata=[]),
                         session_id="sess_test", account_key="synthetic-account")
@@ -369,7 +382,7 @@ def test_automatic_session_readback_cannot_publish_a_result_past_the_send_deadli
 
     async def send(*_args, **_kwargs):
         observe_upstream_identity(SimpleNamespace(metadata=["c_session", "r_new", "rc_new"]))
-        raise TimeoutError("SDK stopped before deadline")
+        raise TimeoutError("Synthetic upstream network timeout")
 
     service = ChatService(ChatServiceDependencies(
         client_provider=lambda: client, client_initializer=AsyncMock(), cleanup_due_remote_chats=AsyncMock(),
@@ -382,27 +395,11 @@ def test_automatic_session_readback_cannot_publish_a_result_past_the_send_deadli
     ))
 
     async def run():
-        release = asyncio.Event()
-        finished = asyncio.Event()
-
-        async def delayed_read(*_args):
-            try:
-                await asyncio.sleep(0.2)
-            except asyncio.CancelledError:
-                await release.wait()
-            finally:
-                finished.set()
-            return response
-
-        monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", delayed_read)
-        try:
-            result = await service.send_session(SessionMessageRequest(session_id="sess_test", message="original"))
-            assert not result.ok and result.meta.verification_status == "session_reply_unverified"
-            assert not finished.is_set()
-        finally:
-            release.set()
-        await asyncio.wait_for(finished.wait(), 1)
-        assert state.pending_turn == ("c_session", "r_new", "rc_new")
-        assert state.session.metadata == []
+        recovery = AsyncMock(return_value=response)
+        monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", recovery)
+        result = await service.send_session(SessionMessageRequest(session_id="sess_test", message="original"))
+        assert result.ok and result.data.response.text == "verified exact reply"
+        assert state.pending_turn is None
+        recovery.assert_awaited_once_with(client, "c_session", "r_new", "rc_new")
 
     asyncio.run(run())
