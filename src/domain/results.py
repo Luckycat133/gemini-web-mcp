@@ -394,7 +394,7 @@ def _exception_type_classification(error: BaseException) -> _Classification | No
             DomainErrorCode.TIMED_OUT,
             "The upstream operation timed out.",
             True,
-            "Retry later or increase the operation timeout.",
+            "Retry later if the request is still needed.",
             OperationState.TIMED_OUT,
         )
     if isinstance(error, PermissionError):
