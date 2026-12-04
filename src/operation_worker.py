@@ -90,6 +90,8 @@ async def _research(request: dict[str, Any], operation_id: str, token: str, *, r
         cleanup_due_remote_chats=cleanup_due_remote_chats, schedule_chat_cleanup=schedule_remote_chat_cleanup,
         resolve_model=resolve_model_name, finalize_chat_cleanup=finalize_remote_chat_cleanup,
     ))
+    # Saved requests from earlier versions can carry the former generation limit.
+    request = {key: value for key, value in request.items() if key != "timeout_seconds"}
     await service.start(ResearchRequest(**request), worker_token=token)
 
 
@@ -109,7 +111,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             from .services.omni_video_jobs import run_omni_video_job
             await run_omni_video_job(
                 store, operation_id, token, request=payload.pop("request", {}) if kind == "omni_video" else None,
-                observation_seconds=observation_seconds, poll_seconds=poll_seconds,
+                poll_seconds=poll_seconds,
             )
             return
         record = store.get(operation_id)
@@ -148,10 +150,10 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             return
         if kind in {"task", "task_resume", "notebook_chat", "task_input"}:
             from .services.task_jobs import execute_task_job, recover_task_job
-            started = time.monotonic()
             if kind in {"task", "notebook_chat", "task_input"}:
                 await execute_task_job(payload.pop("request", {}), operation_id=operation_id,
                                        store=store, worker_token=token)
+            started = time.monotonic()
             while store.is_worker_owner(operation_id, token) and time.monotonic() - started < observation_seconds:
                 record = store.get(operation_id)
                 if record is None or not operation_account_matches(record):
@@ -199,8 +201,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if (kind != "research_observe" and record.phase == "plan_outcome_unverified"
                         and record.cleanup_protected and record.requested_model and record.thinking_level):
                     await asyncio.sleep(min(poll_seconds, remaining))
-                    await asyncio.wait_for(_research({}, operation_id, token, resume=True),
-                                           timeout=max(0.01, observation_seconds - (time.monotonic() - started)))
+                    await _research({}, operation_id, token, resume=True)
                     continue
                 try:
                     await asyncio.wait_for(reader.get_result(operation_id), timeout=max(0.01, remaining))
@@ -219,12 +220,12 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 await asyncio.sleep(min(poll_seconds, max(0, observation_seconds - (time.monotonic() - started))))
             return
         from .services.media_jobs import execute_media_job, recover_media_job
-        started = time.monotonic()
         if kind == "media":
             await execute_media_job(payload["request"], operation_id=operation_id, store=store, worker_token=token)
             payload.pop("request", None)
         elif kind != "media_resume":
             raise ValueError("unsupported background job")
+        started = time.monotonic()
         delay = 0.0 if kind == "media_resume" else poll_seconds
         rate_limit_backoff = _MEDIA_RATE_LIMIT_BACKOFF_SECONDS
         static_partial_polls = 0
@@ -286,10 +287,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             delay = poll_seconds
             if record.state in {"completed", "failed", "unavailable", "cancelled"}:
                 continue
-            try:
-                await asyncio.wait_for(recover_media_job(record, store=store, worker_token=token), timeout=remaining)
-            except TimeoutError:
-                break
+            await recover_media_job(record, store=store, worker_token=token)
             after_recover = store.get(operation_id)
             if after_recover is not None and _static_partial_poll_limit(after_recover) is not None:
                 static_partial_polls += 1

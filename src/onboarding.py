@@ -224,7 +224,7 @@ async def run_preflight(*, server_command: str | None = None) -> dict[str, Any]:
         protocol_version = client.protocol_version
         server_version = client.server_info.version if client.server_info else None
     if not result.is_error or result.result_type != "complete":
-        raise OnboardingError("The offline text tool did not signal its expected input rejection")
+        raise OnboardingError("The offline text tool did not return a completed tool error")
     domain_result = domain_result_from_call(result)
     error = domain_result.get("error")
     if domain_result.get("ok") is not False or not isinstance(error, Mapping) or error.get("code") != "INVALID_ARGUMENT":
