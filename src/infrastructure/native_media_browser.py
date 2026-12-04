@@ -35,7 +35,7 @@ _MAX_BLOB_BYTES = 100 * 1024 * 1024
 _MAX_REFERENCE_BYTES = 25 * 1024 * 1024
 _REFERENCE_INPUT = 'input[type="file"][accept="image/*,video/*"]'
 _BLOB_CHUNK_BYTES = 64 * 1024
-_CHAT_PATH = re.compile(r"/app/([a-f00-9]{16})")
+_CHAT_PATH = re.compile(r"/app/([a-f0-9]{16})")
 _BLOB_URL = re.compile(r"blob:https://gemini\.google\.com/[0-9a-f-]{36}")
 _FAILURES = (TaskApprovalBrowserUnavailable, OSError, KeyError, ValueError, TypeError, EOFError, asyncio.LimitOverrunError)
 

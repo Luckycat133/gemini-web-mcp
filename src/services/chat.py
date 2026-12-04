@@ -837,8 +837,7 @@ class ChatService:
         *,
         effective_model: str,
     ) -> dict[str, Any]:
-        request_kwargs: dict[str, Any]:
-        request_kwargs = {
+        request_kwargs: dict[str, Any] = {
             "prompt": request.message,
             "files": list(request.files) or None,
             "model": effective_model,
