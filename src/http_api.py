@@ -35,8 +35,11 @@ from .tools.utils import extract_remote_chat_id
 
 logger = logging.getLogger(__name__)
 
-_STICKY_MAX_SESSIONS = 32
+_STICKY_MAX_SESSIONS = 128
 _STICKY_IDLE_TTL_SECONDS = 1800.0
+_STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
+_MEDIA_MAX_AGE_SECONDS = 86400.0
+_SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _SAFE_MEDIA_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
 
@@ -129,12 +132,17 @@ class StickyChatStore:
         *,
         max_sessions: int = _STICKY_MAX_SESSIONS,
         idle_ttl_seconds: float = _STICKY_IDLE_TTL_SECONDS,
+        max_checkpoints_per_chat: int = _STICKY_MAX_CHECKPOINTS_PER_CHAT,
     ) -> None:
         self._max_sessions = max_sessions
         self._idle_ttl_seconds = idle_ttl_seconds
+        self._max_checkpoints_per_chat = max(1, max_checkpoints_per_chat)
         self._entries: OrderedDict[tuple[Any, ...], _StickyEntry] = OrderedDict()
         self._cid_counts: dict[str, int] = {}
+        self._cid_keys: dict[str, list[tuple[Any, ...]]] = {}
         self._cid_locks: dict[str, asyncio.Lock] = {}
+        self._hits = 0
+        self._misses = 0
         self._guard = asyncio.Lock()
 
     def lock_for(self, chat_id: str | None) -> asyncio.Lock:
@@ -149,6 +157,18 @@ class StickyChatStore:
     @property
     def active_count(self) -> int:
         return len(self._entries)
+
+    @property
+    def chat_count(self) -> int:
+        return len(self._cid_counts)
+
+    @property
+    def hits(self) -> int:
+        return self._hits
+
+    @property
+    def misses(self) -> int:
+        return self._misses
 
     async def match_prefix(
         self,
@@ -170,6 +190,10 @@ class StickyChatStore:
                     self._entries.move_to_end(key)
                     matched = (split_idx, entry.metadata, entry.chat_id)
                     break
+            if matched is not None:
+                self._hits += 1
+            else:
+                self._misses += 1
         await _cleanup_chat_ids(expired_cids)
         return matched
 
@@ -192,14 +216,21 @@ class StickyChatStore:
             evict_cids.extend(self._prune_expired_locked())
             existing = self._entries.pop(key, None)
             if existing is not None and existing.chat_id:
-                self._decrement_cid_locked(existing.chat_id, evict_cids)
+                self._remove_key_tracking_locked(key, existing.chat_id, evict_cids)
             self._entries[key] = _StickyEntry(metadata=clean_meta, chat_id=cid, updated_at=time.monotonic())
             if cid:
                 self._cid_counts[cid] = self._cid_counts.get(cid, 0) + 1
+                keys_for_cid = self._cid_keys.setdefault(cid, [])
+                keys_for_cid.append(key)
+                while len(keys_for_cid) > self._max_checkpoints_per_chat:
+                    old_key = keys_for_cid.pop(0)
+                    old_entry = self._entries.pop(old_key, None)
+                    if old_entry is not None and old_entry.chat_id:
+                        self._decrement_cid_locked(old_entry.chat_id, evict_cids)
             while len(self._entries) > self._max_sessions:
-                _, oldest = self._entries.popitem(last=False)
+                oldest_key, oldest = self._entries.popitem(last=False)
                 if oldest.chat_id:
-                    self._decrement_cid_locked(oldest.chat_id, evict_cids)
+                    self._remove_key_tracking_locked(oldest_key, oldest.chat_id, evict_cids)
         await _cleanup_chat_ids(evict_cids)
         return cid
 
@@ -208,6 +239,7 @@ class StickyChatStore:
             all_cids = list(self._cid_counts.keys())
             self._entries.clear()
             self._cid_counts.clear()
+            self._cid_keys.clear()
             self._cid_locks.clear()
         await _cleanup_chat_ids(all_cids)
 
@@ -218,13 +250,23 @@ class StickyChatStore:
         for key in stale_keys:
             entry = self._entries.pop(key)
             if entry.chat_id:
-                self._decrement_cid_locked(entry.chat_id, to_delete)
+                self._remove_key_tracking_locked(key, entry.chat_id, to_delete)
         return to_delete
+
+    def _remove_key_tracking_locked(self, key: tuple[Any, ...], cid: str, out: list[str]) -> None:
+        keys_for_cid = self._cid_keys.get(cid)
+        if keys_for_cid is not None:
+            with suppress(ValueError):
+                keys_for_cid.remove(key)
+            if not keys_for_cid:
+                self._cid_keys.pop(cid, None)
+        self._decrement_cid_locked(cid, out)
 
     def _decrement_cid_locked(self, cid: str, out: list[str]) -> None:
         count = self._cid_counts.get(cid, 0) - 1
         if count <= 0:
             self._cid_counts.pop(cid, None)
+            self._cid_keys.pop(cid, None)
             self._cid_locks.pop(cid, None)
             out.append(cid)
         else:
@@ -232,11 +274,15 @@ class StickyChatStore:
 
 
 async def _cleanup_chat_ids(cids: list[str]) -> None:
-    for cid in cids:
-        if not cid:
-            continue
+    targets = [cid for cid in dict.fromkeys(cids) if cid]
+    if not targets:
+        return
+
+    async def _delete_one(cid: str) -> None:
         with suppress(Exception):
             await delete_remote_chat(cid)
+
+    await asyncio.gather(*(_delete_one(cid) for cid in targets), return_exceptions=True)
 
 
 def _media_dir() -> Path:
@@ -244,6 +290,17 @@ def _media_dir() -> Path:
     path = Path(configured).expanduser() if configured else (Path.home() / ".local/state/gemini-web-mcp/api-media")
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _prune_stale_media(media_dir: Path, max_age_seconds: float = _MEDIA_MAX_AGE_SECONDS) -> None:
+    cutoff = time.time() - max_age_seconds
+    with suppress(OSError):
+        for entry in media_dir.iterdir():
+            if not entry.is_file():
+                continue
+            with suppress(OSError):
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
 
 
 def _resolve_model_and_thinking(
@@ -294,6 +351,112 @@ def _extract_system_text(system_value: Any) -> str:
     return ""
 
 
+def _compact_schema(schema: Any, depth: int = 0) -> Any:
+    if depth >= 4:
+        return schema
+    if isinstance(schema, list):
+        return [_compact_schema(item, depth + 1) for item in schema]
+    if not isinstance(schema, Mapping):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in {"$schema", "additionalProperties", "examples", "default"}:
+            continue
+        if key == "description" and isinstance(value, str):
+            trimmed = " ".join(value.strip().split())
+            if depth > 0 and len(trimmed) > 120:
+                trimmed = trimmed[:117].rstrip() + "..."
+            out[key] = trimmed
+        else:
+            out[key] = _compact_schema(value, depth + 1)
+    return out
+
+
+def _extract_tools(body: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    raw_choice = body.get("tool_choice")
+    forced_name: str | None = None
+    choice_mode: str | None = None
+    if isinstance(raw_choice, str):
+        normalized = raw_choice.strip().lower()
+        if normalized == "none":
+            return [], None
+        if normalized in {"any", "required"}:
+            choice_mode = "any"
+    elif isinstance(raw_choice, Mapping):
+        ctype = str(raw_choice.get("type") or "").strip().lower()
+        if ctype == "none":
+            return [], None
+        if ctype == "any":
+            choice_mode = "any"
+        elif ctype == "tool" and isinstance(raw_choice.get("name"), str):
+            forced_name = raw_choice["name"].strip()
+            choice_mode = f"tool:{forced_name}"
+        elif ctype == "function":
+            fn = raw_choice.get("function")
+            if isinstance(fn, Mapping) and isinstance(fn.get("name"), str):
+                forced_name = fn["name"].strip()
+                choice_mode = f"tool:{forced_name}"
+
+    raw_tools = body.get("tools")
+    if not isinstance(raw_tools, list):
+        return [], choice_mode
+
+    tools: list[dict[str, Any]] = []
+    for item in raw_tools:
+        if not isinstance(item, Mapping):
+            continue
+        if isinstance(item.get("function"), Mapping):
+            fn = item["function"]
+            name = str(fn.get("name") or "").strip()
+            desc = str(fn.get("description") or "").strip()
+            schema = fn.get("parameters") if isinstance(fn.get("parameters"), Mapping) else {}
+        else:
+            name = str(item.get("name") or "").strip()
+            desc = str(item.get("description") or "").strip()
+            schema = item.get("input_schema") if isinstance(item.get("input_schema"), Mapping) else {}
+        if not name:
+            continue
+        if forced_name and name != forced_name:
+            continue
+        first_line = " ".join((desc.splitlines()[0] if desc else "").split())
+        if len(first_line) > 220:
+            first_line = first_line[:217].rstrip() + "..."
+        tools.append({
+            "name": name,
+            "description": first_line,
+            "parameters": _compact_schema(schema),
+        })
+    return tools, choice_mode
+
+
+def _format_tools_instructions(tools: list[dict[str, Any]], tool_choice: str | None) -> str:
+    if not tools:
+        return ""
+    lines = [
+        "[Local Client Tools Bridge]",
+        "You have access to the following local client tools executed by the caller environment.",
+        "When you need local file, shell, search, or client actions, DO NOT claim tools are unavailable—emit one or more XML tool call blocks (raw XML, never inside markdown code fences):",
+        "<tool_call>",
+        '{"name": "<tool_name>", "arguments": { ... }}',
+        "</tool_call>",
+        "Rules:",
+        "- Stop immediately after emitting <tool_call> block(s) and wait for [tool_result:...] messages in the next turn.",
+        "- Never fabricate or guess tool outputs.",
+        "- You may emit multiple <tool_call> blocks in one response for parallel execution.",
+    ]
+    if tool_choice == "any":
+        lines.append("- Requirement: You MUST call at least one tool from the list below in this turn.")
+    elif tool_choice and tool_choice.startswith("tool:"):
+        target = tool_choice.split(":", 1)[1]
+        lines.append(f"- Requirement: You MUST call the tool `{target}` in this turn.")
+    lines.append("Available tools:")
+    for tool in tools:
+        schema_json = json.dumps(tool["parameters"], ensure_ascii=False, separators=(",", ":"))
+        desc = f" - {tool['description']}" if tool["description"] else ""
+        lines.append(f"* {tool['name']}{desc} | parameters: {schema_json}")
+    return "\n".join(lines)
+
+
 def _decode_base64_attachment(media_type: str | None, data_b64: str) -> tuple[bytes, str] | None:
     try:
         raw = base64.b64decode(data_b64, validate=False)
@@ -307,13 +470,84 @@ def _decode_base64_attachment(media_type: str | None, data_b64: str) -> tuple[by
     return raw, ext
 
 
+def _format_tool_use_snippet(name: str, args_value: Any) -> str:
+    if isinstance(args_value, str):
+        try:
+            parsed = json.loads(args_value)
+            inp = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            inp = args_value.strip() or "{}"
+    elif isinstance(args_value, Mapping):
+        inp = json.dumps(dict(args_value), ensure_ascii=False, sort_keys=True)
+    else:
+        inp = json.dumps({}, ensure_ascii=False, sort_keys=True)
+    return f"[tool_use:{name}] {inp}"
+
+
+def _extract_nested_attachments(
+    content: Any,
+    attachments: list[tuple[bytes, str]],
+    fp_parts: list[str],
+) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return str(content).strip() if content is not None else ""
+    texts: list[str] = []
+    for item in content:
+        if isinstance(item, str) and item.strip():
+            texts.append(item.strip())
+        elif isinstance(item, Mapping):
+            itype = str(item.get("type") or "")
+            if itype in {"text", "input_text"}:
+                txt = str(item.get("text") or "").strip()
+                if txt:
+                    texts.append(txt)
+            elif itype in {"image", "document"}:
+                src = item.get("source")
+                if isinstance(src, Mapping) and src.get("type") == "base64":
+                    decoded = _decode_base64_attachment(str(src.get("media_type") or ""), str(src.get("data") or ""))
+                    if decoded is not None:
+                        attachments.append(decoded)
+                        fp_parts.append(f"blob={hashlib.sha256(decoded[0]).hexdigest()[:16]}")
+            elif itype == "image_url":
+                img_obj = item.get("image_url")
+                url = img_obj.get("url") if isinstance(img_obj, Mapping) else img_obj
+                if isinstance(url, str):
+                    match = _DATA_URI_RE.match(url.strip())
+                    if match:
+                        decoded = _decode_base64_attachment(match.group(1), match.group(2))
+                        if decoded is not None:
+                            attachments.append(decoded)
+                            fp_parts.append(f"blob={hashlib.sha256(decoded[0]).hexdigest()[:16]}")
+                    else:
+                        texts.append(url)
+    return "\n".join(texts).strip()
+
+
 def _parse_message(raw_msg: Mapping[str, Any]) -> _PreparedMessage:
     role = str(raw_msg.get("role") or "user").strip().lower()
     content = raw_msg.get("content")
     text_parts: list[str] = []
     attachments: list[tuple[bytes, str]] = []
-    fp_parts: list[str] = [f"role={role}"]
 
+    if role == "tool":
+        tool_call_id = str(raw_msg.get("tool_call_id") or "").strip()
+        fp_parts = ["role=user"]
+        inner = _extract_nested_attachments(content, attachments, fp_parts)
+        if not inner and attachments:
+            inner = "(See attached file(s))"
+        snippet = f"[tool_result:{tool_call_id}] {inner}".strip()
+        text_parts.append(snippet)
+        fp_parts.append(f"tr={_sha256_text(snippet)}")
+        return _PreparedMessage(
+            role="user",
+            fingerprint="|".join(fp_parts),
+            text=snippet,
+            attachments=tuple(attachments),
+        )
+
+    fp_parts = [f"role={role}"]
     if isinstance(content, str):
         stripped = content.strip()
         if stripped:
@@ -352,16 +586,30 @@ def _parse_message(raw_msg: Mapping[str, Any]) -> _PreparedMessage:
                         text_parts.append(url)
                         fp_parts.append(f"url={_sha256_text(url)}")
             elif btype == "tool_use":
-                name = block.get("name", "tool")
-                inp = json.dumps(block.get("input", {}), ensure_ascii=False, sort_keys=True)
-                snippet = f"[tool_use:{name}] {inp}"
+                name = str(block.get("name") or "tool")
+                snippet = _format_tool_use_snippet(name, block.get("input", {}))
                 text_parts.append(snippet)
                 fp_parts.append(f"tu={_sha256_text(snippet)}")
             elif btype == "tool_result":
-                inner = _extract_system_text(block.get("content")) or str(block.get("content") or "")
+                inner = _extract_nested_attachments(block.get("content"), attachments, fp_parts)
+                if not inner and attachments:
+                    inner = "(See attached file(s))"
                 snippet = f"[tool_result:{block.get('tool_use_id', '')}] {inner}".strip()
                 text_parts.append(snippet)
                 fp_parts.append(f"tr={_sha256_text(snippet)}")
+
+    raw_tool_calls = raw_msg.get("tool_calls")
+    if role == "assistant" and isinstance(raw_tool_calls, list):
+        for tc in raw_tool_calls:
+            if not isinstance(tc, Mapping):
+                continue
+            fn = tc.get("function")
+            if not isinstance(fn, Mapping):
+                continue
+            name = str(fn.get("name") or "tool")
+            snippet = _format_tool_use_snippet(name, fn.get("arguments", "{}"))
+            text_parts.append(snippet)
+            fp_parts.append(f"tu={_sha256_text(snippet)}")
 
     combined = "\n".join(text_parts).strip()
     return _PreparedMessage(
@@ -370,6 +618,10 @@ def _parse_message(raw_msg: Mapping[str, Any]) -> _PreparedMessage:
         text=combined,
         attachments=tuple(attachments),
     )
+
+
+def _role_label(role: str) -> str:
+    return {"user": "User", "assistant": "Assistant", "system": "System"}.get(role, "User")
 
 
 def _prepare_conversation(body: Mapping[str, Any]) -> tuple[str, list[_PreparedMessage]]:
@@ -384,7 +636,10 @@ def _prepare_conversation(body: Mapping[str, Any]) -> tuple[str, list[_PreparedM
             if not isinstance(msg, Mapping):
                 continue
             item = _parse_message(msg)
-            if item.role == "system":
+            # Only leading system messages belong in the invariant system prompt;
+            # mid-conversation synthetic system reminders stay in turn order so
+            # sticky prefix hashes still match previous turns.
+            if item.role == "system" and not prepared:
                 if item.text:
                     sys_parts.append(item.text)
             else:
@@ -400,8 +655,7 @@ def _serialize_fresh_prompt(system_text: str, messages: list[_PreparedMessage]) 
         sections.append(messages[0].text or "(See attached file(s))")
     else:
         for item in messages:
-            label = "User" if item.role == "user" else "Assistant"
-            sections.append(f"[{label}]\n{item.text or '(attachment)'}")
+            sections.append(f"[{_role_label(item.role)}]\n{item.text or '(attachment)'}")
     return "\n\n".join(sections).strip()
 
 
@@ -409,9 +663,181 @@ def _serialize_delta_prompt(messages: list[_PreparedMessage]) -> str:
     if len(messages) == 1:
         return messages[0].text or "(See attached file(s))"
     return "\n\n".join(
-        f"[{'User' if item.role == 'user' else 'Assistant'}]\n{item.text or '(attachment)'}"
+        f"[{_role_label(item.role)}]\n{item.text or '(attachment)'}"
         for item in messages
     ).strip()
+
+
+class _StreamTagFilter:
+    """Incrementally strip <FollowUp .../> UI tags and parse <tool_call>...</tool_call> blocks."""
+
+    def __init__(self, allowed_tools: set[str]) -> None:
+        self._allowed_tools = allowed_tools
+        self._buf = ""
+
+    def feed(self, chunk: str) -> list[tuple[str, Any]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        return self._drain(final=False)
+
+    def finalize(self) -> list[tuple[str, Any]]:
+        events = self._drain(final=True)
+        if self._buf:
+            events.append(("text", self._buf))
+            self._buf = ""
+        return events
+
+    def _drain(self, *, final: bool) -> list[tuple[str, Any]]:
+        out: list[tuple[str, Any]] = []
+        while self._buf:
+            lt = self._buf.find("<")
+            if lt < 0:
+                out.append(("text", self._buf))
+                self._buf = ""
+                break
+            if lt > 0:
+                out.append(("text", self._buf[:lt]))
+                self._buf = self._buf[lt:]
+
+            lower = self._buf.lower()
+            if lower.startswith("<followup"):
+                consumed = self._consume_followup(final=final)
+                if consumed is None:
+                    break
+                self._buf = self._buf[consumed:]
+                continue
+
+            if self._allowed_tools and lower.startswith("<tool_call"):
+                consumed, parsed_events = self._consume_tool_call(final=final)
+                if consumed is None:
+                    break
+                out.extend(parsed_events)
+                self._buf = self._buf[consumed:]
+                continue
+
+            if not final and self._is_possible_tag_prefix(lower):
+                break
+
+            out.append(("text", self._buf[0]))
+            self._buf = self._buf[1:]
+        return out
+
+    def _is_possible_tag_prefix(self, lower: str) -> bool:
+        prefixes = ["<followup", "<tool_call"] if self._allowed_tools else ["<followup"]
+        return any(target.startswith(lower) for target in prefixes)
+
+    def _consume_followup(self, *, final: bool) -> int | None:
+        after_name = self._buf[9:10]
+        if not after_name:
+            return 0 if final else None
+        if not (after_name.isspace() or after_name in {"/", ">"}):
+            return None if not final else 0
+
+        open_end, self_closing = self._find_open_tag_end(self._buf)
+        if open_end is None:
+            return len(self._buf) if final else None
+        if self_closing:
+            return self._skip_surrounding_blank_lines(open_end)
+
+        close_idx = self._buf.lower().find("</followup>", open_end)
+        if close_idx < 0:
+            return len(self._buf) if final else None
+        return self._skip_surrounding_blank_lines(close_idx + len("</followup>"))
+
+    def _consume_tool_call(self, *, final: bool) -> tuple[int | None, list[tuple[str, Any]]]:
+        after_name = self._buf[10:11]
+        if not after_name:
+            return (0, []) if final else (None, [])
+        if not (after_name.isspace() or after_name == ">"):
+            return (0, [("text", "<tool_call")]) if final else (0, [("text", "<")])
+
+        open_end, _ = self._find_open_tag_end(self._buf)
+        if open_end is None:
+            if final:
+                raw = self._buf
+                return len(raw), [("text", raw)]
+            return None, []
+
+        close_idx = self._buf.lower().find("</tool_call>", open_end)
+        if close_idx < 0:
+            if final:
+                raw = self._buf
+                return len(raw), [("text", raw)]
+            return None, []
+
+        end_idx = close_idx + len("</tool_call>")
+        inner = self._buf[open_end:close_idx]
+        parsed = self._parse_tool_call_json(inner)
+        if parsed is not None:
+            return self._skip_surrounding_blank_lines(end_idx), [("tool_use", parsed)]
+        return end_idx, [("text", self._buf[:end_idx])]
+
+    def _skip_surrounding_blank_lines(self, pos: int) -> int:
+        while pos < len(self._buf) and self._buf[pos] in {"\r", "\n"}:
+            pos += 1
+        return pos
+
+    @staticmethod
+    def _find_open_tag_end(text: str) -> tuple[int | None, bool]:
+        in_quote: str | None = None
+        escaped = False
+        for i in range(1, len(text)):
+            ch = text[i]
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and in_quote is not None:
+                escaped = True
+                continue
+            if ch in {'"', "'"}:
+                if in_quote is None:
+                    in_quote = ch
+                elif in_quote == ch:
+                    in_quote = None
+                continue
+            if ch == ">" and in_quote is None:
+                self_closing = i > 0 and text[i - 1] == "/"
+                return i + 1, self_closing
+        return None, False
+
+    def _parse_tool_call_json(self, inner: str) -> dict[str, Any] | None:
+        candidate = inner.strip()
+        payload = self._try_load_json_dict(candidate)
+        if payload is None:
+            first_brace = candidate.find("{")
+            last_brace = candidate.rfind("}")
+            if first_brace >= 0 and last_brace > first_brace:
+                payload = self._try_load_json_dict(candidate[first_brace : last_brace + 1])
+        if payload is None:
+            return None
+        name = str(payload.get("name") or "").strip()
+        if name not in self._allowed_tools:
+            return None
+        raw_args = payload.get("arguments")
+        if raw_args is None:
+            raw_args = payload.get("input")
+        if raw_args is None:
+            raw_args = payload.get("parameters")
+        if isinstance(raw_args, str):
+            raw_args = self._try_load_json_dict(raw_args)
+        elif raw_args is None:
+            raw_args = {}
+        if not isinstance(raw_args, dict):
+            return None
+        return {
+            "id": f"toolu_{uuid.uuid4().hex[:24]}",
+            "name": name,
+            "input": raw_args,
+        }
+
+    @staticmethod
+    def _try_load_json_dict(raw: str) -> dict[str, Any] | None:
+        try:
+            loaded = json.loads(raw)
+        except Exception:
+            return None
+        return loaded if isinstance(loaded, dict) else None
 
 
 async def _materialize_attachments(
@@ -435,6 +861,7 @@ async def _save_generated_images(
     media_dir: Path,
     base_url: str,
 ) -> list[dict[str, str]]:
+    _prune_stale_media(media_dir)
     images = getattr(response, "images", None) or ()
     saved: list[dict[str, str]] = []
     http_client = getattr(client, "client", None)
@@ -475,19 +902,57 @@ def _estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4) if text else 0
 
 
+async def _iter_with_keepalive(
+    events: AsyncIterator[tuple[str, Any]],
+    *,
+    interval: float = _SSE_KEEPALIVE_INTERVAL_SECONDS,
+) -> AsyncIterator[tuple[str, Any]]:
+    """Pump upstream async events via a queue so keepalive timeouts never cancel the generator."""
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    async def _producer() -> None:
+        try:
+            async for item in events:
+                await queue.put(("event", item))
+            await queue.put(("eof", None))
+        except BaseException as exc:  # noqa: BLE001
+            await queue.put(("error", exc))
+
+    task = asyncio.create_task(_producer())
+    try:
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(queue.get(), timeout=interval)
+            except asyncio.TimeoutError:
+                yield ("keepalive", None)
+                continue
+            if kind == "eof":
+                break
+            if kind == "error":
+                raise payload
+            yield payload
+    finally:
+        if not task.done():
+            task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
+
 async def _execute_gemini_stream(
     *,
     store: StickyChatStore,
     semaphore: asyncio.Semaphore,
+    endpoint: str,
     model: str,
     thinking_level: str,
-    system_text: str,
+    effective_system: str,
     messages: list[_PreparedMessage],
+    allowed_tools: set[str],
     media_dir: Path,
     base_url: str,
 ) -> tuple[bool, str | None, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + initialize client, then yield normalized stream events."""
-    system_hash = _sha256_text(system_text)
+    system_hash = _sha256_text(effective_system)
     fingerprints = [m.fingerprint for m in messages]
     match = await store.match_prefix(
         model=model,
@@ -503,7 +968,7 @@ async def _execute_gemini_stream(
         attach_msgs = delta_msgs
         existing_meta: tuple[str, ...] | None = prev_meta
     else:
-        prompt_text = _serialize_fresh_prompt(system_text, messages)
+        prompt_text = _serialize_fresh_prompt(effective_system, messages)
         attach_msgs = messages
         prev_cid = None
         existing_meta = None
@@ -512,8 +977,12 @@ async def _execute_gemini_stream(
 
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
         nonlocal client
+        started = time.monotonic()
         text_acc = _FieldDeltaAccumulator("text_delta", "text")
         thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
+        tag_filter = _StreamTagFilter(allowed_tools)
+        visible_text_parts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
         final_response: Any = None
         observed_meta: list[str] = []
 
@@ -541,7 +1010,13 @@ async def _execute_gemini_stream(
                                     yield ("thinking", thought_piece)
                                 text_piece = text_acc.consume(chunk)
                                 if text_piece:
-                                    yield ("text", text_piece)
+                                    for ev_kind, ev_payload in tag_filter.feed(text_piece):
+                                        if ev_kind == "text":
+                                            visible_text_parts.append(str(ev_payload))
+                                            yield (ev_kind, ev_payload)
+                                        elif ev_kind == "tool_use":
+                                            tool_calls.append(ev_payload)
+                                            yield (ev_kind, ev_payload)
                             chat_meta = getattr(chat, "metadata", None) or getattr(final_response, "metadata", None)
                             if isinstance(chat_meta, (list, tuple)):
                                 observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
@@ -558,18 +1033,44 @@ async def _execute_gemini_stream(
                                 client = get_gemini_client()
                                 text_acc = _FieldDeltaAccumulator("text_delta", "text")
                                 thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
+                                tag_filter = _StreamTagFilter(allowed_tools)
+                                visible_text_parts.clear()
+                                tool_calls.clear()
                                 continue
                             raise
+
+        for ev_kind, ev_payload in tag_filter.finalize():
+            if ev_kind == "text":
+                visible_text_parts.append(str(ev_payload))
+                yield (ev_kind, ev_payload)
+            elif ev_kind == "tool_use":
+                tool_calls.append(ev_payload)
+                yield (ev_kind, ev_payload)
 
         saved_images = await _save_generated_images(final_response, client, media_dir, base_url)
         img_md = _format_images_markdown(saved_images)
         if img_md:
+            visible_text_parts.append(img_md)
             yield ("text", img_md)
-        full_visible = (text_acc.text + img_md).strip()
-        cid = (observed_meta[0] if observed_meta and observed_meta[0].startswith("c_")
-               else extract_remote_chat_id(final_response))
-        if observed_meta and full_visible:
-            assistant_fp = f"role=assistant|text={_sha256_text(full_visible)}"
+
+        full_visible = "".join(visible_text_parts).strip()
+        cid = (
+            observed_meta[0]
+            if observed_meta and observed_meta[0].startswith("c_")
+            else extract_remote_chat_id(final_response)
+        )
+        if observed_meta and (full_visible or tool_calls):
+            assistant_blocks: list[dict[str, Any]] = []
+            if full_visible:
+                assistant_blocks.append({"type": "text", "text": full_visible})
+            for call in tool_calls:
+                assistant_blocks.append({
+                    "type": "tool_use",
+                    "id": call["id"],
+                    "name": call["name"],
+                    "input": call["input"],
+                })
+            assistant_fp = _parse_message({"role": "assistant", "content": assistant_blocks}).fingerprint
             await store.record(
                 model=model,
                 thinking_level=thinking_level,
@@ -577,7 +1078,28 @@ async def _execute_gemini_stream(
                 fingerprints=[*fingerprints, assistant_fp],
                 metadata=observed_meta,
             )
-        yield ("done", {"chat_id": cid, "images": saved_images, "text": full_visible, "thinking": thought_acc.text})
+
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "gateway_request endpoint=%s model=%s thinking=%s sticky=%s tools=%d tool_calls=%d elapsed_ms=%d",
+            endpoint,
+            model,
+            thinking_level,
+            "hit" if sticky_hit else "miss",
+            len(allowed_tools),
+            len(tool_calls),
+            elapsed_ms,
+        )
+        yield (
+            "done",
+            {
+                "chat_id": cid,
+                "images": saved_images,
+                "text": full_visible,
+                "thinking": thought_acc.text,
+                "tool_calls": tool_calls,
+            },
+        )
 
     return sticky_hit, prev_cid, run_stream()
 
@@ -589,12 +1111,18 @@ def create_app() -> Starlette:
     semaphore = asyncio.Semaphore(max_concurrency)
     media_dir = _media_dir()
 
+    async def hello(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
     async def health(_request: Request) -> JSONResponse:
         return JSONResponse({
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
             "sticky_sessions": store.active_count,
+            "sticky_chats": store.chat_count,
+            "sticky_hits": store.hits,
+            "sticky_misses": store.misses,
         })
 
     async def list_models(_request: Request) -> JSONResponse:
@@ -603,7 +1131,10 @@ def create_app() -> Starlette:
     async def quota(_request: Request) -> JSONResponse:
         res = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
         status = 200 if res.ok else 503
-        return JSONResponse({"ok": res.ok, "data": res.data, "error": res.error.message if res.error else None}, status_code=status)
+        return JSONResponse(
+            {"ok": res.ok, "data": res.data, "error": res.error.message if res.error else None},
+            status_code=status,
+        )
 
     async def get_media(request: Request) -> Response:
         name = request.path_params.get("filename", "")
@@ -616,17 +1147,31 @@ def create_app() -> Starlette:
 
     async def count_tokens(request: Request) -> JSONResponse:
         body = await request.json()
-        sys_text, msgs = _prepare_conversation(body if isinstance(body, Mapping) else {})
-        total = _estimate_tokens(sys_text) + sum(_estimate_tokens(m.text) for m in msgs)
+        body_map: Mapping[str, Any] = body if isinstance(body, Mapping) else {}
+        sys_text, msgs = _prepare_conversation(body_map)
+        tools, choice_mode = _extract_tools(body_map)
+        effective_system = "\n\n".join(p for p in (sys_text, _format_tools_instructions(tools, choice_mode)) if p)
+        total = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in msgs)
         return JSONResponse({"input_tokens": max(1, total)})
 
     async def anthropic_messages(request: Request) -> Response:
         body = await request.json()
         if not isinstance(body, Mapping):
-            return JSONResponse({"error": {"type": "invalid_request_error", "message": "Expected JSON object"}}, status_code=400)
+            return JSONResponse(
+                {"error": {"type": "invalid_request_error", "message": "Expected JSON object"}},
+                status_code=400,
+            )
         system_text, messages = _prepare_conversation(body)
         if not messages:
-            return JSONResponse({"error": {"type": "invalid_request_error", "message": "messages must not be empty"}}, status_code=400)
+            return JSONResponse(
+                {"error": {"type": "invalid_request_error", "message": "messages must not be empty"}},
+                status_code=400,
+            )
+        tools, choice_mode = _extract_tools(body)
+        tools_prompt = _format_tools_instructions(tools, choice_mode)
+        effective_system = "\n\n".join(p for p in (system_text, tools_prompt) if p)
+        allowed_tools = {t["name"] for t in tools}
+
         raw_out_cfg = body.get("output_config")
         raw_think_cfg = body.get("thinking")
         out_cfg: Mapping[str, Any] = raw_out_cfg if isinstance(raw_out_cfg, Mapping) else {}
@@ -638,15 +1183,17 @@ def create_app() -> Starlette:
             thinking_type=str(think_cfg.get("type") or "") or None,
         )
         base_url = str(request.base_url).rstrip("/")
-        input_tokens = _estimate_tokens(system_text) + sum(_estimate_tokens(m.text) for m in messages)
+        input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
             sticky_hit, chat_id, events = await _execute_gemini_stream(
                 store=store,
                 semaphore=semaphore,
+                endpoint="/v1/messages",
                 model=model,
                 thinking_level=thinking_level,
-                system_text=system_text,
+                effective_system=effective_system,
                 messages=messages,
+                allowed_tools=allowed_tools,
                 media_dir=media_dir,
                 base_url=base_url,
             )
@@ -666,8 +1213,13 @@ def create_app() -> Starlette:
                 yield _anthropic_sse("message_start", {
                     "type": "message_start",
                     "message": {
-                        "id": msg_id, "type": "message", "role": "assistant", "model": requested_model,
-                        "content": [], "stop_reason": None, "stop_sequence": None,
+                        "id": msg_id,
+                        "type": "message",
+                        "role": "assistant",
+                        "model": requested_model,
+                        "content": [],
+                        "stop_reason": None,
+                        "stop_sequence": None,
                         "usage": {"input_tokens": input_tokens, "output_tokens": 0},
                     },
                 })
@@ -676,21 +1228,32 @@ def create_app() -> Starlette:
                 text_open = False
                 text_idx = 0
                 out_text = ""
+                tool_count = 0
+                tool_arg_chars = 0
                 try:
-                    async for kind, payload in events:
-                        if kind == "thinking":
+                    async for kind, payload in _iter_with_keepalive(events):
+                        if kind == "keepalive":
+                            yield _anthropic_sse("ping", {"type": "ping"})
+                        elif kind == "thinking":
                             if not thinking_open:
                                 thinking_open = True
                                 yield _anthropic_sse("content_block_start", {
-                                    "type": "content_block_start", "index": block_idx,
+                                    "type": "content_block_start",
+                                    "index": block_idx,
                                     "content_block": {"type": "thinking", "thinking": ""},
                                 })
                             yield _anthropic_sse("content_block_delta", {
-                                "type": "content_block_delta", "index": block_idx,
+                                "type": "content_block_delta",
+                                "index": block_idx,
                                 "delta": {"type": "thinking_delta", "thinking": payload},
                             })
                         elif kind == "text":
                             if thinking_open:
+                                yield _anthropic_sse("content_block_delta", {
+                                    "type": "content_block_delta",
+                                    "index": block_idx,
+                                    "delta": {"type": "signature_delta", "signature": "gemini-web"},
+                                })
                                 yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx})
                                 thinking_open = False
                                 block_idx += 1
@@ -698,30 +1261,76 @@ def create_app() -> Starlette:
                                 text_open = True
                                 text_idx = block_idx
                                 yield _anthropic_sse("content_block_start", {
-                                    "type": "content_block_start", "index": text_idx,
+                                    "type": "content_block_start",
+                                    "index": text_idx,
                                     "content_block": {"type": "text", "text": ""},
                                 })
                             out_text += str(payload)
                             yield _anthropic_sse("content_block_delta", {
-                                "type": "content_block_delta", "index": text_idx,
+                                "type": "content_block_delta",
+                                "index": text_idx,
                                 "delta": {"type": "text_delta", "text": payload},
                             })
+                        elif kind == "tool_use":
+                            if thinking_open:
+                                yield _anthropic_sse("content_block_delta", {
+                                    "type": "content_block_delta",
+                                    "index": block_idx,
+                                    "delta": {"type": "signature_delta", "signature": "gemini-web"},
+                                })
+                                yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx})
+                                thinking_open = False
+                                block_idx += 1
+                            if text_open:
+                                yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": text_idx})
+                                text_open = False
+                                block_idx += 1
+                            tool_idx = block_idx
+                            block_idx += 1
+                            tool_count += 1
+                            args_json = json.dumps(payload["input"], ensure_ascii=False)
+                            tool_arg_chars += len(args_json)
+                            yield _anthropic_sse("content_block_start", {
+                                "type": "content_block_start",
+                                "index": tool_idx,
+                                "content_block": {
+                                    "type": "tool_use",
+                                    "id": payload["id"],
+                                    "name": payload["name"],
+                                    "input": {},
+                                },
+                            })
+                            yield _anthropic_sse("content_block_delta", {
+                                "type": "content_block_delta",
+                                "index": tool_idx,
+                                "delta": {"type": "input_json_delta", "partial_json": args_json},
+                            })
+                            yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": tool_idx})
+
                     if thinking_open:
+                        yield _anthropic_sse("content_block_delta", {
+                            "type": "content_block_delta",
+                            "index": block_idx,
+                            "delta": {"type": "signature_delta", "signature": "gemini-web"},
+                        })
                         yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx})
                         block_idx += 1
-                    if not text_open and not out_text:
+                    if not text_open and not out_text and tool_count == 0:
                         yield _anthropic_sse("content_block_start", {
-                            "type": "content_block_start", "index": block_idx,
+                            "type": "content_block_start",
+                            "index": block_idx,
                             "content_block": {"type": "text", "text": ""},
                         })
                         text_open = True
                         text_idx = block_idx
                     if text_open:
                         yield _anthropic_sse("content_block_stop", {"type": "content_block_stop", "index": text_idx})
+                    stop_reason = "tool_use" if tool_count > 0 else "end_turn"
+                    total_out_tokens = _estimate_tokens(out_text) + max(0, (tool_arg_chars + 3) // 4)
                     yield _anthropic_sse("message_delta", {
                         "type": "message_delta",
-                        "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                        "usage": {"output_tokens": _estimate_tokens(out_text)},
+                        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                        "usage": {"output_tokens": total_out_tokens},
                     })
                     yield _anthropic_sse("message_stop", {"type": "message_stop"})
                 except Exception as err:
@@ -740,19 +1349,36 @@ def create_app() -> Starlette:
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         content_blocks: list[dict[str, Any]] = []
         if thinking_buf:
-            content_blocks.append({"type": "thinking", "thinking": "".join(thinking_buf)})
+            content_blocks.append({"type": "thinking", "thinking": "".join(thinking_buf), "signature": "gemini-web"})
         final_text = str(done_info.get("text") or "")
-        content_blocks.append({"type": "text", "text": final_text})
-        return JSONResponse({
-            "id": msg_id,
-            "type": "message",
-            "role": "assistant",
-            "model": requested_model,
-            "content": content_blocks,
-            "stop_reason": "end_turn",
-            "stop_sequence": None,
-            "usage": {"input_tokens": input_tokens, "output_tokens": _estimate_tokens(final_text)},
-        }, headers=headers)
+        raw_done_tools = done_info.get("tool_calls")
+        done_tools: list[dict[str, Any]] = raw_done_tools if isinstance(raw_done_tools, list) else []
+        if final_text or not done_tools:
+            content_blocks.append({"type": "text", "text": final_text})
+        for call in done_tools:
+            content_blocks.append({
+                "type": "tool_use",
+                "id": call["id"],
+                "name": call["name"],
+                "input": call["input"],
+            })
+        stop_reason = "tool_use" if done_tools else "end_turn"
+        out_tokens = _estimate_tokens(final_text) + sum(
+            _estimate_tokens(json.dumps(call["input"], ensure_ascii=False)) for call in done_tools
+        )
+        return JSONResponse(
+            {
+                "id": msg_id,
+                "type": "message",
+                "role": "assistant",
+                "model": requested_model,
+                "content": content_blocks,
+                "stop_reason": stop_reason,
+                "stop_sequence": None,
+                "usage": {"input_tokens": input_tokens, "output_tokens": out_tokens},
+            },
+            headers=headers,
+        )
 
     async def openai_chat_completions(request: Request) -> Response:
         body = await request.json()
@@ -761,20 +1387,28 @@ def create_app() -> Starlette:
         system_text, messages = _prepare_conversation(body)
         if not messages:
             return JSONResponse({"error": {"message": "messages must not be empty", "type": "invalid_request_error"}}, status_code=400)
+        tools, choice_mode = _extract_tools(body)
+        tools_prompt = _format_tools_instructions(tools, choice_mode)
+        effective_system = "\n\n".join(p for p in (system_text, tools_prompt) if p)
+        allowed_tools = {t["name"] for t in tools}
+
         requested_model = str(body.get("model") or "gemini-4-hydrogen")
         model, thinking_level = _resolve_model_and_thinking(
             requested_model,
             effort=str(body.get("reasoning_effort") or "") or None,
         )
         base_url = str(request.base_url).rstrip("/")
+        prompt_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
             sticky_hit, chat_id, events = await _execute_gemini_stream(
                 store=store,
                 semaphore=semaphore,
+                endpoint="/v1/chat/completions",
                 model=model,
                 thinking_level=thinking_level,
-                system_text=system_text,
+                effective_system=effective_system,
                 messages=messages,
+                allowed_tools=allowed_tools,
                 media_dir=media_dir,
                 base_url=base_url,
             )
@@ -789,29 +1423,86 @@ def create_app() -> Starlette:
             headers["X-Gemini-Chat-Id"] = chat_id
         req_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
+        stream_opts = body.get("stream_options")
+        include_usage = isinstance(stream_opts, Mapping) and bool(stream_opts.get("include_usage"))
 
         if body.get("stream"):
             async def oai_sse() -> AsyncIterator[bytes]:
                 yield _openai_sse({
-                    "id": req_id, "object": "chat.completion.chunk", "created": created, "model": requested_model,
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": requested_model,
                     "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
                 })
+                tool_idx = 0
+                out_text = ""
+                tool_arg_chars = 0
                 try:
-                    async for kind, payload in events:
-                        if kind == "thinking":
+                    async for kind, payload in _iter_with_keepalive(events):
+                        if kind == "keepalive":
+                            yield b": keepalive\n\n"
+                        elif kind == "thinking":
                             yield _openai_sse({
-                                "id": req_id, "object": "chat.completion.chunk", "created": created, "model": requested_model,
+                                "id": req_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": requested_model,
                                 "choices": [{"index": 0, "delta": {"reasoning_content": payload}, "finish_reason": None}],
                             })
                         elif kind == "text":
+                            out_text += str(payload)
                             yield _openai_sse({
-                                "id": req_id, "object": "chat.completion.chunk", "created": created, "model": requested_model,
+                                "id": req_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": requested_model,
                                 "choices": [{"index": 0, "delta": {"content": payload}, "finish_reason": None}],
                             })
+                        elif kind == "tool_use":
+                            args_str = json.dumps(payload["input"], ensure_ascii=False)
+                            tool_arg_chars += len(args_str)
+                            yield _openai_sse({
+                                "id": req_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": requested_model,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": tool_idx,
+                                            "id": payload["id"],
+                                            "type": "function",
+                                            "function": {"name": payload["name"], "arguments": args_str},
+                                        }],
+                                    },
+                                    "finish_reason": None,
+                                }],
+                            })
+                            tool_idx += 1
+                    finish_reason = "tool_calls" if tool_idx > 0 else "stop"
                     yield _openai_sse({
-                        "id": req_id, "object": "chat.completion.chunk", "created": created, "model": requested_model,
-                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        "id": req_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": requested_model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                     })
+                    if include_usage:
+                        comp_tokens = _estimate_tokens(out_text) + max(0, (tool_arg_chars + 3) // 4)
+                        yield _openai_sse({
+                            "id": req_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": requested_model,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": comp_tokens,
+                                "total_tokens": prompt_tokens + comp_tokens,
+                            },
+                        })
                     yield _openai_sse("[DONE]")
                 except Exception as err:
                     yield _openai_sse({"error": {"message": str(err), "type": "api_error"}})
@@ -826,19 +1517,41 @@ def create_app() -> Starlette:
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         final_text = str(done_info.get("text") or "")
-        message: dict[str, Any] = {"role": "assistant", "content": final_text}
+        raw_done_tools = done_info.get("tool_calls")
+        done_tools: list[dict[str, Any]] = raw_done_tools if isinstance(raw_done_tools, list) else []
+        message: dict[str, Any] = {"role": "assistant", "content": final_text if (final_text or not done_tools) else None}
+        if done_tools:
+            message["tool_calls"] = [
+                {
+                    "id": call["id"],
+                    "type": "function",
+                    "function": {"name": call["name"], "arguments": json.dumps(call["input"], ensure_ascii=False)},
+                }
+                for call in done_tools
+            ]
         if done_info.get("thinking"):
             message["reasoning_content"] = done_info["thinking"]
         if done_info.get("images"):
             message["images"] = done_info["images"]
-        return JSONResponse({
-            "id": req_id,
-            "object": "chat.completion",
-            "created": created,
-            "model": requested_model,
-            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 0, "completion_tokens": _estimate_tokens(final_text), "total_tokens": _estimate_tokens(final_text)},
-        }, headers=headers)
+        finish_reason = "tool_calls" if done_tools else "stop"
+        comp_tokens = _estimate_tokens(final_text) + sum(
+            _estimate_tokens(json.dumps(call["input"], ensure_ascii=False)) for call in done_tools
+        )
+        return JSONResponse(
+            {
+                "id": req_id,
+                "object": "chat.completion",
+                "created": created,
+                "model": requested_model,
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": comp_tokens,
+                    "total_tokens": prompt_tokens + comp_tokens,
+                },
+            },
+            headers=headers,
+        )
 
     async def openai_images_generations(request: Request) -> JSONResponse:
         body = await request.json()
@@ -865,15 +1578,32 @@ def create_app() -> Starlette:
             items.append(item)
         return JSONResponse({"created": int(time.time()), "data": items})
 
+    async def _warmup_client() -> None:
+        try:
+            await initialize_client()
+            logger.info("Gemini Web client warmup complete.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Gemini Web client warmup failed: %s", exc)
+
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        warmup_task: asyncio.Task[None] | None = None
+        if os.environ.get("GEMINI_API_SKIP_WARMUP") != "1":
+            warmup_task = asyncio.create_task(_warmup_client())
         try:
             yield
         finally:
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await warmup_task
             await store.close()
 
     return Starlette(
         routes=[
+            Route("/api/hello", hello, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/v1/models", list_models, methods=["GET"]),
             Route("/v1/quota", quota, methods=["GET"]),
