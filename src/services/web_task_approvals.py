@@ -178,9 +178,9 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
               mutation_scope(owner=owner), model_policy_scope("task", allow_fallback=False)):
             if current_account_key() != owner:
                 return
-            await await_before_deadline(client.generate_content(
-                prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)),
-            ), timeout=60)
+            await client.generate_content(
+                prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
+            )
         observed = await fetch_task_progress_turn(client, chat_id)
         verified = (current_account_key() == owner and isinstance(observed, dict)
                     and observed.get("chat_id") == chat_id and observed.get("latest_verified") is True

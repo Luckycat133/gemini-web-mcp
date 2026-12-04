@@ -58,7 +58,7 @@ def _invalid_media(message: str) -> list[TextContent]:
 
 async def _submit(
     *, prompt: str, media_type: str, model: str | None, thinking_level: str, image_path: str | None,
-    output_dir: str | None, filename: str | None, timeout_seconds: int | None,
+    output_dir: str | None, filename: str | None,
     retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
     operation: str, edit: bool, duration_seconds: int | None = None, aspect_ratio: str | None = None,
     image_paths: list[str] | None = None, source_operation_id: str | None = None,
@@ -67,6 +67,7 @@ async def _submit(
     music_duration: MusicDuration | None = None, music_vocals: MusicVocals | None = None,
     music_genre: MusicGenre | None = None,
     ctx: Context | None = None,
+    compact: bool = False,
 ) -> list[TextContent]:
     if not prompt.strip():
         return _invalid_media("prompt must not be blank.")
@@ -74,11 +75,7 @@ async def _submit(
         return _invalid_media("model must not be blank when provided.")
     if model is not None and normalize_model_alias(model) == OMNI_VIDEO_MODEL:
         return _invalid_media("Paid Gemini API (gemini-omni-1.2-flash / GEMINI_API_KEY) is disabled; use Gemini Web.")
-    resolved_wait = (
-        (120 if media_type == "image" else (240 if media_type == "music" else MAX_RESULT_WAIT_SECONDS))
-        if wait_seconds is None
-        else wait_seconds
-    )
+    resolved_wait = 0 if wait_seconds is None else wait_seconds
     if type(resolved_wait) is not int or not 0 <= resolved_wait <= MAX_RESULT_WAIT_SECONDS:
         return _invalid_media(f"wait_seconds must be a whole number from 0 through {MAX_RESULT_WAIT_SECONDS}.")
     if not _valid_media_filename(filename):
@@ -109,7 +106,7 @@ async def _submit(
     result = await submit_media({
         "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
         "image_path": safe_path, "output_dir": output_dir, "filename": filename,
-        "timeout_seconds": timeout_seconds, "retain_chat": retain_chat,
+        "retain_chat": retain_chat,
         "delete_after_seconds": delete_after_seconds, "edit": edit, "duration_seconds": duration_seconds,
         "aspect_ratio": aspect_ratio,
         "image_paths": image_paths, "source_operation_id": source_operation_id, "source_artifact_id": source_artifact_id,
@@ -128,8 +125,14 @@ async def _submit(
                 if progress_cb is not None
                 else service.get_result(handle, wait_seconds=resolved_wait)
             )
-            return _present(waited, include_text=False)
-    text = f"Media operation handle: {handle}" if result.ok and handle else domain_failure_text(result)
+            return _present(waited, include_text=False, compact=compact)
+    if result.ok and result.data is not None and handle:
+        text = (f"Operation {handle}: {result.data.state.value}."
+                if compact else f"Media operation handle: {handle}")
+    else:
+        text = domain_failure_text(result)
+        if compact and handle:
+            text += f"\nOperation {handle}"
     return domain_text(result, text, use_result_data=True)
 
 
@@ -142,7 +145,7 @@ async def generate_image(
     source_artifact_id: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = None,
+    wait_seconds: _MediaWait = 0,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
@@ -150,19 +153,19 @@ async def generate_image(
 
     Pass local `image_paths` (edit sources or style/character references) or
     `source_operation_id` (+ optional `source_artifact_id`) to iterate on a prior
-    generated image. Waits up to 120s with progress updates (`wait_seconds=0`
-    returns handle immediately; resume via `get-operation`).
+    generated image. Returns an operation handle immediately. Use `get-operation`
+    to resume, or pass `wait_seconds` to observe progress in this call.
     """
     is_op_edit = source_operation_id is not None
     return await _submit(
         prompt=prompt, media_type="image", model="hydrogen", thinking_level="standard",
-        image_path=None, output_dir=output_dir, filename=filename, timeout_seconds=None,
+        image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None,
         operation="gemini_edit_image" if is_op_edit else "gemini_generate_image",
         edit=is_op_edit, aspect_ratio=aspect_ratio, image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
-        wait_seconds=wait_seconds, ctx=ctx,
+        wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -174,21 +177,22 @@ async def generate_video(
     image_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = None,
+    wait_seconds: _MediaWait = 0,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
     """Generate a video (10s or 15s, 16:9 or 9:16).
 
     Pass `image_path` for an optional first-frame reference (10s only).
-    Waits up to 300s with progress updates (`wait_seconds=0` returns handle; resume via `get-operation`).
+    Returns an operation handle immediately. Use `get-operation` to resume, or pass
+    `wait_seconds` to observe progress in this call.
     """
     return await _submit(
         prompt=prompt, media_type="video", model="hydrogen", thinking_level="standard",
-        image_path=image_path, output_dir=output_dir, filename=filename, timeout_seconds=None,
+        image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_video", edit=False,
-        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds, ctx=ctx,
+        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -200,21 +204,22 @@ async def generate_music(
     genre: MusicGenre | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = None,
+    wait_seconds: _MediaWait = 0,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
     """Generate music or songs (short/standard, instrumental/vocals/auto, 18 genres).
 
-    Waits up to 240s with progress updates (`wait_seconds=0` returns handle; resume via `get-operation`).
+    Returns an operation handle immediately. Use `get-operation` to resume, or pass
+    `wait_seconds` to observe progress in this call.
     """
     return await _submit(
         prompt=prompt, media_type="music", model="hydrogen", thinking_level="standard",
-        image_path=None, output_dir=output_dir, filename=filename, timeout_seconds=None,
+        image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_music", edit=False,
         music_duration=duration, music_vocals=vocals, music_genre=genre,
-        wait_seconds=wait_seconds, ctx=ctx,
+        wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -224,9 +229,9 @@ async def check_quota(ctx: Context | None = None) -> list[TextContent]:
     await report_tool_progress(ctx, 0.0, 1.0, "Fetching Gemini Web quota...")
     result = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
     await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-    text = format_quota_markdown(result.data) if result.ok and result.data is not None else domain_failure_text(result)
+    text = format_quota_markdown(result.data, compact=True) if result.ok and result.data is not None else domain_failure_text(result)
     if result.meta.verification_status == "quota_cached":
-        text = "Using cached quota data because a fresh balance was unavailable.\n" + text
+        text = "Quota is cached.\n" + text
     return domain_text(result, text, use_result_data=True)
 
 
@@ -240,7 +245,6 @@ async def gemini_generate_image(
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: int | None = None,
-    timeout_seconds: int | None = None,
     retain_chat: bool = False,
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
@@ -248,12 +252,12 @@ async def gemini_generate_image(
     """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro).
 
     Accepts optional ordered reference image_paths and aspect_ratio (16:9, 9:16,
-    1:1, 4:3, 3:4). Defaults to 4 Hydrogen and waits up to 120s for a verified
-    local file (pass wait_seconds=0 to return an operation handle immediately).
+    1:1, 4:3, 3:4). Defaults to 4 Hydrogen and returns an operation handle.
+    Set wait_seconds to observe that operation for this call.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
-        image_path=None, output_dir=output_dir, filename=filename, timeout_seconds=timeout_seconds,
+        image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_image", edit=False,
         aspect_ratio=aspect_ratio, image_paths=image_paths, wait_seconds=wait_seconds,
@@ -273,7 +277,6 @@ async def gemini_edit_image(
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: int | None = None,
-    timeout_seconds: int | None = None,
     retain_chat: bool = False,
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
@@ -282,11 +285,11 @@ async def gemini_edit_image(
 
     Requires image_path, ordered image_paths, or source_operation_id (+ optional
     source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4) and
-    waits up to 120s by default (pass wait_seconds=0 for an immediate handle).
+    returns an operation handle. Set wait_seconds to observe that operation.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
-        image_path=image_path, output_dir=output_dir, filename=filename, timeout_seconds=timeout_seconds,
+        image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_edit_image", edit=True,
         aspect_ratio=aspect_ratio, image_paths=image_paths,
@@ -306,7 +309,6 @@ async def gemini_generate_video(
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: int | None = None,
-    timeout_seconds: int | None = None,
     retain_chat: bool = False,
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
@@ -314,12 +316,12 @@ async def gemini_generate_video(
     """Generate a video via Gemini Web's native Create video composer (Gemini Omni).
 
     Accepts duration_seconds 10 or 15 (10s only when image_path reference frame
-    is attached) and aspect_ratio 16:9 or 9:16. Defaults to 4 Hydrogen and waits
-    up to 300s for a verified MP4 (pass wait_seconds=0 for an immediate handle).
+    is attached) and aspect_ratio 16:9 or 9:16. Defaults to 4 Hydrogen and returns
+    an operation handle. Set wait_seconds to observe that operation.
     """
     return await _submit(
         prompt=prompt, media_type="video", model=model, thinking_level=thinking_level,
-        image_path=image_path, output_dir=output_dir, filename=filename, timeout_seconds=timeout_seconds,
+        image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_video", edit=False,
         duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds,
@@ -337,7 +339,6 @@ async def gemini_generate_music(
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: int | None = None,
-    timeout_seconds: int | None = None,
     retain_chat: bool = False,
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
@@ -347,11 +348,11 @@ async def gemini_generate_music(
     Supports music_duration (short, standard), music_vocals (instrumental, vocals,
     auto), and music_genre (auto, pop, hip_hop, rock, kpop, latin, electronic, rnb,
     country, afrobeats, reggae, jazz_blues, classical, folk, lofi, acoustic,
-    cinematic, ambient). Defaults to 4 Hydrogen and waits up to 240s by default.
+    cinematic, ambient). Defaults to 4 Hydrogen and returns an operation handle.
     """
     return await _submit(
         prompt=prompt, media_type="music", model=model, thinking_level=thinking_level,
-        image_path=None, output_dir=output_dir, filename=filename, timeout_seconds=timeout_seconds,
+        image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_music", edit=False,
         music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
@@ -361,7 +362,8 @@ async def gemini_generate_music(
 
 def build_server(*, full: bool = False) -> MCPServer:
     server = MCPServer(name="gemini-web-mcp", version=__version__, lifespan=server_lifespan,
-                       instructions=_INSTRUCTIONS, strict_arguments=not full, domain_failures_as_tool_errors=not full)
+                       instructions=_INSTRUCTIONS, strict_arguments=not full,
+                       domain_failures_as_tool_errors=not full)
     if full:
         from ..tools.chat import register_chat_tools
         from ..tools.research import register_research_tools
@@ -389,8 +391,8 @@ def build_server(*, full: bool = False) -> MCPServer:
             ("generate-music", generate_music),
         )
         for tool_name, lean_handler in lean_handlers:
-            server.tool(name=tool_name, annotations=MUTATES_REMOTE)(lean_handler)
-        server.tool(name="check-quota", annotations=READS_PRIVATE_REMOTE)(check_quota)
+            server.tool(name=tool_name, annotations=MUTATES_REMOTE, structured_output=False)(lean_handler)
+        server.tool(name="check-quota", annotations=READS_PRIVATE_REMOTE, structured_output=False)(check_quota)
     return server
 
 
