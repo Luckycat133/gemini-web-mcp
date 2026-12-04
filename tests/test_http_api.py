@@ -770,7 +770,7 @@ def test_early_frame_observer_and_one_shot_cleanup(monkeypatch, tmp_path):
     assert "c_early_orphan_frame" in deleted
     assert "c_oneshot_1" in deleted
     assert any(cid == "c_early_orphan_frame" and kw["source"] == "http_api:sticky" for cid, kw in scheduled)
-    assert any(cid == "c_oneshot_1" and kw["delete_after_seconds"] == 0 and kw["source"] == "http_api:oneshot" for cid, kw in scheduled)
+    assert any(cid == "c_oneshot_1" and kw["delete_after_seconds"] >= 300 and kw["source"] == "http_api:oneshot" for cid, kw in scheduled)
 
 
 def test_sticky_prune_expired_and_failed_delete_reschedules(monkeypatch):

@@ -1258,7 +1258,7 @@ async def _execute_gemini_stream(
                 schedule_remote_chat_cleanup(
                     cand,
                     retain_chat=False,
-                    delete_after_seconds=0 if one_shot else max(0, int(store.idle_ttl_seconds)),
+                    delete_after_seconds=max(300, int(store.idle_ttl_seconds)),
                     source="http_api:oneshot" if one_shot else "http_api:sticky",
                     reschedule_pending=True,
                 )
