@@ -42,7 +42,7 @@ class _NativeContractClient(GeminiClient):
 
 
 @pytest.mark.parametrize("blocked_phase", ["initialize", "read_plan"])
-def test_existing_plan_readback_deadline_never_confirms(monkeypatch, tmp_path, blocked_phase):
+def test_existing_plan_readback_transport_failure_never_confirms(monkeypatch, tmp_path, blocked_phase):
     import src.services.research as research
     from src.infrastructure.operation_store import OperationStore
 
@@ -51,10 +51,9 @@ def test_existing_plan_readback_deadline_never_confirms(monkeypatch, tmp_path, b
     store.create(handle, "gemini_research", requested_model="pro", thinking_level="extended")
     store.update(handle, state="partial", phase="plan_outcome_unverified", upstream_chat_id="c_fixture")
     monkeypatch.setattr(research, "OperationStore", lambda: store)
-    monkeypatch.setattr(research, "phase_timeout", lambda _: 0.01)
     client = SimpleNamespace(start_deep_research=AsyncMock(), create_deep_research_plan=AsyncMock())
     async def blocked(*_args, **_kwargs):
-        await asyncio.Event().wait()
+        raise asyncio.TimeoutError
 
     initializer = AsyncMock(side_effect=blocked if blocked_phase == "initialize" else None)
     read = AsyncMock(side_effect=blocked)
@@ -278,7 +277,6 @@ def test_installed_sdk_plan_missing_does_not_promote_ordinary_or_empty_document(
     import src.services.research as research
     from src.infrastructure.operation_store import OperationStore
 
-    monkeypatch.setattr(research, "phase_timeout", lambda _: 0.02)
     read_plan = AsyncMock(return_value=None)
     monkeypatch.setattr(research, "read_existing_research_plan", read_plan)
     for with_document in (False, True):
@@ -312,12 +310,10 @@ def test_installed_sdk_plan_missing_does_not_promote_ordinary_or_empty_document(
     assert read_plan.await_count == 2
 
 
-def test_late_plan_cid_is_checkpointed_without_replay_or_timeout_regression(tmp_path, monkeypatch):
-    import src.services.research as research
+def test_late_plan_cid_is_checkpointed_after_caller_cancellation_without_replay(tmp_path, monkeypatch):
     from src.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "late.sqlite"))
-    monkeypatch.setattr(research, "phase_timeout", lambda _: 0.02)
     client = _NativeContractClient()
     entered = asyncio.Event()
     async def late_plan(query, chat=None, model=None):
@@ -336,12 +332,16 @@ def test_late_plan_cid_is_checkpointed_without_replay_or_timeout_regression(tmp_
         resolve_model=lambda model: model,
     ))
     async def run():
-        result = await service.start(ResearchRequest(query="synthetic", operation_id="op_" + "b" * 32))
-        assert entered.is_set() and result.data.state.value == "timed_out"
+        handle = "op_" + "b" * 32
+        task = asyncio.create_task(service.start(ResearchRequest(query="synthetic", operation_id=handle)))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         await asyncio.sleep(0.08)
         store = OperationStore()
-        record = store.get(result.data.operation_id)
-        assert record.state == "timed_out" and record.phase == "plan_outcome_unverified"
+        record = store.get(handle)
+        assert record.phase == "plan_outcome_unverified"
         assert record.upstream_chat_id == "c_late"
         assert store.is_cleanup_protected("c_late")
         assert client.create_deep_research_plan.await_count == 1
@@ -469,17 +469,15 @@ def test_plan_missing_without_verified_readback_never_confirms(tmp_path, monkeyp
 
 
 def test_confirmation_timeout_never_reopens_plan_confirmation(tmp_path, monkeypatch):
-    import src.services.research as research
     from src.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "confirmation-timeout.sqlite"))
-    monkeypatch.setattr(research, "phase_timeout", lambda _: 0.02)
     client = _NativeContractClient()
     async def plan(query, chat=None, model=None):
         chat.cid = "c_confirm_timeout"
         return DeepResearchPlan(cid=chat.cid, confirm_prompt="Start research")
     async def blocked(plan, chat=None):
-        await asyncio.sleep(30)
+        raise asyncio.TimeoutError
     client.create_deep_research_plan = AsyncMock(side_effect=plan)
     client.start_deep_research = AsyncMock(side_effect=blocked)
     client.fetch_latest_chat_response = AsyncMock(return_value=None)
@@ -532,3 +530,37 @@ def test_unknown_plan_errors_with_observed_chat_remain_recoverable(tmp_path, mon
         retry = asyncio.run(service.start(ResearchRequest(query="ignored", operation_id=handle)))
         assert retry.data.operation_id == handle and client.create_deep_research_plan.await_count == 1
         client.start_deep_research.assert_not_awaited()
+
+@pytest.mark.parametrize("chat_id", ["c_0123456789abcdef", None])
+def test_native_browser_observation_timeout_after_send_preserves_original_handle(monkeypatch, tmp_path, chat_id):
+    from src.infrastructure import native_research_browser
+    from src.infrastructure.operation_store import OperationStore
+
+    monkeypatch.setenv("GEMINI_WEB_RESEARCH_TRANSPORT", "native")
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite"))
+    browser_calls = []
+
+    async def observe(query, model_label, cookies, *, account_matches, thinking_level, on_chat, claim_confirmation):
+        assert account_matches()
+        browser_calls.append(query)
+        if chat_id:
+            await on_chat(chat_id)
+        return native_research_browser.NativeResearchObservation(
+            chat_id=chat_id, submitted=True, error_code="TIMED_OUT",
+        )
+
+    monkeypatch.setattr(native_research_browser, "run_native_research_browser", observe)
+    client = _NativeContractClient()
+    service = ResearchService(ResearchServiceDependencies(
+        client_provider=lambda: client, client_initializer=AsyncMock(), cleanup_due_remote_chats=AsyncMock(),
+        schedule_chat_cleanup=lambda cid, **kwargs: CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid),
+        resolve_model=lambda model: model,
+    ))
+    result = asyncio.run(service.start(ResearchRequest(query="synthetic research")))
+    assert result.ok and result.data.state.value == "partial"
+    assert result.data.upstream_chat_id == chat_id
+    record = OperationStore().get(result.data.operation_id)
+    assert record.phase == "plan_outcome_unverified"
+    assert record.upstream_chat_id == chat_id and record.cleanup_protected
+    assert browser_calls == ["synthetic research"]
+    assert client.calls == []

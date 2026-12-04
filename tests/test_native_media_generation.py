@@ -24,7 +24,6 @@ from tests.test_web_model_selection import discovered_client
 
 # monkeypatch asyncio.sleep 时用来让出控制权的原始实现。
 # 不能写 await asyncio.sleep(0)：被 monkeypatch 替换掉的就是全局 asyncio.sleep，会递归调用自己。
-_ORIGINAL_ASYNCIO_SLEEP = asyncio.sleep
 
 CID = "c_0123456789abcdef"
 RID = "r_synthetic_native"
@@ -55,8 +54,8 @@ def ready(kind="music", body=b"unverified test bytes"):
 def driver(monkeypatch, result, *, during=None):
     calls = []
 
-    async def run(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
-        calls.append((kind, prompt, model_label, timeout))
+    async def run(kind, prompt, model_label, cookies, *, on_chat, account_matches):
+        calls.append((kind, prompt, model_label))
         assert account_matches() and cookies["__Secure-1PSID"] == "synthetic-native-account"
         if during:
             during()
@@ -82,7 +81,7 @@ def test_native_dispatch_uses_exact_registry_label_and_checkpoints_cid_before_ac
     seen = []
     calls = driver(monkeypatch, ready(kind))
     response = asyncio.run(generate(client, kind, model, observe=seen.append))
-    assert calls == [(kind, "A synthetic public-domain motif", f"4 {model.title()}", 22.0)]
+    assert calls == [(kind, "A synthetic public-domain motif", f"4 {model.title()}")]
     assert seen[0].metadata == [CID] and seen[0]._mcp_native_media is True
     assert seen[1].metadata == [CID, RID] and seen[1].rcid == RCID
     assert response.metadata == [CID, RID] and response.rcid == RCID
@@ -97,7 +96,7 @@ def test_native_video_forwards_one_validated_reference_to_the_same_single_browse
     monkeypatch.chdir(tmp_path)
     submitted = []
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches, reference_image_path):
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches, reference_image_path):
         assert account_matches()
         submitted.append((kind, model_label, reference_image_path))
         await on_chat(CID)
@@ -182,7 +181,7 @@ def test_explicit_music_controls_reach_native_browser_once_without_changing_mode
     client, _ = setup
     seen = []
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches,
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches,
                       music_duration=None, music_vocals=None):
         seen.append((kind, model_label, music_duration, music_vocals))
         assert account_matches()
@@ -244,18 +243,17 @@ def test_native_generation_reads_original_ready_media_when_browser_player_stays_
                                                   text="An original track", videos=[], media=[media])
     calls, closed, seen = [], [], []
 
-    async def waiting_browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def waiting_browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         calls.append(kind)
         await on_chat(CID)
         try:
             # An unplayed native player need not load its bytes.
-            # 用假 sleep 代替真实 60 秒等待：生产代码靠 asyncio.wait_for(..., timeout=timeout)
-            # 触发超时路径，被取消的等待会立刻结束，不用真等 60 秒拖慢整套 CI。
-            await _ORIGINAL_ASYNCIO_SLEEP(60)
+            await asyncio.Event().wait()
         finally:
             closed.append(True)
 
     monkeypatch.setattr(native, "run_native_media_browser", waiting_browser)
+    monkeypatch.setattr(native, "_HISTORY_POLL_SECONDS", 0.001)
     send = AsyncMock(side_effect=AssertionError("Read-back must never generate again"))
     monkeypatch.setattr(type(client), "generate_content", send)
     response = asyncio.run(generate(client, observe=seen.append))
@@ -278,7 +276,7 @@ def test_native_rate_limit_stops_canonical_reads_and_preserves_passive_browser_o
         await release_read.wait()
         raise APIError("Batch execution failed with status code 429")
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         try:
             await on_chat(CID)
             await release_browser.wait()
@@ -393,7 +391,7 @@ def test_verified_native_failure_ends_only_local_browser_observer_without_anothe
     monkeypatch.setattr(type(client), "_batch_execute", rpc)
     calls, closed = [], []
 
-    async def waiting_browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def waiting_browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         calls.append(kind)
         await on_chat(CID)
         try:
@@ -447,7 +445,7 @@ def test_unverified_native_failure_keeps_observing_original_submission(setup, mo
         read.set()
         return _failure_rpc(text, **options)
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         await on_chat(CID)
         try:
             await asyncio.Future()
@@ -492,7 +490,7 @@ def test_native_refusal_proof_429_stops_further_reads_and_keeps_the_exact_turn(s
         proof_requested.set()
         raise APIError("Batch execution failed with status code 429")
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         await on_chat(CID)
         await release_browser.wait()
         return NativeMediaObservation("rejected", CID, True, error_code="UPSTREAM_REJECTED", submitted=True)
@@ -540,7 +538,7 @@ def test_native_failure_account_drift_during_proof_keeps_local_observer_running(
 
     monkeypatch.setattr(type(client), "_batch_execute", proof)
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches):
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches):
         await on_chat(CID)
         await proof_read.wait()
         await asyncio.sleep(0.01)
@@ -779,20 +777,18 @@ def test_typed_http_429_stops_failure_proof_fallback_and_preserves_rate_limit(mo
     empty.assert_awaited_once()
 
 
-def _presubmit_retry_driver(monkeypatch, results, *, elapsed=40.0, first_callback=False, drift=None):
-    clock, calls = [100.0], []
-    monkeypatch.setattr(native, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+def _presubmit_retry_driver(monkeypatch, results, *, first_callback=False, drift=None):
+    calls = []
 
-    async def browser(kind, prompt, model_label, cookies, *, timeout, on_chat, account_matches,
+    async def browser(kind, prompt, model_label, cookies, *, on_chat, account_matches,
                       duration_seconds=None, aspect_ratio=None, thinking_level="standard",
                       music_duration=None, music_vocals=None):
         index = len(calls)
         assert index < len(results), "A pre-submit timeout must not start a third composer"
         calls.append({"kind": kind, "prompt": prompt, "model": model_label, "cookies": dict(cookies),
-                      "timeout": timeout, "on_chat": on_chat, "duration_seconds": duration_seconds,
+                      "on_chat": on_chat, "duration_seconds": duration_seconds,
                       "aspect_ratio": aspect_ratio, "thinking_level": thinking_level,
                       "music_duration": music_duration, "music_vocals": music_vocals})
-        clock[0] += elapsed
         if index == 0 and first_callback:
             await on_chat(CID)
         if index == 0 and drift is not None:
@@ -803,17 +799,17 @@ def _presubmit_retry_driver(monkeypatch, results, *, elapsed=40.0, first_callbac
         return result
 
     monkeypatch.setattr(native, "run_native_media_browser", browser)
-    return calls, clock
+    return calls
 
 
-async def _generate_with_retry_budget(client, *, kind="video", timeout=240, observe=lambda _: None, **options):
+async def _generate_with_retry(client, *, kind="video", observe=lambda _: None, **options):
     return await native.generate_native_media_response(client,
         arguments={"prompt": "  A synthetic blue paper cube or piano motif.\n", "model": "hydrogen",
-                   "thinking_level": "low", "timeout": timeout}, media_type=kind, observe=observe, **options)
+                   "thinking_level": "low"}, media_type=kind, observe=observe, **options)
 
 
 @pytest.mark.parametrize("kind", ["video", "music"])
-def test_proven_unsubmitted_timeout_reopens_same_native_composer_once_with_remaining_budget_and_real_artifact(
+def test_proven_unsubmitted_timeout_reopens_same_native_composer_once_and_saves_real_artifact(
     setup, monkeypatch, tmp_path, kind,
 ):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -824,17 +820,14 @@ def test_proven_unsubmitted_timeout_reopens_same_native_composer_once_with_remai
               ["-f", "lavfi", "-i", "sine=frequency=440:duration=0.2"])
     subprocess.run(["ffmpeg", "-v", "error", *source, str(sample)], check=True, timeout=15)
     initial = NativeMediaObservation(error_code="TIMED_OUT", submitted=False, stage="open_tools")
-    calls, _ = _presubmit_retry_driver(monkeypatch, [initial, ready(kind, sample.read_bytes())])
+    calls = _presubmit_retry_driver(monkeypatch, [initial, ready(kind, sample.read_bytes())])
     seen = []
     options = ({"duration_seconds": 15, "aspect_ratio": "9:16"} if kind == "video" else
                {"music_duration": "short", "music_vocals": "instrumental"})
     sdk_send = AsyncMock()
     monkeypatch.setattr(type(client), "generate_content", sdk_send)
-    response = asyncio.run(_generate_with_retry_budget(client, kind=kind, observe=seen.append, **options))
-    assert len(calls) == 2 and [call["timeout"] for call in calls] == [208.0, 168.0]
-    assert {k: v for k, v in calls[0].items() if k != "timeout"} == {
-        k: v for k, v in calls[1].items() if k != "timeout"
-    }
+    response = asyncio.run(_generate_with_retry(client, kind=kind, observe=seen.append, **options))
+    assert len(calls) == 2 and calls[0] == calls[1]
     assert calls[1]["model"] == "4 Hydrogen" and calls[1]["thinking_level"] == "low"
     assert seen[0].metadata == [CID] and seen[1].metadata == [CID, RID]
     assert response.metadata == [CID, RID] and response.rcid == RCID
@@ -851,9 +844,9 @@ def test_proven_unsubmitted_timeout_reopens_same_native_composer_once_with_remai
 def test_two_presubmit_timeouts_never_open_a_third_composer(setup, monkeypatch):
     client, _ = setup
     timeout = NativeMediaObservation(error_code="TIMED_OUT", submitted=False, stage="model_selection")
-    calls, _ = _presubmit_retry_driver(monkeypatch, [timeout, timeout])
+    calls = _presubmit_retry_driver(monkeypatch, [timeout, timeout])
     with pytest.raises(native.NativeMediaGenerationError) as error:
-        asyncio.run(_generate_with_retry_budget(client))
+        asyncio.run(_generate_with_retry(client))
     assert error.value.code == "TIMED_OUT" and not error.value.submitted and error.value.chat_id is None
     assert len(calls) == 2
 
@@ -863,9 +856,9 @@ def test_two_presubmit_timeouts_never_open_a_third_composer(setup, monkeypatch):
 ])
 def test_presubmit_non_timeout_errors_never_reopen_composer(setup, monkeypatch, error_code):
     client, _ = setup
-    calls, _ = _presubmit_retry_driver(monkeypatch, [NativeMediaObservation(error_code=error_code, submitted=False)])
+    calls = _presubmit_retry_driver(monkeypatch, [NativeMediaObservation(error_code=error_code, submitted=False)])
     with pytest.raises(native.NativeMediaGenerationError) as error:
-        asyncio.run(_generate_with_retry_budget(client))
+        asyncio.run(_generate_with_retry(client))
     assert error.value.code == error_code and len(calls) == 1
 
 
@@ -877,39 +870,29 @@ def test_timeout_with_any_submission_or_response_uncertainty_never_retries(setup
               {"stage": "observe"} if change == "observe_stage" else {"state": "rejected"} if change == "rejected" else
               {"media": ({"kind": "video", "url": BLOB},)})
     result = NativeMediaObservation(error_code="TIMED_OUT", **kwargs)
-    calls, _ = _presubmit_retry_driver(monkeypatch, [result])
+    calls = _presubmit_retry_driver(monkeypatch, [result])
     with pytest.raises(native.NativeMediaGenerationError):
-        asyncio.run(_generate_with_retry_budget(client))
+        asyncio.run(_generate_with_retry(client))
     assert len(calls) == 1
 
 
 def test_first_attempt_callback_prevents_retry_even_when_driver_loses_result_identity(setup, monkeypatch):
     client, _ = setup
     result = NativeMediaObservation(error_code="TIMED_OUT", submitted=False, stage="open_tools")
-    calls, _ = _presubmit_retry_driver(monkeypatch, [result], first_callback=True)
+    calls = _presubmit_retry_driver(monkeypatch, [result], first_callback=True)
     seen = []
     with pytest.raises(native.NativeMediaGenerationError):
-        asyncio.run(_generate_with_retry_budget(client, observe=seen.append))
+        asyncio.run(_generate_with_retry(client, observe=seen.append))
     assert len(calls) == 1 and seen[0].metadata == [CID]
     assert seen[1].metadata == [CID, RID] and seen[1].rcid == RCID
 
 
-@pytest.mark.parametrize("elapsed", [160.0, 250.0])
-def test_presubmit_retry_does_not_reset_deadline_or_start_without_a_ui_action_budget(setup, monkeypatch, elapsed):
-    client, _ = setup
-    calls, _ = _presubmit_retry_driver(monkeypatch, [NativeMediaObservation(error_code="TIMED_OUT", submitted=False)],
-                                       elapsed=elapsed)
-    with pytest.raises(native.NativeMediaGenerationError):
-        asyncio.run(_generate_with_retry_budget(client))
-    assert len(calls) == 1
-
-
 def test_presubmit_account_drift_never_reopens_composer(setup, monkeypatch):
     client, _ = setup
-    calls, _ = _presubmit_retry_driver(monkeypatch, [NativeMediaObservation(error_code="TIMED_OUT", submitted=False)],
+    calls = _presubmit_retry_driver(monkeypatch, [NativeMediaObservation(error_code="TIMED_OUT", submitted=False)],
         drift=lambda: monkeypatch.setenv("GEMINI_PSID", "another-synthetic-account"))
     with pytest.raises(native.NativeMediaGenerationError):
-        asyncio.run(_generate_with_retry_budget(client))
+        asyncio.run(_generate_with_retry(client))
     assert len(calls) == 1
 
 
@@ -922,5 +905,5 @@ def test_unstructured_browser_timeout_cannot_prove_presubmit_and_is_not_retried(
 
     monkeypatch.setattr(native, "run_native_media_browser", browser)
     with pytest.raises(TimeoutError):
-        asyncio.run(_generate_with_retry_budget(client))
+        asyncio.run(_generate_with_retry(client))
     failed.assert_awaited_once()

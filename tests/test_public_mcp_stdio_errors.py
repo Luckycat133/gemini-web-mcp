@@ -60,8 +60,9 @@ def test_stdio_domain_failure_sets_error_without_changing_payload(tmp_path, mode
     assert payload["error"]["code"] == "AUTH_REQUIRED"
     assert payload["error"]["message"] == "Google rejected the Gemini session read from the browser."
     assert "BROWSER_COOKIE_AUTH_REJECTED" in str(payload)
-    # Retain the branch's original structured content and text, without reply reformatting.
-    assert failure.structured_content is not None
+    # Unified MCP tools return a single actionable text block with typed _meta.domain_result.
+    assert failure.structured_content is None
+    assert len(failure.content) == 1
     assert "Google rejected the Gemini session read from the browser." in failure.content[0].text
     assert rejected.is_error is True
     assert domain_result_from_call(rejected)["error"]["code"] == "INVALID_ARGUMENT"

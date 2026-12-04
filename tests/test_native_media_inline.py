@@ -10,7 +10,8 @@ from mcp import Client
 
 from src import skill_server
 from src.adapters import MCPServer
-from src.domain import Artifact, ArtifactKind, ArtifactState
+from src.domain import Artifact, ArtifactKind, ArtifactState, DomainResult, OperationState
+from src.domain.operations import OperationReadData
 from src.infrastructure.operation_store import OperationStore
 from src.onboarding import domain_result_from_call
 from src.services import background
@@ -51,12 +52,11 @@ def surface(request, monkeypatch):
         server = MCPServer("protected native media")
         media.register_media_tools(server)
         register_operation_tools(server)
-        create = "gemini_generate_music", {"timeout_seconds": 1}
+        create = "gemini_generate_music", {}
         read = "gemini_get_operation_result", lambda handle: {"operation_id": handle}
     else:
         adapter = skill_server
         server = skill_server.mcp
-        monkeypatch.setattr(skill_server, "media_timeout", lambda *_: 1)
         create = "create", {"type": "music"}
         read = "session", lambda handle: {"action": "operation_result", "session_id": handle}
     monkeypatch.setattr(adapter, "get_gemini_client", _NativeClient)
@@ -68,7 +68,7 @@ def surface(request, monkeypatch):
     return server, create, read
 
 
-@pytest.mark.parametrize("outcome", ["ready", "unknown", "save_failed"])
+@pytest.mark.parametrize("outcome", ["ready", "crossed_wait_window", "save_failed"])
 def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handle(surface, outcome, monkeypatch, tmp_path):
     server, (tool, options), (read_tool, read_args) = surface
     monkeypatch.chdir(tmp_path)
@@ -96,6 +96,26 @@ def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handl
 
     monkeypatch.setattr(background, "_launch_detached_worker", launch)
 
+    reads = []
+    if outcome == "crossed_wait_window":
+        from src.services.operations import OperationService
+
+        original_read = OperationService.get_result
+
+        async def read(service, handle, **kwargs):
+            reads.append(handle)
+            if len(reads) <= 2:
+                assert service.store.get(handle).cleanup_protected
+            if len(reads) == 1:
+                return DomainResult.success(OperationReadData(
+                    handle, "create", OperationState.PARTIAL, True, False, "wait_elapsed",
+                ))
+            if len(reads) == 2:
+                _save_audio(service.store, handle, launches[0]["worker_token"], launches[0]["request"])
+            return await original_read(service, handle, **kwargs)
+
+        monkeypatch.setattr(OperationService, "get_result", read)
+
     async def run():
         async with Client(server, mode="auto", cache=None) as client:
             first = await client.call_tool(tool, {"prompt": "Synthetic piano", "model": "neon", "background": False,
@@ -115,7 +135,7 @@ def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handl
             assert Path(request["output_dir"]) == tmp_path / "generated_media"
             store = OperationStore()
 
-            if outcome == "ready":
+            if outcome != "save_failed":
                 assert result["data"]["state"] == "local"
                 assert result["data"]["artifacts"][0]["mime_type"] in {"audio/wav", "audio/x-wav"}
             else:
@@ -123,11 +143,8 @@ def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handl
                 assert result["data"]["continuation_possible"]
                 assert not result["data"]["artifacts"]
                 assert store.get(handle).cleanup_protected
-                if outcome == "save_failed":
-                    assert result["data"]["error_code"] == "ARTIFACT_SAVE_FAILED"
-                    return
-                assert result["meta"]["verification_status"] == "wait_elapsed"
-                _save_audio(store, handle, operation["worker_token"], request)
+                assert result["data"]["error_code"] == "ARTIFACT_SAVE_FAILED"
+                return
 
             recovered = domain_result_from_call(await client.call_tool(read_tool, read_args(handle)))
             assert recovered["data"]["operation_id"] == handle
@@ -137,6 +154,8 @@ def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handl
 
     asyncio.run(run())
     assert len(launches) == 1
+    if outcome == "crossed_wait_window":
+        assert reads[:2] == [launches[0]["operation_id"]] * 2
 
 
 def test_explicit_sdk_transport_keeps_the_existing_synchronous_route(surface, monkeypatch):

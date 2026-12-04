@@ -19,18 +19,18 @@ from src.tools import operations, task_generation
 HANDLE = "op_" + "a" * 32
 CASES = {
     "ask-gemini": ({"prompt": "synthetic"}, {"prompt": "synthetic", "inputs": ["input"] * 17}),
-    "generate-image": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "wait_seconds": 301}),
-    "generate-video": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "duration_seconds": "10"}),
-    "generate-music": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "genre": "unknown"}),
-    "run-research": ({"query": "synthetic", "wait_seconds": 0}, {"query": "synthetic", "wait_seconds": "0"}),
-    "run-task": ({"prompt": "synthetic", "wait_seconds": 0}, {"prompt": "synthetic", "retain_chat": "false"}),
+    "generate-image": ({"prompt": "synthetic"}, {"prompt": "synthetic", "wait_seconds": 301}),
+    "generate-video": ({"prompt": "synthetic"}, {"prompt": "synthetic", "duration_seconds": "10"}),
+    "generate-music": ({"prompt": "synthetic"}, {"prompt": "synthetic", "genre": "unknown"}),
+    "run-research": ({"query": "synthetic"}, {"query": "synthetic", "wait_seconds": "0"}),
+    "run-task": ({"prompt": "synthetic"}, {"prompt": "synthetic", "retain_chat": "false"}),
     "get-operation": ({"operation_id": HANDLE, "status_only": True}, {"operation_id": HANDLE, "wait_seconds": True}),
     "check-quota": ({}, {"fixture_unknown_field": "fixture-private-marker"}),
 }
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mode):
+def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, mode):
     accepted = DomainResult.success(LongOperationData(
         operation="synthetic", state=OperationState.ACCEPTED, operation_id=HANDLE,
     ), operation_state=OperationState.ACCEPTED)
@@ -54,7 +54,7 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
     monkeypatch.setattr(task_generation, "submit_task", stubs["run-task"])
     monkeypatch.setattr(operations, "_service", lambda: SimpleNamespace(get_status=stubs["get-operation"]))
     monkeypatch.setattr(function, "fetch_initialized_quota_summary", stubs["check-quota"])
-    monkeypatch.setattr(function, "format_quota_markdown", lambda _: "Synthetic quota.")
+    monkeypatch.setattr(function, "format_quota_markdown", lambda _, **_kwargs: "Synthetic quota.")
 
     async def run():
         async with Client(function.mcp, mode=mode, cache=None) as client:
@@ -63,10 +63,13 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
             for name, (valid, invalid) in CASES.items():
                 current = tools[name]
                 assert current.annotations is not None
+                properties = current.input_schema["properties"]
+                assert "timeout_seconds" not in properties
+                if name.startswith(("run-", "generate-")):
+                    assert properties["wait_seconds"]["default"] == 0
                 Draft202012Validator.check_schema(current.input_schema)
-                Draft202012Validator.check_schema(current.output_schema)
+                assert current.output_schema is None
                 input_validator = Draft202012Validator(current.input_schema)
-                output_validator = Draft202012Validator(current.output_schema)
                 input_validator.validate(valid)
                 with pytest.raises(ValidationError):
                     input_validator.validate(invalid)
@@ -77,13 +80,99 @@ def test_all_public_tools_enforce_input_and_match_output_schema(monkeypatch, mod
                 assert stubs[name].await_count == previous
                 result = await client.call_tool(name, valid)
                 assert result.is_error is (name == "get-operation")
-                output_validator.validate(result.structured_content)
-                with pytest.raises(ValidationError):
-                    output_validator.validate({"result": [{"type": "text"}]})
-                assert domain_result_from_call(result)["ok"] is (name != "get-operation")
+                assert result.structured_content is None
+                assert len(result.content) == 1
+                text = result.content[0].text
+                domain = domain_result_from_call(result)
+                if name == "ask-gemini":
+                    assert text == "synthetic answer"
+                    assert "answer" not in domain["data"]
+                elif name.startswith(("run-", "generate-")):
+                    assert text == f"Operation {HANDLE}: accepted."
+                    assert domain["data"]["operation_id"] == HANDLE
+                elif name == "check-quota":
+                    assert text == "Synthetic quota."
+                assert domain["ok"] is (name != "get-operation")
                 assert stubs[name].await_count == previous + 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_elapsed_observation_is_not_a_tool_error(monkeypatch, mode):
+    from src.domain.operations import OperationReadData
+
+    response = DomainResult.success(OperationReadData(
+        HANDLE, "gemini_generate_video", OperationState.PARTIAL, True, False,
+        "wait_elapsed", worker_active=True,
+    ), operation_state=OperationState.PARTIAL)
+    get_result = AsyncMock(return_value=response)
+    monkeypatch.setattr(operations, "_service", lambda: SimpleNamespace(get_result=get_result))
+
+    async def run():
+        async with Client(function.mcp, mode=mode, cache=None) as client:
+            return await client.call_tool("get-operation", {"operation_id": HANDLE})
+
+    result = asyncio.run(run())
+    assert not result.is_error
+    assert result.structured_content is None
+    assert len(result.content) == 1
+    assert HANDLE in result.content[0].text
+    assert "Use the same operation ID" in result.content[0].text
+    assert domain_result_from_call(result)["data"]["continuation_possible"] is True
+    get_result.assert_awaited_once_with(HANDLE)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_ask_gemini_timeout_is_a_wire_failure_with_domain_evidence(monkeypatch, mode):
+    generate = AsyncMock(side_effect=TimeoutError("synthetic private transport detail"))
+    monkeypatch.setattr(assist._chat_service, "generate_stream", generate)
+    arguments = {"prompt": "synthetic", "model": "carbon", "thinking_level": "high"}
+
+    async def run():
+        async with Client(function.mcp, mode=mode, cache=None) as client:
+            tools = await client.list_tools()
+            ask = next(tool for tool in tools.tools if tool.name == "ask-gemini")
+            assert "timeout_seconds" not in ask.input_schema["properties"]
+            rejected = await client.call_tool("ask-gemini", {**arguments, "timeout_seconds": 600})
+            assert rejected.is_error
+            generate.assert_not_awaited()
+            result = await client.call_tool("ask-gemini", arguments)
+            assert ask.output_schema is None and result.structured_content is None
+            return result
+
+    result = asyncio.run(run())
+    assert result.is_error
+    payload = domain_result_from_call(result)
+    assert payload["ok"] is False and payload["error"]["code"] == "TIMED_OUT"
+    assert payload["meta"]["operation_state"] == "timed_out"
+    assert "synthetic private transport detail" not in str(result)
+    generate.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("kwargs", "route"), [
+    ({"inputs": ["fixture text"]}, "mixed"),
+    ({"start_session": True}, "session"),
+    ({"notebook_ids": ["notebooks/synthetic"]}, "notebook"),
+])
+def test_ask_gemini_dispatches_each_route_without_a_timeout_parameter(monkeypatch, kwargs, route):
+    if route == "mixed":
+        dispatch = AsyncMock(return_value=DomainResult.failure(DomainErrorCode.TIMED_OUT, "Fixture timed out."))
+        monkeypatch.setattr(assist._understand_service, "understand", dispatch)
+    else:
+        dispatch = AsyncMock(return_value=assist._reject_ask("Fixture reached the chosen route."))
+        monkeypatch.setattr(assist, "_ask_session" if route == "session" else "_ask_notebook", dispatch)
+
+    async def run():
+        async with Client(function.mcp, mode="auto", cache=None) as client:
+            await client.call_tool("ask-gemini", {"prompt": "synthetic", **kwargs})
+
+    asyncio.run(run())
+    dispatch.assert_awaited_once()
+    if route == "mixed":
+        assert not hasattr(dispatch.await_args.args[0], "timeout_seconds")
+    else:
+        assert "timeout_seconds" not in dispatch.await_args.kwargs
 
 
 class ExpiredAuth(RuntimeError):
@@ -110,7 +199,8 @@ def test_rate_limit_recovery_is_structured_and_never_resubmits(monkeypatch, raw,
             listed = await client.list_tools()
             tool = next(tool for tool in listed.tools if tool.name == "check-quota")
             result = await client.call_tool(tool.name, {})
-            Draft202012Validator(tool.output_schema).validate(result.structured_content)
+            assert tool.output_schema is None and result.structured_content is None
+            assert result.is_error
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 
@@ -137,7 +227,8 @@ def test_expired_session_auth_keeps_original_handle_and_does_not_restart(monkeyp
             listed = await client.list_tools()
             tool = next(tool for tool in listed.tools if tool.name == "ask-gemini")
             result = await client.call_tool(tool.name, {"prompt": "synthetic", "session_id": "synthetic-session"})
-            Draft202012Validator(tool.output_schema).validate(result.structured_content)
+            assert tool.output_schema is None and result.structured_content is None
+            assert result.is_error
             assert "fixture-private-marker" not in str(result)
             return domain_result_from_call(result)
 
