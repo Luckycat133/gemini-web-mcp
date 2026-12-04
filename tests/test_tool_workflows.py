@@ -260,7 +260,6 @@ def test_deep_research_preserves_named_transport_for_model_aliases(monkeypatch):
             {"background": False, "wait_for_completion": True,
                 "query": "research topic",
                 "model": "pro",
-                "timeout_seconds": 30,
                 "poll_interval_seconds": 3,
             },
         )
@@ -747,7 +746,7 @@ def test_stream_tools_use_text_delta(monkeypatch):
 
     class FakeSession:
         async def send_message_stream(self, prompt, files=None, temporary=False, thinking_level=None, timeout=None):
-            assert timeout == 300
+            assert timeout == 0
             yield FakeStreamResponse("SESSION_", "SESSION_")
             yield FakeStreamResponse("SESSION_STREAM_OK", "STREAM_OK")
 
@@ -755,7 +754,7 @@ def test_stream_tools_use_text_delta(monkeypatch):
         async def generate_content_stream(
             self, prompt, files=None, model=None, gem=None, temporary=False, thinking_level=None, timeout=None
         ):
-            assert timeout == 300
+            assert timeout == 0
             yield FakeStreamResponse("STREAM_", "STREAM_")
             yield FakeStreamResponse("STREAM_OK", "OK")
             yield FakeStreamResponse("STREAM_OK", "")
@@ -815,7 +814,7 @@ def test_chat_tools_forward_gem_and_temporary_chat_settings(monkeypatch):
         cid = "c_temporary"
 
         async def send_message(self, prompt, files=None, temporary=False, thinking_level=None, timeout=None):
-            assert timeout == 300
+            assert timeout == 0
             calls.append(("send", prompt, files, temporary, thinking_level))
             return FakeResponse()
 
@@ -823,7 +822,7 @@ def test_chat_tools_forward_gem_and_temporary_chat_settings(monkeypatch):
         async def generate_content(
             self, prompt, files=None, model=None, gem=None, temporary=False, thinking_level=None, timeout=None
         ):
-            assert timeout == 300
+            assert timeout == 0
             calls.append(("chat", prompt, files, model, gem, temporary, thinking_level))
             return FakeResponse()
 
@@ -902,7 +901,7 @@ def test_chat_tool_accepts_runtime_model_name(monkeypatch):
         async def generate_content(
             self, prompt, files=None, model=None, gem=None, temporary=False, thinking_level=None, timeout=None
         ):
-            assert timeout == 300
+            assert timeout == 0
             calls.append(model)
             return FakeResponse()
 
@@ -1470,7 +1469,7 @@ def test_skill_server_session_lifecycle_and_dispatch(monkeypatch):
 
     class FakeSession:
         async def send_message(self, prompt, files=None, thinking_level=None, learning_mode=None, timeout=None):
-            assert timeout == 300
+            assert timeout == 0
             sent_messages.append(prompt)
             return SimpleNamespace(text=f"reply:{prompt}", images=[], videos=[], media=[], metadata=[])
 
@@ -2501,7 +2500,7 @@ def test_parsed_web_surface_tools_return_structured_data(monkeypatch):
     assert serialized_move_body[2][13] == [2]
 
 
-def test_url_analysis_preserves_url_and_timeout(monkeypatch):
+def test_url_analysis_preserves_url_and_waits_without_a_generation_cap(monkeypatch):
     import src.tools.file as file_tools
 
     monkeypatch.setattr(file_tools, "current_account_key", lambda: "synthetic-account")
@@ -2539,10 +2538,10 @@ def test_url_analysis_preserves_url_and_timeout(monkeypatch):
         "URL: https://example.com\n"
         "Use the URL above as the content source for your answer."
     )
-    assert timeout == 60
+    assert timeout == 0
 
 
-def test_deep_research_uses_library_flag_and_timeout(monkeypatch):
+def test_deep_research_uses_library_flag_without_a_generation_cap(monkeypatch):
     import src.tools.research as research_tools
 
     calls = []
@@ -2568,7 +2567,6 @@ def test_deep_research_uses_library_flag_and_timeout(monkeypatch):
             {"background": False, "wait_for_completion": True,
                 "query": "What is MCP?",
                 "model": "thinking",
-                "timeout_seconds": 45,
             },
         )
         assert "report" in _tool_text(result)
@@ -2579,7 +2577,7 @@ def test_deep_research_uses_library_flag_and_timeout(monkeypatch):
     assert prompt.startswith("What is MCP?")
     assert "Requested MCP model alias: thinking" in prompt
     assert deep_research is True
-    assert timeout == 45
+    assert timeout is None
 
 
 def test_deep_research_runs_full_library_workflow(monkeypatch):
@@ -2641,7 +2639,6 @@ def test_deep_research_runs_full_library_workflow(monkeypatch):
             {"background": False, "wait_for_completion": True,
                 "query": "What is MCP?",
                 "model": "thinking",
-                "timeout_seconds": 45,
                 "poll_interval_seconds": 4,
             },
         )
@@ -2659,7 +2656,7 @@ def test_deep_research_runs_full_library_workflow(monkeypatch):
     assert calls[1][2] == "gemini-3-flash-thinking"
     assert calls[2:] == [
         ("start_research", "research-1"),
-        ("wait", "research-1", 4, 45),
+        ("wait", "research-1", 4, float("inf")),
     ]
 
 
@@ -2715,7 +2712,6 @@ def test_deep_research_falls_back_to_chat_polling_without_research_id(monkeypatc
             {"background": False, "wait_for_completion": True,
                 "query": "What is MCP?",
                 "model": "thinking",
-                "timeout_seconds": 10,
                 "poll_interval_seconds": 3,
             },
         )
@@ -2726,11 +2722,13 @@ def test_deep_research_falls_back_to_chat_polling_without_research_id(monkeypatc
     asyncio.run(run())
 
 
-def test_deep_research_timeout_does_not_present_start_message_as_report(monkeypatch):
+def test_deep_research_waits_for_a_ready_report_without_presenting_the_start_message(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-research-workflow-account")
     import src.tools.research as research_tools
 
     start_message = "Great. While I'm researching, feel free to leave this chat."
+    reading = asyncio.Event()
+    release = asyncio.Event()
 
     class FakePlan:
         research_id = None
@@ -2752,7 +2750,11 @@ def test_deep_research_timeout_does_not_present_start_message_as_report(monkeypa
             raise AssertionError("research_id-less plans should use chat polling")
 
         async def fetch_latest_chat_response(self, cid, **kwargs):
-            return SimpleNamespace(text=start_message)
+            reading.set()
+            await release.wait()
+            return SimpleNamespace(deep_research_document=SimpleNamespace(
+                ready=True, content="verified final report", markdown="verified final report",
+            ))
 
     async def noop_initialize():
         return None
@@ -2764,19 +2766,21 @@ def test_deep_research_timeout_does_not_present_start_message_as_report(monkeypa
     async def run():
         mcp = MCPServer("test")
         research_tools.register_research_tools(mcp)
-        result = await mcp.call_tool(
+        task = asyncio.create_task(mcp.call_tool(
             "gemini_deep_research",
             {"background": False, "wait_for_completion": True,
                 "query": "What is MCP?",
                 "model": "thinking",
-                "timeout_seconds": 3,
                 "poll_interval_seconds": 3,
             },
-        )
-        text = _tool_text(result)
-        assert "完成: 否" in text
+        ))
+        await asyncio.wait_for(reading.wait(), 1)
+        assert not task.done()
+        release.set()
+        text = _tool_text(await task)
+        assert "完成: 是" in text
         assert start_message not in text
-        assert "等待已超时，尚未观察到可读取的最终报告" in text
+        assert "verified final report" in text
 
     asyncio.run(run())
 
@@ -2807,7 +2811,6 @@ def test_media_tool_returns_clear_upstream_failure(monkeypatch):
                 "prompt": "tiny video",
                 "media_type": "video",
                 "model": "fast",
-                "timeout_seconds": 3,
             },
         )
         text = _tool_text(result)
@@ -2838,7 +2841,6 @@ def test_media_tool_reports_empty_media_response(monkeypatch):
             {"background": False,
                 "prompt": "short jingle",
                 "model": "flash-lite",
-                "timeout_seconds": 3,
             },
         )
         text = _tool_text(result)
