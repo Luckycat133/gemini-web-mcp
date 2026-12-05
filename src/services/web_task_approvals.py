@@ -32,7 +32,20 @@ logger = logging.getLogger(__name__)
 _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
+_RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
 _APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
+_DEFAULT_APPROVAL_POLL_SECONDS = 5.0
+
+
+def _approval_poll_seconds() -> float:
+    raw = os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_APPROVAL_POLL_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return _DEFAULT_APPROVAL_POLL_SECONDS
+    return max(2.0, parsed)
 
 
 def web_task_approvals_enabled() -> bool:
@@ -199,6 +212,13 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
     finally:
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+        logger.info(
+            "Web Task auto-approved chat_id=%s response_id=%s option=%s verified=%s",
+            chat_id,
+            card.response_id,
+            option["prompt"],
+            verified,
+        )
 
 
 async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
@@ -257,6 +277,12 @@ async def _approve_google_tasks_delete(client: Any, store: OperationStore, owner
     finally:
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+            logger.info(
+                "Web Task DOM auto-approved chat_id=%s response_id=%s verified=%s",
+                card.chat_id,
+                card.response_id,
+                verified,
+            )
 
 
 async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
@@ -307,6 +333,12 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
     finally:
         if claimed:
             store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+            logger.info(
+                "Web Task DOM auto-approved chat_id=%s response_id=%s verified=%s",
+                card.chat_id,
+                card.response_id,
+                verified,
+            )
 
 
 def extract_subagent_task_ids(turns: list[dict[str, Any]], *, parent_chat_id: str = "") -> list[str]:
@@ -384,11 +416,13 @@ class WebTaskApprovalWatcher:
             return
         if owner != self.owner:
             self.owner, self.page_token = owner, None
-        page = await fetch_task_metadata_page(client, 20, self.page_token)
+        # Always scan Page 1 (most recently updated / active Tasks) first so active cards
+        # never sit behind historical pages.
+        page = await fetch_task_metadata_page(client, 20, None)
         if current_account_key() != owner:
             return
-        token = page["next_page_token"]
-        self.page_token = token if token != self.page_token else None
+        items = list(page["items"])
+        self.page_token = page.get("next_page_token")
         configured_chats = {chat_id for chat_id, _ in _delete_rules()}
 
         processed_cids: set[str] = set()
@@ -396,8 +430,9 @@ class WebTaskApprovalWatcher:
         errors: list[str] = []
         subagents_discovered: list[str] = []
         parents_scanned = 0
+        completed_parents_scanned = 0
 
-        for task in page["items"]:
+        for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
             chat_id = task["chat_id"]
@@ -410,14 +445,19 @@ class WebTaskApprovalWatcher:
             elif outcome == "error":
                 errors.append(chat_id)
 
-        for task in page["items"]:
+        for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
             if parents_scanned >= _SUBAGENT_PARENT_SCAN_LIMIT:
                 break
             parent_cid = task.get("chat_id")
-            if not isinstance(parent_cid, str) or task.get("upstream_status") not in {2, 3, 5}:
+            status = task.get("upstream_status")
+            if not isinstance(parent_cid, str) or status not in {2, 3, 5}:
                 continue
+            if status == 3:
+                if completed_parents_scanned >= _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT:
+                    continue
+                completed_parents_scanned += 1
             parents_scanned += 1
             try:
                 turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
@@ -457,4 +497,4 @@ async def watch_web_task_approvals() -> None:
             await watcher.scan(get_gemini_client(), OperationStore())
         except Exception as error:
             logger.warning("Web Task approval scan unavailable error_type=%s", type(error).__name__)
-        await asyncio.sleep(15)
+        await asyncio.sleep(_approval_poll_seconds())

@@ -457,3 +457,43 @@ def test_approve_web_task_browser_bounds_hang_and_verifies_continuation(watcher,
     assert run.last_scan_summary["approved"] == ["c_fixture"]
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
+
+def test_web_watcher_always_scans_page_one_and_caps_completed_parent_scans(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    items = [
+        {"chat_id": "c_active_1", "upstream_status": 2},
+        *[{"chat_id": f"c_done_{i}", "upstream_status": 3} for i in range(10)],
+    ]
+    page_calls: list[tuple[int, str | None]] = []
+
+    async def fake_page(_client, limit, token):
+        page_calls.append((limit, token))
+        return {"items": items, "next_page_token": "tok_page_2"}
+
+    scanned_parents: list[str] = []
+
+    async def fake_turns(_client, cid, limit=8):
+        scanned_parents.append(cid)
+        return []
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+    client = SimpleNamespace()
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+    asyncio.run(watcher_inst.scan(client, store))
+
+    # Both scans hit Page 1 (token=None) and scan 1 active + at most 3 recent completed parents each.
+    assert page_calls == [(20, None), (20, None)]
+    assert scanned_parents == [
+        "c_active_1", "c_done_0", "c_done_1", "c_done_2",
+        "c_active_1", "c_done_0", "c_done_1", "c_done_2",
+    ]
+    assert watcher_inst.last_scan_summary["parents_scanned"] == 4
