@@ -209,7 +209,6 @@ async def recover_client_connection(*, refresh_browser_cookie: bool = False) -> 
     ):
         os.environ.pop("GEMINI_PSID", None)
         os.environ.pop("GEMINI_PSIDTS", None)
-        _client_manager._bypass_fresh_browser_cache = True
         _prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
         _client_manager.browser_auth_reason = None
         _client_manager._browser_retry_at = 0.0

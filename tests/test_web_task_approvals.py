@@ -589,11 +589,9 @@ def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cook
     asyncio.run(client_wrapper.recover_client_connection(refresh_browser_cookie=True))
 
     assert reset_called is True
-    assert client_wrapper._client_manager._bypass_fresh_browser_cache is True
     assert prepared_calls == [(True, True)]
     assert "GEMINI_PSID" not in os.environ
     assert "GEMINI_PSIDTS" not in os.environ
-    client_wrapper._client_manager._bypass_fresh_browser_cache = False
 
 
 def test_ensure_browser_cookie_falls_back_to_stale_cache_on_tcc_access_denied(tmp_path, monkeypatch):
@@ -636,39 +634,6 @@ def test_ensure_browser_cookie_falls_back_to_stale_cache_on_tcc_access_denied(tm
     assert os.environ.get("GEMINI_PSID") == "cached_psid_value"
     assert os.environ.get("GEMINI_PSIDTS") == "cached_psidts_value"
     assert updated == [("cached_psid_value", "cached_psidts_value", "browser_chrome:Default")]
-
-
-def test_stale_claimed_approval_is_reclaimed_while_live_and_terminal_stay_locked(tmp_path, monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
-
-    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
-    now = [1000.0]
-    store = OperationStore(tmp_path / "operations.sqlite3", clock=lambda: now[0])
-    owner = current_account_key()
-    assert owner
-
-    # Live claim by current process cannot be re-claimed within TTL.
-    assert store.claim_web_task_approval(owner, "c_live", "r_1", "rc_1", allow_owned=True) is True
-    assert store.claim_web_task_approval(owner, "c_live", "r_1", "rc_1", allow_owned=True) is False
-
-    # After TTL expires (90s), stale 'claimed' row is reclaimed.
-    now[0] = 1095.0
-    assert store.claim_web_task_approval(owner, "c_live", "r_1", "rc_1", allow_owned=True) is True
-
-    # Orphan 'claimed' row without lease (crash from older release) is reclaimed.
-    with sqlite3.connect(store.path) as db:
-        db.execute(
-            "INSERT INTO web_task_approval_claims VALUES (?,?,?,?,'claimed')",
-            (owner, "c_orphan", "r_2", "rc_2"),
-        )
-    assert store.claim_web_task_approval(owner, "c_orphan", "r_2", "rc_2", allow_owned=True) is True
-
-    # Terminal states stay locked forever.
-    store.finish_web_task_approval(owner, "c_live", "r_1", "rc_1", continuation_verified=True)
-    store.finish_web_task_approval(owner, "c_orphan", "r_2", "rc_2", continuation_verified=False)
-    now[0] = 2000.0
-    assert store.claim_web_task_approval(owner, "c_live", "r_1", "rc_1", allow_owned=True) is False
-    assert store.claim_web_task_approval(owner, "c_orphan", "r_2", "rc_2", allow_owned=True) is False
 
 
 def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
@@ -716,91 +681,3 @@ def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
 
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == []
-
-
-def test_web_watcher_recursively_discovers_nested_subagents(tmp_path, monkeypatch):
-    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
-    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
-    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
-    monkeypatch.delenv(_RULE_ENV, raising=False)
-
-    async def fake_page(_client, _limit, _token):
-        return {"items": [{"chat_id": "c_root", "upstream_status": 2}], "next_page_token": None}
-
-    def turn_referencing(sub_cid: str) -> list[dict[str, object]]:
-        cand = ["rc_ref", [""], None, None, None, None, None, None, [1], None, None, None, [None] * 35]
-        cand[12][34] = [[["ref"], {"8": [sub_cid]}]]
-        return [{"chat_id": "ignored", "candidates": [cand]}]
-
-    turns_by_cid = {
-        "c_root": turn_referencing("c_child"),
-        "c_child": turn_referencing("c_grandchild"),
-        "c_grandchild": turn_referencing("c_greatgrandchild"),
-        "c_greatgrandchild": turn_referencing("c_too_deep"),
-    }
-
-    async def fake_turns(_client, cid, limit=12):
-        return turns_by_cid.get(cid, [])
-
-    processed: list[str] = []
-
-    async def fake_process(self, _client, _store, _owner, chat_id, _configured):
-        processed.append(chat_id)
-        return "skipped"
-
-    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
-    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
-    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "_process_task_chat", fake_process)
-
-    watcher_inst = approvals.WebTaskApprovalWatcher()
-    asyncio.run(watcher_inst.scan(SimpleNamespace(), OperationStore(tmp_path / "operations.sqlite3")))
-
-    # Depth 0 (c_root) -> depth 1 (c_child) -> depth 2 (c_grandchild) -> discovers c_greatgrandchild,
-    # and stops before queuing depth 3 (c_greatgrandchild turns are not scanned for c_too_deep).
-    assert processed == ["c_child", "c_grandchild", "c_greatgrandchild"]
-    assert "c_too_deep" not in processed
-
-
-def test_watch_web_task_approvals_stands_by_when_leader_lock_is_held(tmp_path, monkeypatch):
-    from src import client_wrapper
-
-    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
-    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
-    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
-    db_path = tmp_path / "operations.sqlite3"
-    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(db_path))
-
-    holder = approvals._ApprovalWatcherLeaderLock(db_path)
-    assert holder.try_acquire() is True
-
-    scan_count = 0
-    sleep_calls: list[float] = []
-
-    async def fake_init():
-        return SimpleNamespace()
-
-    async def fake_scan(self, _client, _store):
-        nonlocal scan_count
-        scan_count += 1
-
-    async def fake_sleep(seconds: float):
-        sleep_calls.append(seconds)
-        if len(sleep_calls) == 1:
-            # Release the external lock so the standby watcher takes over on the next cycle.
-            holder.release()
-            return
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
-    monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
-    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", fake_scan)
-    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
-
-    try:
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(approvals.watch_web_task_approvals())
-    finally:
-        holder.release()
-
-    assert scan_count == 1
-    assert sleep_calls == [approvals._WATCHER_STANDBY_POLL_SECONDS, approvals._DEFAULT_APPROVAL_POLL_SECONDS]

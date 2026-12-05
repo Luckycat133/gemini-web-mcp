@@ -309,7 +309,6 @@ class ClientManager:
         self._browser_auth_lock = threading.Lock()
         self._browser_retry_at = 0.0
         self._rate_limit_reset_timestamp = 0.0
-        self._bypass_fresh_browser_cache = False
         self.browser_auth_reason: str | None = None
 
     def _remember_rate_limit(self) -> None:
@@ -355,9 +354,7 @@ class ClientManager:
             if self.browser_auth_reason and time.monotonic() < self._browser_retry_at:
                 raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
             manager = get_cookie_manager()
-            bypass_fresh = self._bypass_fresh_browser_cache
-            self._bypass_fresh_browser_cache = False
-            cached = None if bypass_fresh else _load_verified_browser_session_cache()
+            cached = _load_verified_browser_session_cache()
             if cached is not None:
                 cached_cookies, cached_source = cached
                 cached_psid = cached_cookies["__Secure-1PSID"]

@@ -1,15 +1,12 @@
 """Observe native approval cards on website Tasks without taking cleanup ownership."""
 
 import asyncio
-from collections import deque
-from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 from importlib.resources import files
 import json
 import logging
 import os
-from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import quote
@@ -36,14 +33,11 @@ _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
-_SUBAGENT_TURN_LIMIT = 12
-_SUBAGENT_MAX_DEPTH = 3
 _APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
 _DEFAULT_APPROVAL_POLL_SECONDS = 5.0
 _WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
 _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
-_WATCHER_STANDBY_POLL_SECONDS = 15.0
 
 
 def _approval_poll_seconds() -> float:
@@ -455,9 +449,11 @@ class WebTaskApprovalWatcher:
             elif outcome == "error":
                 errors.append(chat_id)
 
-        scan_queue: deque[tuple[str, int]] = deque()
-        queued_cids: set[str] = set()
         for task in items:
+            if not web_task_approvals_enabled() or current_account_key() != owner:
+                break
+            if parents_scanned >= _SUBAGENT_PARENT_SCAN_LIMIT:
+                break
             parent_cid = task.get("chat_id")
             status = task.get("upstream_status")
             if not isinstance(parent_cid, str) or status not in {2, 3, 5}:
@@ -466,17 +462,9 @@ class WebTaskApprovalWatcher:
                 if completed_parents_scanned >= _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT:
                     continue
                 completed_parents_scanned += 1
-            if parent_cid not in queued_cids:
-                queued_cids.add(parent_cid)
-                scan_queue.append((parent_cid, 0))
-
-        while scan_queue and parents_scanned < _SUBAGENT_PARENT_SCAN_LIMIT:
-            if not web_task_approvals_enabled() or current_account_key() != owner:
-                break
-            parent_cid, depth = scan_queue.popleft()
             parents_scanned += 1
             try:
-                turns = await fetch_recent_task_turns(client, parent_cid, limit=_SUBAGENT_TURN_LIMIT)
+                turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
             except Exception:
                 continue
             if current_account_key() != owner:
@@ -484,17 +472,15 @@ class WebTaskApprovalWatcher:
             for sub_cid in extract_subagent_task_ids(turns, parent_chat_id=parent_cid):
                 if not web_task_approvals_enabled() or current_account_key() != owner:
                     break
-                if sub_cid not in processed_cids:
-                    processed_cids.add(sub_cid)
-                    subagents_discovered.append(sub_cid)
-                    outcome = await self._process_task_chat(client, store, owner, sub_cid, configured_chats)
-                    if outcome == "approved":
-                        approved.append(sub_cid)
-                    elif outcome == "error":
-                        errors.append(sub_cid)
-                if depth + 1 < _SUBAGENT_MAX_DEPTH and sub_cid not in queued_cids:
-                    queued_cids.add(sub_cid)
-                    scan_queue.append((sub_cid, depth + 1))
+                if sub_cid in processed_cids:
+                    continue
+                processed_cids.add(sub_cid)
+                subagents_discovered.append(sub_cid)
+                outcome = await self._process_task_chat(client, store, owner, sub_cid, configured_chats)
+                if outcome == "approved":
+                    approved.append(sub_cid)
+                elif outcome == "error":
+                    errors.append(sub_cid)
 
         self.last_scan_summary = {
             "enabled": True,
@@ -505,142 +491,55 @@ class WebTaskApprovalWatcher:
         }
 
 
-class _ApprovalWatcherLeaderLock:
-    """Process-scoped non-blocking flock so only one watcher polls a shared OperationStore."""
-
-    def __init__(self, store_path: Path) -> None:
-        self.lock_path = store_path.parent / f"{store_path.name}.approval-watcher.lock"
-        self._fd: int | None = None
-
-    def try_acquire(self) -> bool:
-        if self._fd is not None:
-            return True
-        if os.name != "posix":
-            return True
-        import fcntl
-
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            return False
-        except OSError:
-            os.close(fd)
-            return False
-        with suppress(OSError):
-            os.ftruncate(fd, 0)
-            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-        self._fd = fd
-        return True
-
-    def release(self) -> None:
-        fd = self._fd
-        self._fd = None
-        if fd is None:
-            return
-        with suppress(OSError):
-            if os.name == "posix":
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        with suppress(OSError):
-            os.close(fd)
-
-
 async def watch_web_task_approvals() -> None:
     from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
     from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
 
     watcher = WebTaskApprovalWatcher()
     consecutive_failures = 0
-    leader_lock: _ApprovalWatcherLeaderLock | None = None
-    locked_store_path: Path | None = None
-    logged_standby = False
-    try:
-        while web_task_approvals_enabled():
-            store = OperationStore()
-            if leader_lock is None or locked_store_path != store.path:
-                if leader_lock is not None:
-                    leader_lock.release()
-                leader_lock = _ApprovalWatcherLeaderLock(store.path)
-                locked_store_path = store.path
-                logged_standby = False
-            if not leader_lock.try_acquire():
-                if not logged_standby:
-                    logger.info(
-                        "Web Task approval watcher standing by (another process holds %s)",
-                        leader_lock.lock_path.name,
+    while web_task_approvals_enabled():
+        sleep_seconds = _approval_poll_seconds()
+        try:
+            await await_before_deadline(initialize_client(), timeout=60)
+            await await_before_deadline(
+                watcher.scan(get_gemini_client(), OperationStore()),
+                timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
+            )
+            consecutive_failures = 0
+        except asyncio.CancelledError:
+            raise
+        except ClientRateLimited as error:
+            consecutive_failures += 1
+            retry_after = getattr(error, "retry_after_seconds", None)
+            sleep_seconds = (
+                min(max(sleep_seconds, float(retry_after)), 60.0)
+                if isinstance(retry_after, (int, float)) and retry_after > 0
+                else min(sleep_seconds * (2 ** min(consecutive_failures, 3)), _WATCHER_MAX_BACKOFF_SECONDS)
+            )
+            logger.warning("Web Task approval scan rate-limited retry_in=%.1fs", sleep_seconds)
+        except Exception as error:
+            consecutive_failures += 1
+            is_auth_or_context = (
+                isinstance(error, ClientAuthenticationRequired)
+                or type(error).__name__ in {"WebContextUnavailable", "AuthError"}
+            )
+            should_recover = (
+                consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
+                or isinstance(error, (asyncio.TimeoutError, TimeoutError, ClientAuthenticationRequired))
+            )
+            logger.warning(
+                "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
+                type(error).__name__,
+                consecutive_failures,
+                should_recover,
+            )
+            if should_recover:
+                try:
+                    await await_before_deadline(
+                        recover_client_connection(refresh_browser_cookie=is_auth_or_context or consecutive_failures >= 3),
+                        timeout=15,
                     )
-                    logged_standby = True
-                await asyncio.sleep(_WATCHER_STANDBY_POLL_SECONDS)
-                continue
-            logged_standby = False
-            sleep_seconds = _approval_poll_seconds()
-            try:
-                await await_before_deadline(initialize_client(), timeout=60)
-                await await_before_deadline(
-                    watcher.scan(get_gemini_client(), store),
-                    timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
-                )
-                consecutive_failures = 0
-            except asyncio.CancelledError:
-                raise
-            except ClientRateLimited as error:
-                consecutive_failures += 1
-                retry_after = getattr(error, "retry_after_seconds", None)
-                if isinstance(retry_after, (int, float)) and retry_after > 0:
-                    sleep_seconds = min(max(sleep_seconds, float(retry_after)), 60.0)
-                else:
-                    sleep_seconds = min(
-                        sleep_seconds * (2 ** min(consecutive_failures, 3)),
-                        _WATCHER_MAX_BACKOFF_SECONDS,
-                    )
-                logger.warning(
-                    "Web Task approval scan rate-limited consecutive_failures=%d retry_in=%.1fs",
-                    consecutive_failures,
-                    sleep_seconds,
-                )
-            except Exception as error:
-                consecutive_failures += 1
-                is_auth_or_context_error = (
-                    isinstance(error, ClientAuthenticationRequired)
-                    or type(error).__name__ in {"WebContextUnavailable", "AuthError"}
-                )
-                should_recover = (
-                    consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
-                    or isinstance(error, (asyncio.TimeoutError, TimeoutError, ClientAuthenticationRequired))
-                )
-                if should_recover:
-                    refresh_cookie = is_auth_or_context_error or consecutive_failures >= 3
-                    logger.warning(
-                        "Web Task approval scan unavailable error_type=%s consecutive_failures=%d action=recover_client refresh_cookie=%s",
-                        type(error).__name__,
-                        consecutive_failures,
-                        refresh_cookie,
-                    )
-                    try:
-                        await await_before_deadline(
-                            recover_client_connection(refresh_browser_cookie=refresh_cookie),
-                            timeout=15,
-                        )
-                    except Exception as recover_error:
-                        logger.warning(
-                            "Web Task approval client recovery failed error_type=%s",
-                            type(recover_error).__name__,
-                        )
-                else:
-                    logger.warning(
-                        "Web Task approval scan unavailable error_type=%s consecutive_failures=%d",
-                        type(error).__name__,
-                        consecutive_failures,
-                    )
-                sleep_seconds = min(
-                    sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
-                    _WATCHER_MAX_BACKOFF_SECONDS,
-                )
-            await asyncio.sleep(sleep_seconds)
-    finally:
-        if leader_lock is not None:
-            leader_lock.release()
+                except Exception as recover_error:
+                    logger.warning("Web Task approval client recovery failed error_type=%s", type(recover_error).__name__)
+            sleep_seconds = min(sleep_seconds * (2 ** min(consecutive_failures - 1, 3)), _WATCHER_MAX_BACKOFF_SECONDS)
+        await asyncio.sleep(sleep_seconds)
