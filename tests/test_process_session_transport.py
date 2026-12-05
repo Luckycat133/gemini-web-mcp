@@ -1,0 +1,241 @@
+"""Offline unit tests for /v1/processSession transport and HTTP API routing."""
+
+from __future__ import annotations
+
+import base64
+from types import SimpleNamespace
+from typing import Any
+
+from starlette.testclient import TestClient
+
+from src import http_api
+from src.services import process_session_transport as ps
+
+
+def test_sapisidhash_and_api_key_extraction():
+    auth = ps.compute_sapisidhash_header(
+        {
+            "SAPISID": "secret-a",
+            "__Secure-1PAPISID": "secret-b",
+            "__Secure-3PAPISID": "secret-c",
+        },
+        origin="https://gemini.google.com",
+        timestamp=1700000000,
+    )
+    parts = auth.split(" ")
+    assert parts[0] == "SAPISIDHASH"
+    assert parts[1].startswith("1700000000_")
+    assert parts[2] == "SAPISID1PHASH"
+    assert parts[4] == "SAPISID3PHASH"
+
+    html = '{"other":"123","d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg","x":1}'
+    assert ps.extract_process_session_api_key(html) == "AIzaSyAPW83vTESTKEY1234567890abcdefg"
+    assert ps.extract_process_session_api_key("<html></html>") is None
+
+
+def test_init_frame_temporary_and_continuation_encoding():
+    temp_pb = ps.build_init_frame(
+        model_id="56fdd199312815e2",
+        model_number=1,
+        thinking_level_id=4,
+        req_uuid="REQ-UUID-1",
+        temporary=True,
+    )
+    # Extract inner message: outer[1] -> field 8 -> field 5 -> field 1
+    m1 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(temp_pb) if wt == 2)
+    m8 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(m1[1]) if wt == 2)
+    m5 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(m8[8]) if wt == 2)
+    m_in = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(m5[5]) if wt == 2)
+    inner_fields = {fn: val for fn, _, val in ps.iter_pb_fields(m_in[1])}
+    assert inner_fields[46] == 1
+    assert inner_fields[80] == 1
+    assert inner_fields[81] == 4
+    assert inner_fields[97] == 1
+    assert 72 not in inner_fields
+
+    cont_pb = ps.build_init_frame(
+        model_id="56fdd199312815e2",
+        model_number=1,
+        thinking_level_id=4,
+        req_uuid="REQ-UUID-2",
+        temporary=False,
+        continuation=("c_1122334455667788", "AwAAAAAAAAAQANM7mBjXKZQp46NCJBo"),
+    )
+    cm1 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(cont_pb) if wt == 2)
+    cm8 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(cm1[1]) if wt == 2)
+    cm5 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(cm8[8]) if wt == 2)
+    cm_in = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(cm5[5]) if wt == 2)
+    c_fields = {fn: val for fn, _, val in ps.iter_pb_fields(cm_in[1])}
+    assert 46 not in c_fields
+    assert c_fields[97] == 0
+    f72 = {fn: val.decode("utf-8") for fn, wt, val in ps.iter_pb_fields(c_fields[72]) if wt == 2}
+    assert f72 == {1: "c_1122334455667788", 8: "AwAAAAAAAAAQANM7mBjXKZQp46NCJBo"}
+
+
+def test_webchannel_batch_draining_and_frame_parsing():
+    # Build synthetic candidate protobuf with text + thoughts + continuation token
+    cand = (
+        ps.pb_str(1, "rc_abc123")
+        + ps.pb_bytes(2, ps.pb_str(1, "Answer is 391."))
+        + ps.pb_bytes(38, ps.pb_bytes(1, ps.pb_str(1, "17 * 23 = 391")))
+    )
+    ids = ps.pb_str(1, "c_deadbeef12345678") + ps.pb_str(2, "r_feedface12345678")
+    m4_4 = ps.pb_bytes(2, ids) + ps.pb_bytes(5, cand) + ps.pb_str(26, "AwAAA_CONT_TOKEN")
+    m7_1 = ps.pb_varint(1, 1) + ps.pb_bytes(4, ps.pb_bytes(4, m4_4))
+    raw_pb = ps.pb_bytes(2, ps.pb_bytes(7, ps.pb_bytes(1, m7_1)))
+
+    frame = ps.parse_process_session_frame(raw_pb)
+    assert frame.cid == "c_deadbeef12345678"
+    assert frame.rid == "r_feedface12345678"
+    assert frame.rcid == "rc_abc123"
+    assert frame.text == "Answer is 391."
+    assert frame.thoughts == "17 * 23 = 391"
+    assert frame.continuation_token == "AwAAA_CONT_TOKEN"
+    assert frame.is_final_candidate is True
+
+    b64 = base64.b64encode(raw_pb).decode("ascii")
+    payload = f'[[1,["{b64}"]]]'
+    framed = f"{len(payload)}\n{payload}\n"
+    # Split mid-payload to verify incremental buffering
+    b1, rem = ps.drain_webchannel_batches(framed[:12])
+    assert b1 == [] and rem == framed[:12]
+    b2, rem2 = ps.drain_webchannel_batches(rem + framed[12:])
+    assert len(b2) == 1 and rem2 == ""
+    assert b2[0][0][1][0] == b64
+
+
+def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+
+    ps_calls: list[dict[str, Any]] = []
+    sg_calls: list[dict[str, Any]] = []
+    deleted: list[str] = []
+    scheduled: list[tuple[str, dict[str, Any]]] = []
+    fail_next_ps = False
+
+    async def fake_ps(**kwargs):
+        ps_calls.append(kwargs)
+        if fail_next_ps:
+            raise RuntimeError("transient processSession error")
+        if kwargs.get("temporary"):
+            yield ps.ProcessSessionChunk(
+                text="TEMP_PONG",
+                cid="c_temp_ps",
+                rid="r_temp_ps",
+                rcid="rc_temp_ps",
+                continuation_token="TOK_TEMP",
+                is_final=True,
+            )
+            return
+        if kwargs.get("continuation"):
+            cont_cid, cont_tok = kwargs["continuation"]
+            assert cont_cid == "c_mt_ps" and cont_tok == "TOK_T1"
+            yield ps.ProcessSessionChunk(
+                text="REMEMBERED_8842",
+                cid="c_mt_ps",
+                rid="r_t2",
+                rcid="rc_t2",
+                continuation_token="TOK_T2",
+                is_final=True,
+            )
+            return
+        yield ps.ProcessSessionChunk(
+            text="OK_T1",
+            cid="c_mt_ps",
+            rid="r_t1",
+            rcid="rc_t1",
+            continuation_token="TOK_T1",
+            is_final=True,
+        )
+
+    class FakeClient:
+        _running = True
+        build_label = "boq_test_bl"
+
+        def start_chat(self, metadata=None, model=None):
+            return SimpleNamespace(metadata=list(metadata) if metadata else [], model=model)
+
+        async def generate_content_stream(self, **kwargs):
+            sg_calls.append(kwargs)
+            chat = kwargs["chat"]
+            chat.metadata = ["c_sg_fallback", "r_sg", "rc_sg"]
+            yield SimpleNamespace(
+                text="SG_FALLBACK_OK",
+                thoughts="",
+                metadata=list(chat.metadata),
+                images=[],
+            )
+
+    fake_client = FakeClient()
+
+    async def fake_init():
+        return fake_client
+
+    async def fake_delete(cid: str) -> bool:
+        deleted.append(cid)
+        return True
+
+    monkeypatch.setattr(http_api, "initialize_client", fake_init)
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "_stream_process_session", fake_ps)
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_delete)
+    monkeypatch.setattr(http_api, "schedule_remote_chat_cleanup", lambda cid, **kw: scheduled.append((cid, kw)))
+
+    app = http_api.create_app()
+    with TestClient(app) as tc:
+        # 1. One-shot Hydrogen -> processSession temporary=True, zero cleanup!
+        r1 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 32,
+            "messages": [{"role": "user", "content": "Say TEMP_PONG"}],
+        })
+        assert r1.status_code == 200
+        assert r1.json()["choices"][0]["message"]["content"] == "TEMP_PONG"
+        assert ps_calls[-1]["temporary"] is True
+        assert deleted == [] and scheduled == []
+
+        # 2. Multi-turn Hydrogen -> Turn 1 + Turn 2 sticky continuation via ps: token
+        r2a = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "Remember 8842"}],
+        })
+        assert r2a.status_code == 200
+        assert r2a.json()["content"][0]["text"] == "OK_T1"
+        assert ps_calls[-1]["temporary"] is False
+
+        r2b = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 256,
+            "messages": [
+                {"role": "user", "content": "Remember 8842"},
+                {"role": "assistant", "content": "OK_T1"},
+                {"role": "user", "content": "What was the code?"},
+            ],
+        })
+        assert r2b.status_code == 200
+        assert r2b.headers["X-Gemini-Sticky-Session"] == "hit"
+        assert r2b.json()["content"][0]["text"] == "REMEMBERED_8842"
+
+        # 3. Carbon -> routes directly to StreamGenerate
+        r3 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-carbon",
+            "max_tokens": 32,
+            "messages": [{"role": "user", "content": "Carbon check"}],
+        })
+        assert r3.status_code == 200
+        assert r3.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
+        assert len(sg_calls) == 1
+
+        # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
+        fail_next_ps = True
+        r4 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 32,
+            "messages": [{"role": "user", "content": "Fallback check"}],
+        })
+        assert r4.status_code == 200
+        assert r4.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
+        assert len(sg_calls) == 2
