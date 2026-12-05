@@ -497,3 +497,103 @@ def test_web_watcher_always_scans_page_one_and_caps_completed_parent_scans(tmp_p
         "c_active_1", "c_done_0", "c_done_1", "c_done_2",
     ]
     assert watcher_inst.last_scan_summary["parents_scanned"] == 4
+
+
+def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(tmp_path, monkeypatch):
+    from src import client_wrapper
+    from src.client_manager import ClientRateLimited
+    from src.services.web_context_transport import WebContextUnavailable
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite3"))
+
+    outcomes: list[object] = [
+        TimeoutError("stale socket"),
+        WebContextUnavailable("first transient"),
+        WebContextUnavailable("second stale session"),
+        ClientRateLimited(retry_after_seconds=12),
+        "ok",
+    ]
+    recover_calls: list[bool] = []
+    sleeps: list[float] = []
+
+    async def fake_init():
+        return SimpleNamespace()
+
+    async def fake_recover(*, refresh_browser_cookie: bool = False):
+        recover_calls.append(refresh_browser_cookie)
+
+    async def fake_scan(self, _client, _store):
+        action = outcomes.pop(0)
+        if isinstance(action, Exception):
+            raise action
+
+    async def fake_sleep(seconds: float):
+        sleeps.append(seconds)
+        if not outcomes:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
+    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", fake_scan)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approvals.watch_web_task_approvals())
+
+    # 1) TimeoutError triggers immediate connection recovery without forced cookie wipe;
+    # 2) First WebContextUnavailable triggers recovery (consecutive_failures==2) with refresh_cookie=True;
+    # 3) Second WebContextUnavailable also triggers recovery with refresh_cookie=True;
+    # 4) ClientRateLimited backs off without resetting the client;
+    # 5) Success resets backoff back to default 5.0s.
+    assert recover_calls == [False, True, True]
+    assert sleeps[0] == 5.0
+    assert sleeps[1] == 10.0
+    assert sleeps[2] == 20.0
+    assert sleeps[3] == 12.0
+    assert sleeps[4] == 5.0
+
+
+def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cookies(monkeypatch):
+    import os
+    from src import client_wrapper
+
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setenv("GEMINI_PSID", "stale_psid")
+    monkeypatch.setenv("GEMINI_PSIDTS", "stale_psidts")
+
+    reset_called = False
+    invalidated = False
+    prepared_force: list[bool] = []
+
+    async def fake_reset_async():
+        nonlocal reset_called
+        reset_called = True
+
+    monkeypatch.setattr(client_wrapper._client_manager, "reset_async", fake_reset_async)
+    monkeypatch.setattr(
+        client_wrapper,
+        "get_cookie_manager",
+        lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome:Default")),
+    )
+    def fake_invalidate():
+        nonlocal invalidated
+        invalidated = True
+
+    monkeypatch.setattr(client_wrapper, "_invalidate_verified_browser_session_cache", fake_invalidate)
+    monkeypatch.setattr(
+        client_wrapper,
+        "_prepare_browser_cookie_cache",
+        lambda *, force=False: prepared_force.append(force),
+    )
+
+    asyncio.run(client_wrapper.recover_client_connection(refresh_browser_cookie=True))
+
+    assert reset_called is True
+    assert invalidated is True
+    assert prepared_force == [True]
+    assert "GEMINI_PSID" not in os.environ
+    assert "GEMINI_PSIDTS" not in os.environ

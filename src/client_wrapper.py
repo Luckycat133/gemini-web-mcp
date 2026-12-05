@@ -25,6 +25,7 @@ from .client_manager import (
     validate_config,  # noqa: F401  (re-exported as public facade API)
 )
 from .client_manager import (
+    invalidate_verified_browser_session_cache as _invalidate_verified_browser_session_cache,
     prepare_browser_cookie_cache as _prepare_browser_cookie_cache,
 )
 from .domain import (
@@ -190,6 +191,29 @@ async def reset_client_async() -> Optional[DomainResult[LifecycleResetAllData]]:
         _lifecycle_service.clear_sessions()
     await _client_manager.reset_async()
     return reset_result
+
+
+async def recover_client_connection(*, refresh_browser_cookie: bool = False) -> None:
+    """Reset only the underlying transport client without discarding active sessions."""
+    cookie_source = ""
+    if refresh_browser_cookie and COOKIE_MANAGER_AVAILABLE:
+        try:
+            cookie_info = get_cookie_manager().get_cookie()
+            cookie_source = str(getattr(cookie_info, "source", "") or "")
+        except Exception:
+            cookie_source = ""
+    await _client_manager.reset_async()
+    if (
+        refresh_browser_cookie
+        and browser_cookie_auto_load_enabled()
+        and (not os.environ.get("GEMINI_PSID") or cookie_source.startswith(("browser_", "browser_worker")))
+    ):
+        os.environ.pop("GEMINI_PSID", None)
+        os.environ.pop("GEMINI_PSIDTS", None)
+        _invalidate_verified_browser_session_cache()
+        _prepare_browser_cookie_cache(force=True)
+        _client_manager.browser_auth_reason = None
+        _client_manager._browser_retry_at = 0.0
 
 
 # ============ 会话管理接口 ============
