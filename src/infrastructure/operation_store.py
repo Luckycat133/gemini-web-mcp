@@ -243,6 +243,13 @@ class OperationStore:
             )"""
         )
         connection.execute(
+            """CREATE TABLE IF NOT EXISTS web_task_approval_leases (
+                account_key TEXT NOT NULL, chat_id TEXT NOT NULL, response_id TEXT NOT NULL,
+                candidate_id TEXT NOT NULL, claimed_at REAL NOT NULL, owner_pid INTEGER NOT NULL,
+                PRIMARY KEY (account_key,chat_id,response_id,candidate_id)
+            )"""
+        )
+        connection.execute(
             """CREATE TABLE IF NOT EXISTS web_task_delete_claims (
                 account_key TEXT NOT NULL, chat_id TEXT NOT NULL, title_digest TEXT NOT NULL,
                 PRIMARY KEY (account_key,chat_id,title_digest)
@@ -361,13 +368,30 @@ class OperationStore:
             return db.execute("SELECT 1 FROM web_task_delete_claims WHERE account_key IN (?,?) AND chat_id=? AND title_digest=?",
                               (*_account_parameters(account), chat_id, title_digest)).fetchone() is not None
 
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
     def claim_web_task_approval(self, account: str, chat_id: str, response_id: str, candidate_id: str,
-                                *, title_digest: str | None = None, allow_owned: bool = False) -> bool:
+                                *, title_digest: str | None = None, allow_owned: bool = False,
+                                stale_claim_seconds: float = 90.0) -> bool:
         """Claim the card and any one-use deletion rule without taking cleanup ownership."""
         owner = current_account_key()
         if not owner or not account_matches(account, owner):
             return False
         scope = _account_parameters(owner)
+        now = self.clock()
+        current_pid = os.getpid()
         with self._connect() as db:
             if not account_matches(owner, current_account_key()):
                 return False
@@ -380,21 +404,71 @@ class OperationStore:
                                AND input.previous_candidate_id=? LIMIT 1""",
                           (*scope, chat_id, response_id, candidate_id)).fetchone():
                 return False
+            existing = db.execute("""SELECT account_key,state FROM web_task_approval_claims
+                                     WHERE account_key IN (?,?) AND chat_id=?
+                                       AND response_id=? AND candidate_id=?""",
+                                  (*scope, chat_id, response_id, candidate_id)).fetchall()
+            if existing:
+                if title_digest is not None or len(existing) != 1 or existing[0]["state"] != "claimed":
+                    return False
+                stored_owner = existing[0]["account_key"]
+                lease = db.execute("""SELECT claimed_at,owner_pid FROM web_task_approval_leases
+                                      WHERE account_key=? AND chat_id=? AND response_id=? AND candidate_id=?""",
+                                   (stored_owner, chat_id, response_id, candidate_id)).fetchone()
+                is_stale = (
+                    lease is None
+                    or (now - float(lease["claimed_at"])) >= stale_claim_seconds
+                    or not self._pid_alive(int(lease["owner_pid"]))
+                )
+                if not is_stale:
+                    return False
+                db.execute("""DELETE FROM web_task_approval_claims WHERE account_key=? AND chat_id=?
+                              AND response_id=? AND candidate_id=? AND state='claimed'""",
+                           (stored_owner, chat_id, response_id, candidate_id))
+                db.execute("""DELETE FROM web_task_approval_leases WHERE account_key=? AND chat_id=?
+                              AND response_id=? AND candidate_id=?""",
+                           (stored_owner, chat_id, response_id, candidate_id))
             if title_digest is not None:
                 if db.execute("SELECT 1 FROM web_task_delete_claims WHERE account_key IN (?,?) AND chat_id=? AND title_digest=?",
                               (*scope, chat_id, title_digest)).fetchone():
                     return False
-            if db.execute("""SELECT 1 FROM web_task_approval_claims WHERE account_key IN (?,?) AND chat_id=?
-                             AND response_id=? AND candidate_id=?""", (*scope, chat_id, response_id, candidate_id)).fetchone():
-                return False
             if db.execute("INSERT OR IGNORE INTO web_task_approval_claims VALUES (?,?,?,?,'claimed')",
                           (owner, chat_id, response_id, candidate_id)).rowcount != 1:
                 return False
+            db.execute(
+                """INSERT OR REPLACE INTO web_task_approval_leases
+                   (account_key,chat_id,response_id,candidate_id,claimed_at,owner_pid)
+                   VALUES (?,?,?,?,?,?)""",
+                (owner, chat_id, response_id, candidate_id, now, current_pid),
+            )
             if title_digest is not None:
                 db.execute("INSERT INTO web_task_delete_claims VALUES (?,?,?)", (owner, chat_id, title_digest))
             if not account_matches(owner, current_account_key()):
                 raise PermissionError("Approval claim account changed")
             return True
+
+    def release_unmatched_web_task_approval(self, account: str, chat_id: str, response_id: str,
+                                            candidate_id: str) -> None:
+        """Release a claim only when the browser positively confirmed it did not click."""
+        owner = current_account_key()
+        if not owner or not account_matches(account, owner):
+            return
+        scope = _account_parameters(owner)
+        with self._connect() as db:
+            if not account_matches(owner, current_account_key()):
+                return
+            claims = db.execute("""SELECT account_key,state FROM web_task_approval_claims
+                WHERE account_key IN (?,?) AND chat_id=? AND response_id=? AND candidate_id=?""",
+                (*scope, chat_id, response_id, candidate_id)).fetchall()
+            if len(claims) != 1 or claims[0]["state"] != "claimed":
+                return
+            stored_owner = claims[0]["account_key"]
+            db.execute("""DELETE FROM web_task_approval_claims WHERE account_key=? AND chat_id=? AND response_id=?
+                          AND candidate_id=? AND state='claimed'""", (stored_owner, chat_id, response_id, candidate_id))
+            db.execute("""DELETE FROM web_task_approval_leases WHERE account_key=? AND chat_id=? AND response_id=?
+                          AND candidate_id=?""", (stored_owner, chat_id, response_id, candidate_id))
+            if not account_matches(owner, current_account_key()):
+                raise PermissionError("Approval release account changed")
 
     def release_unmatched_web_task_delete(self, account: str, chat_id: str, response_id: str, candidate_id: str,
                                           *, title_digest: str) -> None:
@@ -420,6 +494,8 @@ class OperationStore:
                              AND candidate_id=? AND state='claimed'""", (stored_owner, chat_id, response_id, candidate_id)).rowcount:
                 db.execute("DELETE FROM web_task_delete_claims WHERE account_key=? AND chat_id=? AND title_digest=?",
                            (stored_owner, chat_id, title_digest))
+                db.execute("""DELETE FROM web_task_approval_leases WHERE account_key=? AND chat_id=? AND response_id=?
+                              AND candidate_id=?""", (stored_owner, chat_id, response_id, candidate_id))
             if not account_matches(owner, current_account_key()):
                 raise PermissionError("Approval release account changed")
 
@@ -437,9 +513,12 @@ class OperationStore:
                 (*_account_parameters(owner), chat_id, response_id, candidate_id)).fetchall()
             if len(claims) != 1 or claims[0]["state"] != "claimed":
                 return
+            stored_owner = claims[0]["account_key"]
             db.execute("""UPDATE web_task_approval_claims SET state=? WHERE account_key=? AND chat_id=?
                           AND response_id=? AND candidate_id=? AND state='claimed'""",
-                       (state, claims[0]["account_key"], chat_id, response_id, candidate_id))
+                       (state, stored_owner, chat_id, response_id, candidate_id))
+            db.execute("""DELETE FROM web_task_approval_leases WHERE account_key=? AND chat_id=? AND response_id=?
+                          AND candidate_id=?""", (stored_owner, chat_id, response_id, candidate_id))
             if not account_matches(owner, current_account_key()):
                 raise PermissionError("Approval finish account changed")
 

@@ -87,6 +87,7 @@ def get_extra_cookies() -> Dict[str, str]:
 
 
 _VERIFIED_BROWSER_SESSION_TTL_SECONDS = 900.0
+_STALE_BROWSER_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60.0
 _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
 
 
@@ -103,7 +104,7 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
-def _load_verified_browser_session_cache() -> Optional[tuple[Dict[str, str], str]]:
+def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None or not cache_path.is_file():
         return None
@@ -116,10 +117,11 @@ def _load_verified_browser_session_cache() -> Optional[tuple[Dict[str, str], str
     verified_at = payload.get("verified_at")
     cookies = payload.get("cookies")
     source = payload.get("source")
+    max_age = _STALE_BROWSER_SESSION_TTL_SECONDS if allow_stale else _VERIFIED_BROWSER_SESSION_TTL_SECONDS
     if (
         isinstance(verified_at, bool)
         or not isinstance(verified_at, (int, float))
-        or time.time() - float(verified_at) >= _VERIFIED_BROWSER_SESSION_TTL_SECONDS
+        or time.time() - float(verified_at) >= max_age
         or not isinstance(cookies, dict)
         or not isinstance(source, str)
         or not source.strip()
@@ -171,9 +173,9 @@ def invalidate_verified_browser_session_cache() -> None:
             cache_path.unlink()
 
 
-def prepare_browser_cookie_cache(force: bool = False) -> None:
+def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
-    if force:
+    if force and not preserve_verified_session_cache:
         invalidate_verified_browser_session_cache()
     if not COOKIE_MANAGER_AVAILABLE:
         return
@@ -307,6 +309,7 @@ class ClientManager:
         self._browser_auth_lock = threading.Lock()
         self._browser_retry_at = 0.0
         self._rate_limit_reset_timestamp = 0.0
+        self._bypass_fresh_browser_cache = False
         self.browser_auth_reason: str | None = None
 
     def _remember_rate_limit(self) -> None:
@@ -352,7 +355,9 @@ class ClientManager:
             if self.browser_auth_reason and time.monotonic() < self._browser_retry_at:
                 raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)
             manager = get_cookie_manager()
-            cached = _load_verified_browser_session_cache()
+            bypass_fresh = self._bypass_fresh_browser_cache
+            self._bypass_fresh_browser_cache = False
+            cached = None if bypass_fresh else _load_verified_browser_session_cache()
             if cached is not None:
                 cached_cookies, cached_source = cached
                 cached_psid = cached_cookies["__Secure-1PSID"]
@@ -381,6 +386,27 @@ class ClientManager:
                 raise self._rate_limit_error()
             psid = discovery.cookies.get("__Secure-1PSID")
             if not psid:
+                if discovery.reason == "BROWSER_COOKIE_ACCESS_DENIED":
+                    fallback = _load_verified_browser_session_cache(allow_stale=True)
+                    if fallback is not None:
+                        fallback_cookies, fallback_source = fallback
+                        fallback_psid = fallback_cookies["__Secure-1PSID"]
+                        fallback_psidts = fallback_cookies.get("__Secure-1PSIDTS", "")
+                        if manager.update_cookie(
+                            fallback_psid, fallback_psidts, source=fallback_source, extra_cookies=fallback_cookies,
+                            notify=False, guard=lambda: not os.environ.get("GEMINI_PSID"),
+                        ):
+                            os.environ["GEMINI_PSID"] = fallback_psid
+                            if fallback_psidts:
+                                os.environ["GEMINI_PSIDTS"] = fallback_psidts
+                            else:
+                                os.environ.pop("GEMINI_PSIDTS", None)
+                            self.browser_auth_reason = None
+                            logger.info(
+                                "Browser cookie loaded from verified session cache fallback after Chrome access denial source=%s",
+                                fallback_source,
+                            )
+                            return
                 self.browser_auth_reason = discovery.reason or "BROWSER_COOKIE_NOT_FOUND"
                 self._browser_retry_at = time.monotonic() + 30
                 raise ClientAuthenticationRequired(auth_reason=self.browser_auth_reason)

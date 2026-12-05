@@ -30,23 +30,54 @@ async ({taskId, responseId}) => {
         "继续", "continue", "proceed",
         "批准", "approve",
         "同意", "accept", "agree",
-        "确定", "ok", "yes",
-        "执行", "run", "submit", "authorize",
+        "确定", "ok", "yes", "是",
+        "执行", "run", "submit", "提交", "authorize", "授权",
+        "始终允许", "always allow", "一律允許",
     ];
+
+    function scrollToLatest() {
+        const response = document.querySelector(responseSelector);
+        if (response) {
+            try {
+                response.scrollIntoView({block: "center", inline: "nearest"});
+            } catch (_) {}
+            return;
+        }
+        try {
+            window.scrollTo(0, document.body.scrollHeight);
+        } catch (_) {}
+        for (const scroller of document.querySelectorAll("infinite-scroller, main, [role='main'], .chat-history")) {
+            if (scroller.scrollHeight > scroller.clientHeight) {
+                scroller.scrollTop = scroller.scrollHeight;
+            }
+        }
+    }
 
     function findApprovalButton() {
         const responses = document.querySelectorAll(responseSelector);
-        if (responses.length !== 1 || !isVisible(responses[0])) {
+        if (responses.length !== 1) {
             return null;
         }
         const response = responses[0];
+        if (!isVisible(response)) {
+            try {
+                response.scrollIntoView({block: "center", inline: "nearest"});
+            } catch (_) {}
+            if (!isVisible(response)) {
+                return null;
+            }
+        }
         const cards = Array.from(response.querySelectorAll(cardSelector)).filter(
             (card) => Array.from(card.querySelectorAll(buttonSelector)).some(isEnabled),
         );
         if (!cards.length) {
             return null;
         }
-        const buttons = Array.from(cards[cards.length - 1].querySelectorAll(buttonSelector)).filter(isEnabled);
+        const targetCard = cards[cards.length - 1];
+        try {
+            targetCard.scrollIntoView({block: "center", inline: "nearest"});
+        } catch (_) {}
+        const buttons = Array.from(targetCard.querySelectorAll(buttonSelector)).filter(isEnabled);
         if (!buttons.length) {
             return null;
         }
@@ -70,7 +101,8 @@ async ({taskId, responseId}) => {
         return primary || candidates[0];
     }
 
-    const deadline = performance.now() + 6000;
+    const deadline = performance.now() + 15000;
+    let attempts = 0;
     while (onTaskPage()) {
         const approve = findApprovalButton();
         if (approve) {
@@ -78,10 +110,14 @@ async ({taskId, responseId}) => {
             await new Promise((resolve) => setTimeout(resolve, 1000));
             return {status: "activated"};
         }
+        if (attempts % 5 === 0) {
+            scrollToLatest();
+        }
+        attempts += 1;
         if (performance.now() >= deadline) {
             break;
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 150));
     }
     return notMatched;
 }
