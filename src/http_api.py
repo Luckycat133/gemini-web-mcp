@@ -1387,11 +1387,7 @@ async def _execute_gemini_stream(
                                         if use_ps
                                         else (client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext())
                                     )
-                                    cleanup_ctx = (
-                                        nullcontext()
-                                        if temporary_turn
-                                        else observe_cleanup_frames(_on_observed_identity)
-                                    )
+                                    cleanup_ctx = observe_cleanup_frames(_on_observed_identity)
                                     with stream_ctx, cleanup_ctx:
                                         if use_ps:
                                             upstream_iter: AsyncIterator[Any] = _stream_process_session(
@@ -1486,8 +1482,7 @@ async def _execute_gemini_stream(
                                             model,
                                             "process_session" if use_ps else "stream_generate",
                                         )
-                                        if not temporary_turn:
-                                            await _discard_attempt_chat(active_chat, final_response)
+                                        await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
                                         if use_ps:
@@ -1518,8 +1513,7 @@ async def _execute_gemini_stream(
                                             endpoint,
                                             model,
                                         )
-                                        if not temporary_turn:
-                                            await _discard_attempt_chat(active_chat, final_response)
+                                        await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
                                         ps_disabled_for_request = True
@@ -1547,8 +1541,7 @@ async def _execute_gemini_stream(
                                             model,
                                             upstream_timeout,
                                         )
-                                        if not temporary_turn:
-                                            await _discard_attempt_chat(active_chat, final_response)
+                                        await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
                                         stability_retried = True
@@ -1581,11 +1574,10 @@ async def _execute_gemini_stream(
                 else (extract_remote_chat_id(final_response) or (observed_cids[-1] if observed_cids else None))
             )
             if one_shot:
-                if not used_temporary:
-                    cleanup_targets = list(observed_cids)
-                    if cid and cid not in cleanup_targets:
-                        cleanup_targets.append(cid)
-                    await _cleanup_chat_ids(cleanup_targets, retry_delay=1.5)
+                cleanup_targets = list(observed_cids)
+                if cid and cid not in cleanup_targets:
+                    cleanup_targets.append(cid)
+                await _cleanup_chat_ids(cleanup_targets, retry_delay=1.5)
                 recorded = True
             elif observed_meta and (full_visible or tool_calls):
                 assistant_blocks: list[dict[str, Any]] = []
@@ -1632,7 +1624,7 @@ async def _execute_gemini_stream(
                 },
             )
         finally:
-            if not recorded and existing_meta is None and not used_temporary:
+            if not recorded and existing_meta is None:
                 cleanup_targets = list(observed_cids)
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
                 if orphan_cid and orphan_cid not in cleanup_targets:

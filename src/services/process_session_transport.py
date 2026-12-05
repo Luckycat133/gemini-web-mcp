@@ -657,7 +657,7 @@ async def stream_process_session(
                                         best_thoughts = frame.thoughts
                                     if frame.continuation_token:
                                         cont_token = frame.continuation_token
-                                    if cid and not temporary and not identity_reported:
+                                    if cid and not identity_reported:
                                         identity_reported = True
                                         observe_upstream_identity(
                                             ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)

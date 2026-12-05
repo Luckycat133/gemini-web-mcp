@@ -185,7 +185,7 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
 
     app = http_api.create_app()
     with TestClient(app) as tc:
-        # 1. One-shot Hydrogen -> processSession temporary=True, zero cleanup!
+        # 1. One-shot Hydrogen -> processSession temporary=True STILL actively deletes any server-assigned c_... ID!
         r1 = tc.post("/v1/chat/completions", json={
             "model": "gemini-4-hydrogen",
             "max_tokens": 32,
@@ -194,7 +194,8 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r1.status_code == 200
         assert r1.json()["choices"][0]["message"]["content"] == "TEMP_PONG"
         assert ps_calls[-1]["temporary"] is True
-        assert deleted == [] and scheduled == []
+        assert "c_temp_ps" in deleted
+        assert scheduled == []
 
         # 2. Multi-turn Hydrogen -> Turn 1 + Turn 2 sticky continuation via ps: token
         r2a = tc.post("/v1/messages", json={
