@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, Optional, cast
+from typing import Any, Literal, Optional, cast
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
@@ -77,7 +77,7 @@ from .utils import parse_response, validate_optional_image_path
 logger = logging.getLogger(__name__)
 
 
-async def _save_generated_media(*args, **kwargs):
+async def _save_generated_media(*args: Any, **kwargs: Any) -> _MediaSaveOutcome:
     return await _shared_save_generated_media(
         *args, **kwargs, duration_probe=_probe_duration, track_probe=probe_playable_av_tracks,
     )
@@ -444,49 +444,52 @@ def register_media_tools(mcp: MCPServer):
         )
         progress = MediaGenerationProgress()
         source_prefix = f"gemini_generate_media:{job.media_type}"
-        try:
-            client = get_gemini_client()
-            if native_media_enabled(client, media_type):
-                waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
-                inline_data = waited.data
-                summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
-                           if inline_data and inline_data.operation_id else "")
-                text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
-                content = domain_text(waited, text, use_result_data=True)
-                return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-            await initialize_client()
-            await cleanup_due_remote_chats(client)
-            response = await generate_media_response(
-                client,
-                arguments=dict(
-                    prompt=_generation_prompt(job),
-                    files=job.files,
-                    model=job.request_model,
-                    thinking_level=thinking_level,
-                ),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat,
-                delete_after_seconds=delete_after_seconds,
-                source=source_prefix,
-                media_type=job.media_type,
-                duration_seconds=duration_seconds,
-                aspect_ratio=aspect_ratio,
-                progress=progress,
-                **music_option_arguments(music_duration, music_vocals),
-            )
-        except Exception as e:
-            return _media_failure_response(
-                e,
-                job,
-                (
-                    f"后端: {job.backend_label}\n"
-                    f"❌ {job.media_type} 生成失败，请查看结构化错误详情。\n"
-                    "说明: 上游可能中止请求或长时间排队；请检查清理状态再决定是否重试。"
-                ),
-                progress,
-            )
+        response = None
         cleanup_finalized = False
         try:
+            try:
+                client = get_gemini_client()
+                if native_media_enabled(client, media_type):
+                    waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
+                    inline_data = waited.data
+                    summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
+                               if inline_data and inline_data.operation_id else "")
+                    text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
+                    content = domain_text(waited, text, use_result_data=True)
+                    cleanup_finalized = True
+                    return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
+                await initialize_client()
+                await cleanup_due_remote_chats(client)
+                response = await generate_media_response(
+                    client,
+                    arguments=dict(
+                        prompt=_generation_prompt(job),
+                        files=job.files,
+                        model=job.request_model,
+                        thinking_level=thinking_level,
+                    ),
+                    schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+                    retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds,
+                    source=source_prefix,
+                    media_type=job.media_type,
+                    duration_seconds=duration_seconds,
+                    aspect_ratio=aspect_ratio,
+                    progress=progress,
+                    **music_option_arguments(music_duration, music_vocals),
+                )
+            except Exception as e:
+                return _media_failure_response(
+                    e,
+                    job,
+                    (
+                        f"后端: {job.backend_label}\n"
+                        f"❌ {job.media_type} 生成失败，请查看结构化错误详情。\n"
+                        "说明: 上游可能中止请求或长时间排队；请检查清理状态再决定是否重试。"
+                    ),
+                    progress,
+                )
+
             outcome = await _build_media_outcome(client, response, job, output_dir, filename)
             content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
             settled_result = await settle_media_response_cleanup(
@@ -514,6 +517,7 @@ def register_media_tools(mcp: MCPServer):
                     is_queued_fn=is_response_queued,
                     logger=logger,
                     warning_message="Could not persist interrupted media cleanup",
+                    progress=progress,
                 )
 
     @mcp.tool(annotations=MUTATES_REMOTE)

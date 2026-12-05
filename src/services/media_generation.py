@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import inspect
+from types import SimpleNamespace
 from typing import Any, Callable, Literal, TypedDict
 
 from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
@@ -338,8 +339,6 @@ async def generate_media_response(
         chat = factory(client)
         arguments["chat"] = chat
     if callable(factory) or checkpoint is not None:
-        # SDK 2.1.1's decorated _generate defaults to five retries, which can
-        # duplicate a request after its CID has already been observed.
         arguments.setdefault("current_retry", 0)
     try:
         with scope, observe_cleanup_frames(observe), model_policy_scope("media"):
@@ -362,8 +361,6 @@ async def generate_media_response(
                 observe(response)
                 responses.append(response)
     except BaseException:
-        # Preserve the original failure or cancellation even if the final
-        # best-effort observation cannot be durably registered.
         if chat is not None:
             try:
                 observe(chat)
@@ -429,14 +426,18 @@ def persist_interrupted_media_cleanup(
     logger: Any,
     warning_message: str,
     log_exception: bool = False,
+    progress: MediaGenerationProgress | None = None,
 ) -> None:
-    """Persist protective cleanup registration if synchronous media handling aborts mid-turn."""
-    if response is None:
+    """Persist protective ``:interrupted`` cleanup registration even if cancelled mid-stream."""
+    target = response
+    if target is None and progress is not None and progress.last_chat_id:
+        target = SimpleNamespace(metadata=[progress.last_chat_id])
+    if target is None:
         return
     try:
-        deferred = is_queued_fn(response) and not retain_chat
+        deferred = is_queued_fn(target) and not retain_chat
         schedule_fn(
-            response,
+            target,
             retain_chat=True,
             delete_after_seconds=delete_after_seconds,
             source=f"{source}:interrupted" + (":deferred" if deferred else ""),
