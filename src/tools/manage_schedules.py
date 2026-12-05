@@ -99,7 +99,7 @@ async def _fetch_scheduled_task_by_id(
     entry = parse_fn(raw_entry, max_chars) if raw_entry is not None else None
     matched_task = bool(entry and entry.get("id") == action_id)
     diagnostic = {
-        "source_rpc": contract.rpc_id",
+        "source_rpc": contract.rpc_id,
         "contract_key": contract.key,
         "observed": contract.observed,
         "status_code": getattr(response, "status_code", None),
