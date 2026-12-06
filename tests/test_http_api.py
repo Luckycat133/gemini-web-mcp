@@ -1484,6 +1484,28 @@ def test_carbon_timeout_and_per_request_temporary_override(monkeypatch, tmp_path
         assert seen[-1] == {"model": "carbon", "temporary": False, "timeout": 90.0}
 
 
+def test_cleanup_chat_ids_also_deletes_task_metadata(monkeypatch):
+    """Immediate http_api cleanup calls delete_task_metadata before delete_remote_chat so Tasks tab stays clean."""
+    order: list[tuple[str, str]] = []
+    fake_client = SimpleNamespace(_running=True, client=object())
+
+    async def fake_del_task(client, cid):
+        assert client is fake_client
+        order.append(("task", cid))
+
+    async def fake_del_chat(cid):
+        order.append(("chat", cid))
+        return True
+
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "_delete_task_metadata", fake_del_task)
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_del_chat)
+
+    asyncio.run(http_api._cleanup_chat_ids(["c_neon_task_1"]))
+    assert order == [("task", "c_neon_task_1"), ("chat", "c_neon_task_1")]
+
+
+
 
 
 

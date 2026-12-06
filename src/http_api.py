@@ -57,6 +57,7 @@ from .services.process_session_transport import (
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
+from .services.web_context_transport import delete_task_metadata
 from .services.web_task_approvals import watch_web_task_approvals, web_task_approvals_enabled
 from .tools.utils import extract_remote_chat_id
 
@@ -353,6 +354,7 @@ class StickyChatStore:
 
 
 _stream_process_session = stream_process_session
+_delete_task_metadata = delete_task_metadata
 
 
 def _can_use_process_session(
@@ -399,20 +401,30 @@ async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> Non
     if not targets:
         return
 
-    async def _delete_one(cid: str) -> None:
-        deleted = False
+    async def _get_live_client() -> Any:
         with suppress(Exception):
             cur = get_gemini_client()
             if cur is not None and not getattr(cur, "_running", True):
-                await initialize_client()
+                return await initialize_client()
+            return cur
+        return None
+
+    async def _delete_one(cid: str) -> None:
+        deleted = False
+        live_client = await _get_live_client()
+        # no_hang_scope() (slot 49=40) registers neon/carbon chats in the Tasks tab even when
+        # temporary=True; remove Task metadata before deleting the chat so nothing lingers in Tasks.
+        if live_client is not None and getattr(live_client, "client", None) is not None:
+            with suppress(Exception):
+                await _delete_task_metadata(live_client, cid)
         with suppress(Exception):
             deleted = bool(await delete_remote_chat(cid))
         if not deleted and retry_delay > 0:
             await asyncio.sleep(retry_delay)
-            with suppress(Exception):
-                cur = get_gemini_client()
-                if cur is not None and not getattr(cur, "_running", True):
-                    await initialize_client()
+            live_client = await _get_live_client()
+            if live_client is not None and getattr(live_client, "client", None) is not None:
+                with suppress(Exception):
+                    await _delete_task_metadata(live_client, cid)
             with suppress(Exception):
                 deleted = bool(await delete_remote_chat(cid))
         if not deleted:
