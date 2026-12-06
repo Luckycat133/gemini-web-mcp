@@ -60,6 +60,46 @@ def install_runtime(uv: str, wheel: Path, releases: Path, *, offline: bool) -> t
     return runtime, digest
 
 
+def _active_release_names(releases: Path) -> set[str]:
+    """Return release directory names currently referenced by live processes."""
+    prefix = f"{releases}/"
+    try:
+        output = subprocess.check_output(["ps", "-Ao", "command"], text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    active: set[str] = set()
+    for line in output.splitlines():
+        idx = line.find(prefix)
+        if idx == -1:
+            continue
+        rest = line[idx + len(prefix):]
+        name = rest.split("/", 1)[0].split(None, 1)[0]
+        if name:
+            active.add(name)
+    return active
+
+
+def prune_old_releases(releases: Path, *, current: Path, keep: int = 3) -> list[str]:
+    """Remove unused historical release venvs while preserving current, active, and recent releases."""
+    protected = {current.name} | _active_release_names(releases)
+    candidates = [
+        entry
+        for entry in releases.iterdir()
+        if entry.is_dir() and not entry.is_symlink()
+    ]
+    candidates.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    for recent in candidates[: max(1, keep)]:
+        protected.add(recent.name)
+    removed: list[str] = []
+    for entry in candidates:
+        if entry.name in protected:
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        if not entry.exists():
+            removed.append(entry.name)
+    return removed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, help="Install an already built wheel")
@@ -111,7 +151,18 @@ def main() -> None:
                 resolved = str(link.readlink())
                 if "gemini-web-mcp" in resolved:
                     link.unlink()
-        print(json.dumps({"status": "ok", "wheel_sha256": digest, "commands": str(commands), "runtime": str(runtime)}))
+        pruned = prune_old_releases(releases, current=runtime, keep=3)
+        print(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "wheel_sha256": digest,
+                    "commands": str(commands),
+                    "runtime": str(runtime),
+                    "pruned_releases": len(pruned),
+                }
+            )
+        )
 
 
 if __name__ == "__main__":

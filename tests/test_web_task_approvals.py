@@ -1028,3 +1028,65 @@ def test_scan_mac_gemini_app_switches_to_background_attention_sidebar_and_restor
     assert approved == 1
     assert clicks == ["s_side:28", "s_other:195", "s_restore:26"]
     assert active_chat["title"] == "Blender 项目渲染制作"
+
+
+def test_watch_web_task_approvals_waits_grace_period_before_taking_over_after_gateway_restart(monkeypatch):
+    from src import client_wrapper
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    gateway_states = [False, True]
+    init_calls = 0
+    sleeps: list[float] = []
+
+    async def fake_init():
+        nonlocal init_calls
+        init_calls += 1
+        return SimpleNamespace()
+
+    async def fake_sleep(seconds: float):
+        sleeps.append(seconds)
+        if not gateway_states:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(approvals, "local_gateway_running", lambda: gateway_states.pop(0))
+    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+
+    token = approvals._YIELD_TO_LOCAL_GATEWAY.set(True)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(approvals.watch_web_task_approvals())
+    finally:
+        approvals._YIELD_TO_LOCAL_GATEWAY.reset(token)
+
+    # A single missed gateway check during restart must not trigger polling.
+    assert init_calls == 0
+    assert sleeps == [30.0, 30.0]
+
+
+def test_update_local_mcp_prune_old_releases_preserves_current_active_and_recent(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "update_local_mcp.py"
+    spec = importlib.util.spec_from_file_location("update_local_mcp", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    releases = tmp_path / "releases"
+    releases.mkdir()
+    names = ["old_1", "old_active", "recent_1", "recent_2", "current_rel"]
+    for idx, name in enumerate(names):
+        d = releases / name
+        d.mkdir()
+        os.utime(d, (1000 + idx * 10, 1000 + idx * 10))
+
+    monkeypatch.setattr(mod, "_active_release_names", lambda _r: {"old_active"})
+    removed = mod.prune_old_releases(releases, current=releases / "current_rel", keep=3)
+    assert removed == ["old_1"]
+    assert sorted(p.name for p in releases.iterdir()) == ["current_rel", "old_active", "recent_1", "recent_2"]

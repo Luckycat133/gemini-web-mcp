@@ -971,10 +971,18 @@ async def watch_web_task_approvals() -> None:
     watcher = WebTaskApprovalWatcher()
     consecutive_failures = 0
     consecutive_rate_limits = 0
+    gateway_absent_checks = 0
     while web_task_approvals_enabled():
-        if _YIELD_TO_LOCAL_GATEWAY.get() and local_gateway_running():
-            await asyncio.sleep(30.0)
-            continue
+        if _YIELD_TO_LOCAL_GATEWAY.get():
+            if local_gateway_running():
+                gateway_absent_checks = 0
+                await asyncio.sleep(30.0)
+                continue
+            gateway_absent_checks += 1
+            if gateway_absent_checks < 2:
+                # Avoid a multi-MCP thundering herd during brief gateway restarts.
+                await asyncio.sleep(30.0)
+                continue
         sleep_seconds = _approval_poll_seconds()
         try:
             await await_before_deadline(initialize_client(), timeout=60)
