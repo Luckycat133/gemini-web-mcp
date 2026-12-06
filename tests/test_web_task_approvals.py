@@ -921,11 +921,7 @@ def test_watch_web_task_approvals_backs_off_exponentially_on_temporarily_blocked
     assert sleeps == [30.0, 60.0, 120.0, 240.0, 300.0]
 
 
-def test_scan_mac_gemini_app_windows_clicks_shortcut_label_and_skips_delete_groups(monkeypatch):
-    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
-    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
-    monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
-
+def test_find_mac_app_approval_button_handles_shortcut_labels_and_skips_delete_groups():
     delete_tree = (
         '- AXGroup (要删除“Buy milk”吗？)\n'
         '  - [10] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
@@ -938,41 +934,47 @@ def test_scan_mac_gemini_app_windows_clicks_shortcut_label_and_skips_delete_grou
         '  - [194] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
         '  - [195] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
     )
-    clicked: list[dict[str, object]] = []
-
-    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
-        if tool == "list_windows":
-            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
-        if tool == "get_window_state":
-            return {"snapshot_id": "s00000094", "tree_markdown": run_tree}
-        if tool == "click":
-            clicked.append(payload)
-            return {"ok": True}
-        return None
-
-    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
-
-    approved = asyncio.run(approvals._scan_mac_gemini_app_windows())
-    assert approved == 1
-    assert clicked == [
-        {
-            "pid": 25526,
-            "window_id": 7437,
-            "element_token": "s00000094:195",
-            "delivery_mode": "background",
-            "session": "gemini-web-approval",
-        }
-    ]
+    assert approvals._find_mac_app_approval_button(run_tree, "s00000094") == ("s00000094:195", "允许")
 
 
-def test_scan_mac_gemini_app_switches_to_background_attention_sidebar_and_restores(monkeypatch):
+def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restores(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
     monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
-    approvals._MAC_SIDEBAR_SKIP_UNTIL.clear()
+
+    native = [None] * 12
+    native[1] = "Run Terminal?"
+    native[2] = "Allow Gemini to run Terminal on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_bg1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/2"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_other",
+        "response_id": "r_bg1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_other",
+        "response_id": "r_bg2",
+        "candidate": ["rc_bg2", ["done"]],
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
 
     active_chat = {"title": "Blender 项目渲染制作"}
     clicks: list[str] = []
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        return pending_turn if turn_reads == 1 else continued_turn
 
     async def fast_sleep(_sec):
         return None
@@ -984,12 +986,11 @@ def test_scan_mac_gemini_app_switches_to_background_attention_sidebar_and_restor
             return {"apps": [{"pid": 25526, "name": "Gemini", "active": False}]}
         if tool == "get_window_state":
             q = str(payload.get("query") or "")
-            if "需要注意" in q:
+            if q == "c_other":
                 return {
                     "snapshot_id": "s_side",
                     "tree_markdown": (
                         '- [0] AXWindow "Gemini - Blender 项目渲染制作" [actions=[raise]]\n'
-                        '  - [26] AXButton (“Blender 项目渲染制作”，进行中) [id=sidebar.conversation.c_blender actions=[press]]\n'
                         '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]'
                     ),
                 }
@@ -1022,10 +1023,15 @@ def test_scan_mac_gemini_app_switches_to_background_attention_sidebar_and_restor
         return None
 
     monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
     monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
 
-    approved = asyncio.run(approvals._scan_mac_gemini_app_windows())
-    assert approved == 1
+    from src.infrastructure.account_identity import current_account_key
+    owner = current_account_key()
+    assert owner
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    approved = asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card))
+    assert approved is True
     assert clicks == ["s_side:28", "s_other:195", "s_restore:26"]
     assert active_chat["title"] == "Blender 项目渲染制作"
 
