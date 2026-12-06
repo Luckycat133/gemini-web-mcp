@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMANDS = ("gemini-web-mcp", "gemini-web-cli")
@@ -113,8 +114,24 @@ def _restart_gateway_if_loaded() -> bool:
     return kick.returncode == 0
 
 
-def _refresh_stale_mcp_processes(releases: Path, *, current: Path) -> dict[str, list[int]]:
-    """Recycle stale idle MCP children under auto-respawning hosts (Antigravity/Codex)."""
+def _touch_mcp_configs() -> list[str]:
+    """Touch host MCP config files so watchers (e.g. Antigravity) reload cleanly without manual clicks."""
+    touched: list[str] = []
+    for candidate in (
+        Path.home() / ".gemini/config/mcp_config.json",
+        Path.home() / ".gemini/antigravity/mcp_config.json",
+    ):
+        if candidate.is_file():
+            try:
+                os.utime(candidate, None)
+                touched.append(str(candidate))
+            except OSError:
+                pass
+    return touched
+
+
+def _refresh_stale_mcp_processes(releases: Path, *, current: Path) -> dict[str, list[Any]]:
+    """Clean orphaned MCP processes and trigger clean reload for Antigravity/Codex."""
     out = subprocess.check_output(["ps", "-Ao", "pid,ppid,command"], text=True, stderr=subprocess.DEVNULL)
     procs: dict[int, tuple[int, str]] = {}
     for line in out.splitlines()[1:]:
@@ -145,7 +162,8 @@ def _refresh_stale_mcp_processes(releases: Path, *, current: Path) -> dict[str, 
             refreshed.append(pid)
         except ProcessLookupError:
             pass
-    return {"refreshed": refreshed, "skipped_busy": skipped_busy}
+    touched = _touch_mcp_configs() if refreshed else []
+    return {"refreshed": refreshed, "skipped_busy": skipped_busy, "touched_configs": touched}
 
 
 def main() -> None:
