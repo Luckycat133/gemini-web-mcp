@@ -744,10 +744,15 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
         cua_calls.append((tool, payload))
         if tool == "list_windows":
             return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
-        if tool == "get_window_state" and payload.get("query") == "取消":
-            return {"snapshot_id": "s00000001", "tree_markdown": '- [40] AXButton (取消) [actions=[press]]'}
-        if tool == "get_window_state" and payload.get("query") == "允许":
-            return {"snapshot_id": "s00000002", "tree_markdown": '- [41] AXButton (允许) [actions=[press]]'}
+        if tool == "get_window_state":
+            return {
+                "snapshot_id": "s00000002",
+                "tree_markdown": (
+                    '- AXGroup (要运行“Blender Execute Python”吗？)\n'
+                    '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                    '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                ),
+            }
         if tool == "click":
             return {"ok": True}
         return {"snapshot_id": "s00000000", "tree_markdown": ""}
@@ -914,3 +919,47 @@ def test_watch_web_task_approvals_backs_off_exponentially_on_temporarily_blocked
 
     assert recover_calls == []
     assert sleeps == [30.0, 60.0, 120.0, 240.0, 300.0]
+
+
+def test_scan_mac_gemini_app_windows_clicks_shortcut_label_and_skips_delete_groups(monkeypatch):
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
+
+    delete_tree = (
+        '- AXGroup (要删除“Buy milk”吗？)\n'
+        '  - [10] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+        '  - [11] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+    )
+    assert approvals._find_mac_app_approval_button(delete_tree, "s00000009") is None
+
+    run_tree = (
+        '- AXGroup (要运行“Blender Execute Python”吗？)\n'
+        '  - [194] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+        '  - [195] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+    )
+    clicked: list[dict[str, object]] = []
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "get_window_state":
+            return {"snapshot_id": "s00000094", "tree_markdown": run_tree}
+        if tool == "click":
+            clicked.append(payload)
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+
+    approved = asyncio.run(approvals._scan_mac_gemini_app_windows())
+    assert approved == 1
+    assert clicked == [
+        {
+            "pid": 25526,
+            "window_id": 7437,
+            "element_token": "s00000094:195",
+            "delivery_mode": "background",
+            "session": "gemini-web-approval",
+        }
+    ]

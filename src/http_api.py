@@ -56,7 +56,12 @@ from .services.process_session_transport import (
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
-from .services.web_task_approvals import watch_web_task_approvals, web_task_approvals_enabled
+from .services.web_task_approvals import (
+    mac_app_approvals_enabled,
+    watch_mac_gemini_app_approvals,
+    watch_web_task_approvals,
+    web_task_approvals_enabled,
+)
 from .tools.utils import extract_remote_chat_id
 
 logger = logging.getLogger(__name__)
@@ -2247,17 +2252,20 @@ def create_app() -> Starlette:
         warmup_task: asyncio.Task[None] | None = None
         sweep_task: asyncio.Task[None] | None = None
         approval_task: asyncio.Task[None] | None = None
+        mac_approval_task: asyncio.Task[None] | None = None
         if os.environ.get("GEMINI_API_SKIP_WARMUP") != "1":
             warmup_task = asyncio.create_task(_warmup_client())
             if web_task_approvals_enabled():
                 approval_task = asyncio.create_task(watch_web_task_approvals())
+                if mac_app_approvals_enabled():
+                    mac_approval_task = asyncio.create_task(watch_mac_gemini_app_approvals())
         sweep_interval = _sweep_interval()
         if sweep_interval > 0:
             sweep_task = asyncio.create_task(_sweep_loop(sweep_interval))
         try:
             yield
         finally:
-            for bg_task in (approval_task, sweep_task, warmup_task):
+            for bg_task in (mac_approval_task, approval_task, sweep_task, warmup_task):
                 if bg_task is not None and not bg_task.done():
                     bg_task.cancel()
                     with suppress(asyncio.CancelledError, Exception):

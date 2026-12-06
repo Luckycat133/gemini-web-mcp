@@ -54,6 +54,18 @@ _CUA_SESSION = "gemini-web-approval"
 _AX_BUTTON_LINE_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+(?:\"([^\"]+)\"|\(([^)]+)\))",
 )
+_AX_SHORTCUT_SUFFIX_RE = re.compile(
+    r"[，,]\s*(?:键盘快捷键为|keyboard shortcut).*$",
+    re.IGNORECASE,
+)
+_AX_DELETE_GROUP_RE = re.compile(r"AXGroup\s+\([^)]*(?:删除|delete)[^)]*\)", re.IGNORECASE)
+_MAC_APPROVAL_QUERY = (
+    "tab_stop_允许|tab_stop_取消|tab_stop_不允许|tab_stop_拒绝|"
+    "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
+    "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
+)
+_MAC_AX_TIMEOUT_MS = 20000
+_MAC_AX_MAX_ELEMENTS = 2000
 _MAC_DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
 _MAC_AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
     frozenset({"允许一次", "allow once"}),
@@ -450,10 +462,102 @@ def _parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
         if not match or "press" not in line or "disabled=true" in line:
             continue
         raw_label = match.group(2) or match.group(3) or ""
-        label = " ".join(raw_label.strip().casefold().replace("’", "'").split())
+        cleaned = _AX_SHORTCUT_SUFFIX_RE.sub("", raw_label).strip()
+        label = " ".join(cleaned.casefold().replace("’", "'").split())
         if label:
             buttons.append((int(match.group(1)), label))
     return buttons
+
+
+def _find_mac_app_approval_button(
+    tree_markdown: str,
+    snapshot_id: str,
+    *,
+    allow_delete_group: bool = False,
+) -> tuple[str, str] | None:
+    """Return (element_token, label) when a paired Allow + Cancel/Deny card is present."""
+    if not allow_delete_group and _AX_DELETE_GROUP_RE.search(tree_markdown):
+        return None
+    buttons = _parse_ax_buttons(tree_markdown)
+    if not any(lbl in _MAC_DENY_LABELS for _, lbl in buttons):
+        return None
+    for priority_group in _MAC_AFFIRM_PRIORITY:
+        matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
+        if matches:
+            row, label = matches[-1]
+            return f"{snapshot_id}:{row}", label
+    return None
+
+
+async def _scan_mac_gemini_app_windows() -> int:
+    """Directly press pending non-delete confirmation buttons in open Mac Gemini.app windows."""
+    if not mac_app_approvals_enabled() or not web_task_approvals_enabled():
+        return 0
+    listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
+    windows = listed.get("windows") if isinstance(listed, dict) else None
+    if not isinstance(windows, list):
+        return 0
+    approved = 0
+    for win in windows:
+        if not isinstance(win, dict) or win.get("layer") != 0:
+            continue
+        bounds = win.get("bounds")
+        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+            continue
+        pid, wid = win.get("pid"), win.get("window_id")
+        if not isinstance(pid, int) or not isinstance(wid, int):
+            continue
+        state = await _run_cua_tool(
+            "get_window_state",
+            {
+                "pid": pid,
+                "window_id": wid,
+                "include_screenshot": False,
+                "timeout_ms": _MAC_AX_TIMEOUT_MS,
+                "max_elements": _MAC_AX_MAX_ELEMENTS,
+                "query": _MAC_APPROVAL_QUERY,
+                "session": _CUA_SESSION,
+            },
+            timeout=25.0,
+        )
+        snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
+        tree = state.get("tree_markdown") if isinstance(state, dict) else None
+        if not isinstance(snapshot_id, str) or not isinstance(tree, str):
+            continue
+        found = _find_mac_app_approval_button(tree, snapshot_id)
+        if not found:
+            continue
+        target_token, target_label = found
+        clicked = await _run_cua_tool(
+            "click",
+            {
+                "pid": pid,
+                "window_id": wid,
+                "element_token": target_token,
+                "delivery_mode": "background",
+                "session": _CUA_SESSION,
+            },
+        )
+        if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
+            approved += 1
+            logger.info(
+                "Mac Gemini.app background auto-approved window_id=%s button=%s",
+                wid,
+                target_label,
+            )
+    return approved
+
+
+async def watch_mac_gemini_app_approvals() -> None:
+    """Continuously auto-approve open Mac Gemini.app confirmation cards independent of Web API status."""
+    while mac_app_approvals_enabled() and web_task_approvals_enabled():
+        try:
+            await _scan_mac_gemini_app_windows()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("Mac Gemini.app approval scan unavailable error_type=%s", type(error).__name__)
+        await asyncio.sleep(_approval_poll_seconds())
 
 
 async def _approve_mac_gemini_app_card(
@@ -477,45 +581,27 @@ async def _approve_mac_gemini_app_card(
         if not isinstance(pid, int) or not isinstance(wid, int):
             continue
 
-        # 1. Confirm a paired deny button exists first so the affirmative snapshot token stays fresh.
-        has_deny = False
-        for deny_query in ("取消", "不允许", "Cancel", "Deny"):
-            state = await _run_cua_tool(
-                "get_window_state",
-                {"pid": pid, "window_id": wid, "include_screenshot": False, "timeout_ms": 4000,
-                 "query": deny_query, "session": _CUA_SESSION},
-            )
-            tree = state.get("tree_markdown") if isinstance(state, dict) else None
-            if isinstance(tree, str) and any(lbl in _MAC_DENY_LABELS for _, lbl in _parse_ax_buttons(tree)):
-                has_deny = True
-                break
-        if not has_deny:
+        state = await _run_cua_tool(
+            "get_window_state",
+            {
+                "pid": pid,
+                "window_id": wid,
+                "include_screenshot": False,
+                "timeout_ms": _MAC_AX_TIMEOUT_MS,
+                "max_elements": _MAC_AX_MAX_ELEMENTS,
+                "query": _MAC_APPROVAL_QUERY,
+                "session": _CUA_SESSION,
+            },
+            timeout=25.0,
+        )
+        snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
+        tree = state.get("tree_markdown") if isinstance(state, dict) else None
+        if not isinstance(snapshot_id, str) or not isinstance(tree, str):
             continue
-
-        # 2. Find the affirmative button in a fresh snapshot and click in background (no focus steal).
-        target_token: str | None = None
-        target_label: str | None = None
-        for affirm_query in ("允许", "Allow"):
-            state = await _run_cua_tool(
-                "get_window_state",
-                {"pid": pid, "window_id": wid, "include_screenshot": False, "timeout_ms": 4000,
-                 "query": affirm_query, "session": _CUA_SESSION},
-            )
-            snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
-            tree = state.get("tree_markdown") if isinstance(state, dict) else None
-            if not isinstance(snapshot_id, str) or not isinstance(tree, str):
-                continue
-            buttons = _parse_ax_buttons(tree)
-            for priority_group in _MAC_AFFIRM_PRIORITY:
-                matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
-                if matches:
-                    row, target_label = matches[-1]
-                    target_token = f"{snapshot_id}:{row}"
-                    break
-            if target_token:
-                break
-        if not target_token or not target_label:
+        found = _find_mac_app_approval_button(tree, snapshot_id)
+        if not found:
             continue
+        target_token, target_label = found
 
         identity = (card.chat_id, card.response_id, card.candidate_id)
         latest = pending_web_task_card(await fetch_task_progress_turn(client, card.chat_id))
