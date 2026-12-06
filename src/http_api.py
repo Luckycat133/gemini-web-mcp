@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -22,6 +23,9 @@ from typing import Any
 import uuid
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
@@ -84,6 +88,7 @@ _PS_FAILURE_THRESHOLD = 2
 _PS_COOLDOWN_SECONDS = 120.0
 _PS_FIRST_CONTENT_TIMEOUT_HYDROGEN = 35.0
 _PS_FIRST_CONTENT_TIMEOUT_PRO = 45.0
+_DEFAULT_PS_MAX_PROMPT_BYTES = 160000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
 _MAX_REFUSAL_RETRIES = 2
@@ -96,10 +101,15 @@ _CANNED_REFUSAL_REPLIES = frozenset({
 _CANNED_REFUSAL_RE = re.compile(
     r"\A(?:"
     r"由于程序代码的局限|"
+    r"我只是一个语言模型|"
+    r"我只会生成文本|"
     r"(?:很)?抱歉[，,]?\s*我(?:无法|不能|没法|帮不了)|"
     r"我(?:无法|不能|没法)(?:提供这方面的帮助|协助|帮助|满足|处理|完成|回答这个问题)|"
     r"出于安全(?:原因|考虑|政策)|"
     r"I(?:'m| am) sorry,?\s*(?:but\s+)?I (?:can['’]t|cannot) (?:help|assist|fulfill|comply|do that)|"
+    r"I(?:'m| am) having a hard time fulfilling your request|"
+    r"I seem to be encountering an error|"
+    r"I encountered an error doing what you asked|"
     r"I (?:can['’]t|cannot) (?:help|assist) with that|"
     r"Sorry,?\s*I (?:can['’]t|cannot) (?:help|assist|do that)"
     r")",
@@ -363,17 +373,60 @@ _stream_process_session = stream_process_session
 _delete_task_metadata = delete_task_metadata
 
 
+def _ps_max_prompt_bytes() -> int:
+    raw = os.environ.get("GEMINI_API_PS_MAX_PROMPT_BYTES", "").strip()
+    if not raw:
+        return _DEFAULT_PS_MAX_PROMPT_BYTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return _DEFAULT_PS_MAX_PROMPT_BYTES
+    return max(0, parsed)
+
+
+def _gateway_api_keys() -> tuple[str, ...]:
+    raw = os.environ.get("GEMINI_GATEWAY_API_KEY", "").strip()
+    if not raw:
+        return ()
+    return tuple(k.strip() for k in raw.split(",") if k.strip())
+
+
+def _cors_origins() -> list[str]:
+    raw = os.environ.get("GEMINI_API_CORS_ORIGINS", "*").strip()
+    if not raw or raw.lower() in {"0", "false", "no", "off", "none"}:
+        return []
+    if raw == "*":
+        return ["*"]
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def gateway_runtime_summary() -> dict[str, Any]:
+    """Return active non-secret gateway configuration for /health and CLI startup banner."""
+    return {
+        "temporary_chat": _temporary_chat_enabled(),
+        "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
+        "process_session_max_prompt_bytes": _ps_max_prompt_bytes(),
+        "auth_required": bool(_gateway_api_keys()),
+        "cors_origins": _cors_origins(),
+    }
+
+
 def _can_use_process_session(
     client: Any,
     model: str,
     thinking_level: str,
     file_paths: list[str],
     existing_meta: tuple[str, ...] | None,
+    *,
+    prompt_bytes: int = 0,
 ) -> bool:
     """Use /v1/processSession for eligible non-Task Gemini 4 Chat turns on real initialized clients."""
     if not process_session_enabled():
         return False
     if model not in process_session_models() or thinking_level not in {"low", "medium", "high"} or file_paths:
+        return False
+    max_bytes = _ps_max_prompt_bytes()
+    if max_bytes > 0 and prompt_bytes > max_bytes:
         return False
     if existing_meta is not None and not is_process_session_metadata(existing_meta):
         return False
@@ -1864,6 +1917,7 @@ async def _execute_gemini_stream(
                         async with store.lock_for(prev_cid):
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
+                            attempt_prompt_bytes = len(attempt_prompt.encode("utf-8"))
                             ps_cooling = existing_meta is None and limiter.is_process_session_cooling_down(model)
                             use_ps_hint = (
                                 not ps_disabled_for_request
@@ -1874,6 +1928,7 @@ async def _execute_gemini_stream(
                                     thinking_level,
                                     file_paths,
                                     existing_meta,
+                                    prompt_bytes=attempt_prompt_bytes,
                                 )
                             )
                             async with limiter.slot(
@@ -1894,6 +1949,7 @@ async def _execute_gemini_stream(
                                         thinking_level,
                                         file_paths,
                                         existing_meta,
+                                        prompt_bytes=attempt_prompt_bytes,
                                     )
                                 )
                                 temporary_turn = bool(
@@ -2280,13 +2336,21 @@ def create_app() -> Starlette:
         return JSONResponse({"status": "ok"})
 
     async def health(_request: Request) -> JSONResponse:
+        from . import client_wrapper
+
+        client = getattr(getattr(client_wrapper, "_client_manager", None), "_client", None)
+        summary = gateway_runtime_summary()
         return JSONResponse({
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
-            "temporary_chat": _temporary_chat_enabled(),
-            "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
+            "client_initialized": bool(client is not None and getattr(client, "_running", False)),
+            "temporary_chat": summary["temporary_chat"],
+            "process_session_models": summary["process_session_models"],
+            "process_session_max_prompt_bytes": summary["process_session_max_prompt_bytes"],
             "process_session_cooldowns": limiter.process_session_cooldowns(),
+            "auth_required": summary["auth_required"],
+            "cors_origins": summary["cors_origins"],
             "prompt_cache_ttl_seconds": int(store.idle_ttl_seconds),
             "sticky_sessions": store.active_count,
             "sticky_chats": store.chat_count,
@@ -2297,6 +2361,17 @@ def create_app() -> Starlette:
 
     async def list_models(_request: Request) -> JSONResponse:
         return JSONResponse({"object": "list", "data": list(_ADVERTISED_MODELS)})
+
+    async def get_model(request: Request) -> JSONResponse:
+        raw_id = str(request.path_params.get("model_id") or "").strip().lower()
+        canonical_base = _MODEL_BASE_ALIASES.get(raw_id)
+        for item in _ADVERTISED_MODELS:
+            if item["id"].lower() == raw_id or (canonical_base and item["id"].lower() == f"gemini-4-{canonical_base}"):
+                return JSONResponse(dict(item))
+        return JSONResponse(
+            {"error": {"type": "invalid_request_error", "message": f"Model '{raw_id}' not found", "code": "model_not_found"}},
+            status_code=404,
+        )
 
     async def quota(_request: Request) -> JSONResponse:
         res = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
@@ -2862,11 +2937,61 @@ def create_app() -> Starlette:
             await limiter.close()
             await store.close()
 
+    class _GatewayAuthMiddleware(BaseHTTPMiddleware):
+        _PUBLIC_PATHS = frozenset({"/health", "/api/hello"})
+
+        async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+            if request.method == "OPTIONS" or request.url.path in self._PUBLIC_PATHS:
+                return await call_next(request)
+            keys = _gateway_api_keys()
+            if not keys:
+                return await call_next(request)
+            candidate = (request.headers.get("x-api-key") or "").strip()
+            if not candidate:
+                auth_header = (request.headers.get("authorization") or "").strip()
+                if auth_header.lower().startswith("bearer "):
+                    candidate = auth_header[7:].strip()
+            if not candidate or not any(hmac.compare_digest(candidate, expected) for expected in keys):
+                return JSONResponse(
+                    {
+                        "error": {
+                            "type": "authentication_error",
+                            "message": "Invalid or missing gateway API key",
+                        }
+                    },
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return await call_next(request)
+
+    middlewares: list[Middleware] = [Middleware(_GatewayAuthMiddleware)]
+    cors_origins = _cors_origins()
+    if cors_origins:
+        middlewares.insert(
+            0,
+            Middleware(
+                CORSMiddleware,
+                allow_origins=cors_origins,
+                allow_methods=["*"],
+                allow_headers=["*"],
+                expose_headers=[
+                    "X-Request-Id",
+                    "X-Gemini-Sticky-Session",
+                    "X-Gemini-Temporary-Chat",
+                    "X-Gemini-Chat-Id",
+                    "X-Gemini-Cache-TTL",
+                    "X-RateLimit-Limit-Requests",
+                    "X-RateLimit-Remaining-Requests",
+                ],
+            ),
+        )
+
     return Starlette(
         routes=[
             Route("/api/hello", hello, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/v1/models", list_models, methods=["GET"]),
+            Route("/v1/models/{model_id:path}", get_model, methods=["GET"]),
             Route("/v1/quota", quota, methods=["GET"]),
             Route("/v1/media/{filename}", get_media, methods=["GET"]),
             Route("/v1/messages/count_tokens", count_tokens, methods=["POST"]),
@@ -2874,5 +2999,6 @@ def create_app() -> Starlette:
             Route("/v1/chat/completions", openai_chat_completions, methods=["POST"]),
             Route("/v1/images/generations", openai_images_generations, methods=["POST"]),
         ],
+        middleware=middlewares,
         lifespan=lifespan,
     )

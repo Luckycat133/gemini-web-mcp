@@ -683,6 +683,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=18090)
     p_serve.add_argument("--log-level", default="info")
+    p_serve.add_argument(
+        "--api-key",
+        default=None,
+        help="Optional Bearer / x-api-key secret for gateway auth (or set GEMINI_GATEWAY_API_KEY).",
+    )
 
     # Task auto-approval sweep
     p_approve = sub.add_parser("approve-tasks", help="Scan and auto-approve pending Gemini Web confirmation cards.")
@@ -750,9 +755,27 @@ def main(argv: list[str] | None = None) -> None:
     load_mcp_env_defaults()
     if args.command == "serve":
         import uvicorn
-        from .http_api import create_app
+        from . import __version__
+        from .http_api import create_app, gateway_runtime_summary
 
+        if args.api_key:
+            os.environ["GEMINI_GATEWAY_API_KEY"] = args.api_key
         init_startup_infrastructure()
+        summary = gateway_runtime_summary()
+        display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+        base_url = f"http://{display_host}:{args.port}"
+        ps_models = ", ".join(summary["process_session_models"]) or "stream_generate only"
+        print(
+            f"gemini-web-api v{__version__} listening on http://{args.host}:{args.port}\n"
+            f"  Anthropic base URL : {base_url}\n"
+            f"  OpenAI base URL    : {base_url}/v1\n"
+            f"  Health / Models    : {base_url}/health  |  {base_url}/v1/models\n"
+            f"  Temporary chat     : {'on' if summary['temporary_chat'] else 'off'}\n"
+            f"  Chat transport     : {ps_models}\n"
+            f"  Gateway auth       : {'required' if summary['auth_required'] else 'open (localhost)'}",
+            file=sys.stderr,
+            flush=True,
+        )
         uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level)
         return
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command

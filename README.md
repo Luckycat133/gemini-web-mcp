@@ -2,15 +2,16 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (v0.25.0 development)</h1>
+<h1 align="center">Gemini Web MCP (v0.25.1)</h1>
 
 <p align="center">
-  An agent-first MCP Python SDK v2 gateway and skills for Gemini Web workflows.
+  An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
 </p>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/dev/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
+  <a href="https://github.com/Luckycat133/gemini-web-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Luckycat133/gemini-web-mcp?color=1F8A70"></a>
+  <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/main/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
 </p>
@@ -19,7 +20,7 @@
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-> **Status: Active Development — Flagship Public Project**
+> **Status: Stable Release (`v0.25.1` on `main`)**
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
 
@@ -27,9 +28,9 @@
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes.
 
-Stable verified releases live on `main` (v0.24.2) and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Stable verified releases live on `main` (`v0.25.1`) and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
-Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen/Neon with automatic Task fallback, 10-minute sticky prompt cache, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
+Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen with opt-in Neon/Carbon and automatic `StreamGenerate` fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
 `ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
 
@@ -53,17 +54,17 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The development branch runtime Skill is `0.25.0`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current stable runtime Skill is `0.25.1`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
 ```
 
-Or install the development branch's copy with the cross-agent `skills` CLI:
+Or install directly from GitHub `main` with the cross-agent `skills` CLI:
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -72,27 +73,56 @@ This runtime skill teaches an agent how to operate the installed tools safely. R
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```
 
 The two roles are intentionally separate: `gemini-web-mcp` is for tool use; `gemini-web-mcp-development` owns implementation, tests, packaging, compatibility, and releases. `.agents/skills` is the single repository source so clients that scan both `.agents` and `.codex` do not discover duplicate names.
 
-Changes listed under **Unreleased** are available from this development branch. Check the public Skill listing for its separately published version.
-
 The runtime skill bundle is released on ClawHub under MIT-0. The MCP server source and the
 repository-development skill remain [AGPL-3.0-only](LICENSE).
+
+## Local Anthropic / OpenAI HTTP Gateway (`gemini-web-cli serve`)
+
+Expose your signed-in Gemini Web session as a local Anthropic (`/v1/messages`) and OpenAI (`/v1/chat/completions`, `/v1/models`, `/v1/images/generations`) API server for Claude Code, Cherry Studio, OpenWebUI, LobeChat, ChatBox, or any OpenAI/Anthropic SDK:
+
+```bash
+uvx --from 'gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  gemini-web-cli serve --host 127.0.0.1 --port 18090
+```
+
+Connect **Claude Code** (Anthropic API):
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:18090 \
+ANTHROPIC_API_KEY=dummy \
+ANTHROPIC_MODEL=gemini-4-neon \
+claude
+```
+
+Connect **OpenAI-compatible clients** (Cherry Studio / OpenWebUI / LobeChat / OpenAI SDK):
+
+- Base URL: `http://127.0.0.1:18090/v1`
+- API Key: any non-empty string (or your configured `GEMINI_GATEWAY_API_KEY`)
+- Models: `gemini-4-hydrogen` (fast pure Chat), `gemini-4-neon` (Pro coding/reasoning), `gemini-4-carbon` (Deep Thinking)
+
+Key optional gateway environment variables:
+- `GEMINI_API_TEMPORARY_CHAT=1` (default `1` — native Temporary Chat keeps personal memory & history clean; set `0` to retain chats)
+- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen` (default `hydrogen` — pure non-Task `/v1/processSession` Chat with automatic `StreamGenerate` fallback; opt into Neon via `hydrogen,neon`)
+- `GEMINI_API_PS_MAX_PROMPT_BYTES=160000` (prompts above this UTF-8 byte limit route straight to `StreamGenerate`)
+- `GEMINI_GATEWAY_API_KEY` (optional Bearer / `x-api-key` secret, or pass `--api-key`, recommended if binding `--host 0.0.0.0`)
+- `GEMINI_API_CORS_ORIGINS=*` (default `*` for browser UIs; set comma-separated origins or `off`)
 
 ## Install The MCP Server
 
 One-command, credential-free proof (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
 ```
 
-This installs into an isolated environment, starts `gemini-mcp-function`, verifies its six-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. It forwards no Gemini Cookies and makes no Gemini request. Replace the branch after `@` with a reviewed commit SHA for an immutable install.
+This installs into an isolated environment, starts `gemini-mcp-function`, verifies its six-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. It forwards no Gemini Cookies and makes no Gemini request. Replace `@main` with a release tag (such as `@v0.25.1`) or reviewed commit SHA for an immutable install.
 
 Desktop MCP client configuration for automatic Cookie discovery from an authorized, signed-in Chrome profile. The `all` extra includes browser access, image verification, and Task browser dependencies:
 
@@ -103,7 +133,7 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main",
         "gemini-mcp-function"
       ]
     }
@@ -114,7 +144,7 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
 For local development from source:
 
 ```bash
-git clone --branch codex/gemini-tools-polish-20261101 https://github.com/Luckycat133/gemini-web-mcp.git
+git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
 python -m venv .venv
 . .venv/bin/activate

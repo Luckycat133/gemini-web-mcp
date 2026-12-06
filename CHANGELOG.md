@@ -9,6 +9,24 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-06
+
+### Added
+
+- HTTP gateway shareability & OpenAI/Anthropic ecosystem parity in `src/http_api.py` and `src/cli.py`: default CORS middleware (`GEMINI_API_CORS_ORIGINS`, default `*`, set `off` to disable) with exposed gateway headers for browser UIs (Cherry Studio, OpenWebUI, LobeChat, ChatBox), single-model lookup endpoint `GET /v1/models/{model_id}` (supporting both canonical IDs and short aliases), optional Bearer / `x-api-key` authentication via `GEMINI_GATEWAY_API_KEY` or `gemini-web-cli serve --api-key` (constant-time `hmac.compare_digest`, leaving `/health`, `/api/hello`, and `OPTIONS` accessible and zero-config when unset), enriched `/health` diagnostics (`client_initialized`, `process_session_max_prompt_bytes`, `auth_required`, `cors_origins`), and a copy-pasteable startup banner on `gemini-web-cli serve`.
+- Configurable `/v1/processSession` inline prompt byte cap (`GEMINI_API_PS_MAX_PROMPT_BYTES`, default `160000`, `0` disables) so oversized prompts route straight to `StreamGenerate` without wasting a roundtrip.
+- Ready-to-copy Local Anthropic / OpenAI HTTP Gateway quickstart sections in both `README.md` and `README.zh-CN.md`.
+
+### Changed
+
+- Narrowed default `/v1/processSession` Chat routing (`_DEFAULT_PS_MODELS`) to empirically verified `hydrogen` (tested stable up to `150 KB` in 5–7s), routing `neon` and `carbon` directly to `StreamGenerate` (`temporary=True` + `delete_task_metadata` cleanup) by default while keeping `neon`/`carbon` `/v1/processSession` opt-in via `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon[,carbon]`.
+- Promoted canonical source-install references (`CANONICAL_GIT_SOURCE` in `scripts/release_metadata.py`, `README.md`, `README.zh-CN.md`, `docs/`, `examples/clients/`, and `.agents/skills/`) from the legacy `@codex/gemini-tools-polish-20261101` development branch to stable `@main` and removed stale "development / 开发版" labels.
+
+### Fixed
+
+- Expanded `_CANNED_REFUSAL_RE` in `src/http_api.py` to catch newly observed Google localized canned error replies (`"I'm having a hard time fulfilling your request..."`, `"我只是一个语言模型..."`, `"我只会生成文本..."`, `"I seem to be encountering an error..."`, `"I encountered an error doing what you asked..."`) before emission so retries and `StreamGenerate` fallback trigger cleanly instead of leaking generic error prose.
+- Made `/health` read client initialization status without triggering side-effect browser cookie discovery when started unauthenticated.
+
 ## [0.25.0] - 2026-12-06
 
 ### Added

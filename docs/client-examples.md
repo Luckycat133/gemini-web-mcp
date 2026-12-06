@@ -1,13 +1,13 @@
 # Client installation and verified onboarding
 
-These examples use the [development branch from PR #39](source-update-integration.md) through `uvx`, which creates an isolated tool environment. For an immutable install, replace the branch after `@` with a reviewed commit SHA. The published 0.2.2 release uses different server entrypoints and account schemas.
+These examples install the stable `main` branch through `uvx`, which creates an isolated tool environment. For an immutable install, replace `@main` with a release tag (such as `@v0.25.1`) or a reviewed commit SHA. The legacy 0.2.2 release uses different server entrypoints and account schemas.
 
 ## One-command offline proof
 
 With uv installed, run this command to start `gemini-mcp-function` from the development source, check its six-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. [uv installation](https://docs.astral.sh/uv/)
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
 ```
 
 The command removes Gemini Cookie variables from the child process and makes no Gemini request. Check for `mode=offline`, `credentials_accessed=false`, `profile=function`, `enabled_tools=6`, and `text_tool=gemini_ask`.
@@ -21,7 +21,7 @@ For browser discovery, install the browser dependencies too. A full desktop entr
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101", "gemini-mcp-function"]
+  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-mcp-function"]
 }
 ```
 
@@ -59,7 +59,7 @@ For explicitly requested account management, configure a separate server entry. 
   "mcpServers": {
     "gemini-account": {
       "command": "uvx",
-      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101", "gemini-mcp-account"]
+      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-mcp-account"]
     }
   }
 }
@@ -76,7 +76,7 @@ The older `gemini-mcp-assist` and `gemini-mcp-skill-server` entrypoints remain c
 Live examples require the flag as well as Cookie configuration. Text uses the function assistance tool:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 \
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
   gemini-mcp-onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
@@ -86,7 +86,7 @@ The image example installs the image-verification extra, starts the function sur
 
 ```bash
 uvx \
-  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101' \
+  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
   gemini-mcp-onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \
@@ -113,7 +113,7 @@ Install the runtime workflow skill when an agent should operate the MCP tools:
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -122,7 +122,7 @@ Contributors changing this repository should install the separate development wo
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```

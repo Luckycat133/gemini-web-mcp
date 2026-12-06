@@ -37,13 +37,13 @@ def test_sapisidhash_and_api_key_extraction():
 
 def test_process_session_models_default_and_override(monkeypatch):
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
-    assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
+    assert ps.process_session_models() == frozenset({"hydrogen"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon,carbon,unknown")
     assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon"})
 
-    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
-    assert ps.process_session_models() == frozenset({"hydrogen"})
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
 
 
 def test_init_frame_temporary_and_continuation_encoding():
@@ -253,17 +253,30 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r2b.json()["content"][0]["text"] == "REMEMBERED_8842"
         assert ps_calls[-1]["temporary"] is True
 
-        # 2b. Neon -> ALSO routes via non-Task /v1/processSession with native temporary=True
+        # 2b. Neon -> routes directly to StreamGenerate by default, or via /v1/processSession when opted in
+        r2n_default = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "Neon default stream_generate"}],
+        })
+        assert r2n_default.status_code == 200
+        assert r2n_default.json()["content"][0]["text"] == "SG_FALLBACK_OK"
+        assert r2n_default.headers["X-Gemini-Temporary-Chat"] == "1"
+        assert sg_calls[-1]["temporary"] is True
+        assert len(sg_calls) == 1
+
+        monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
         r2n = tc.post("/v1/messages", json={
             "model": "gemini-4-neon",
             "max_tokens": 256,
-            "messages": [{"role": "user", "content": "Neon non-task chat"}],
+            "messages": [{"role": "user", "content": "Neon opt-in non-task chat"}],
         })
         assert r2n.status_code == 200
         assert r2n.json()["content"][0]["text"] == "OK_T1"
         assert r2n.headers["X-Gemini-Temporary-Chat"] == "1"
         assert ps_calls[-1]["model"] == "neon"
         assert ps_calls[-1]["temporary"] is True
+        monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
 
         # 3. Carbon -> routes directly to StreamGenerate with native temporary=True
         r3 = tc.post("/v1/chat/completions", json={
@@ -274,13 +287,14 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r3.status_code == 200
         assert r3.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
         assert sg_calls[-1]["temporary"] is True
-        assert len(sg_calls) == 1
+        assert len(sg_calls) == 2
 
         # /health reports process_session_models and process_session_cooldowns
         r_health = tc.get("/health")
         assert r_health.status_code == 200
-        assert r_health.json()["process_session_models"] == ["hydrogen", "neon"]
+        assert r_health.json()["process_session_models"] == ["hydrogen"]
         assert r_health.json()["process_session_cooldowns"] == {}
+        assert r_health.json()["process_session_max_prompt_bytes"] == http_api._DEFAULT_PS_MAX_PROMPT_BYTES
 
         # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
         fail_next_ps = True
@@ -291,7 +305,7 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         })
         assert r4.status_code == 200
         assert r4.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
-        assert len(sg_calls) == 2
+        assert len(sg_calls) == 3
 
 
 def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, tmp_path):
@@ -314,6 +328,7 @@ def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, 
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
     ps_attempts = 0
     sg_attempts = 0
 

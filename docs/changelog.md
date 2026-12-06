@@ -6,6 +6,22 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-06
+
+### Added
+
+- HTTP gateway shareability in `src/http_api.py` and `src/cli.py`: default CORS (`GEMINI_API_CORS_ORIGINS=*`), `GET /v1/models/{model_id}`, optional `GEMINI_GATEWAY_API_KEY` / `--api-key` Bearer & `x-api-key` auth, enriched `/health` metadata (`client_initialized`, `process_session_max_prompt_bytes`, `auth_required`, `cors_origins`), `GEMINI_API_PS_MAX_PROMPT_BYTES` (default `160000`), and a `gemini-web-cli serve` startup summary banner.
+- Copy-pasteable Local Anthropic / OpenAI HTTP Gateway quickstart sections in `README.md` and `README.zh-CN.md`.
+
+### Changed
+
+- Narrowed default `/v1/processSession` Chat routing to `hydrogen` (empirically verified up to `150 KB`) while routing `neon` and `carbon` directly to `StreamGenerate` (`temporary=True` + `delete_task_metadata`) by default; `neon`/`carbon` remain opt-in via `GEMINI_API_PROCESS_SESSION_MODELS`.
+- Promoted canonical source-install references across `scripts/release_metadata.py`, `README.md`, `README.zh-CN.md`, `docs/`, `examples/clients/`, and `.agents/skills/` from `@codex/gemini-tools-polish-20261101` to stable `@main`.
+
+### Fixed
+
+- Expanded `_CANNED_REFUSAL_RE` in `src/http_api.py` to catch newly observed EN/ZH Google canned error replies before emission and ensured `/health` inspects client readiness without triggering cookie discovery side effects.
+
 ## [0.25.0] - 2026-12-06
 
 ### Added

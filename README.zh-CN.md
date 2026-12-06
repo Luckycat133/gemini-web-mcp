@@ -2,11 +2,12 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (v0.25.0 开发版)</h1>
+<h1 align="center">Gemini Web MCP Server (v0.25.1)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/dev/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
+  <a href="https://github.com/Luckycat133/gemini-web-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Luckycat133/gemini-web-mcp?color=1F8A70"></a>
+  <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/main/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
 </p>
@@ -33,9 +34,9 @@
 
 ## ✨ 主要功能
 
-本文安装示例使用 [PR #39](https://github.com/Luckycat133/gemini-web-mcp/pull/39) 的开发分支。已发布的[0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0)仍同时保留旧版与新版入口，与本分支存在差异；较早的[0.2.2接口与存储历史](docs/version-history.md#022---2026-10-25)继续保留。切换已有安装前请先阅读[源码集成说明](docs/source-update-integration.md)。
+稳定版本发布在 `main` 分支（当前 `v0.25.1`），日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
-统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`/`Neon` 优先纯 Chat `/v1/processSession` 通道并自动 Task 兜底、10 分钟滑动粘性提示词缓存与并发排队控制）。
+统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen` 优先纯 Chat `/v1/processSession` 通道并自动 `StreamGenerate` 兜底、`Neon`/`Carbon` 支持直走稳定 `StreamGenerate` 或环境变量可选 Chat、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
 `ask-gemini` 支持纯文本、多模态 `inputs`（图片/文件/URL/文本）及基于 Notebook 来源的聊天；`run-task` 启动后台 Task（默认自动批准交互式确认卡片）。长耗时工具均支持通过 MCP `notifications/progress` 上报等待进度，并在等待超时后返回可恢复的 `operation_id`，通过 `get-operation` 无重复重发地查询状态与完整产物。`check-quota` 直接调用 `GET_USAGE_INFO` 返回 5 小时与每周额度剩余/总量、百分比与重置时间。
 
@@ -95,7 +96,7 @@
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
 - 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库运行时 Skill 版本为 `0.21.0`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库运行时 Skill 版本为 `0.25.1`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -103,7 +104,39 @@
 
 ClawHub 上的运行 skill 包按 MIT-0 分发；MCP 服务器源码和仓库开发 skill 继续使用
 [AGPL-3.0-only](LICENSE)。
-当前开发分支包含 `Unreleased` 的改动；公开 Skill 的版本以发布列表为准。
+
+---
+
+## 🌐 本地 Anthropic / OpenAI HTTP 网关（`gemini-web-cli serve`）
+
+一行命令把已登录的 Chrome Gemini Web 会话暴露成标准 Anthropic（`/v1/messages`）与 OpenAI（`/v1/chat/completions`、`/v1/models`、`/v1/images/generations`）本地接口，直接接入 Claude Code、Cherry Studio、OpenWebUI、LobeChat、ChatBox 或各类 SDK：
+
+```bash
+uvx --from 'gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  gemini-web-cli serve --host 127.0.0.1 --port 18090
+```
+
+接入 **Claude Code**（Anthropic 协议）：
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:18090 \
+ANTHROPIC_API_KEY=dummy \
+ANTHROPIC_MODEL=gemini-4-neon \
+claude
+```
+
+接入 **OpenAI 兼容客户端**（Cherry Studio / OpenWebUI / LobeChat / ChatBox / OpenAI SDK）：
+
+- 接口地址（Base URL）：`http://127.0.0.1:18090/v1`
+- API Key：任意非空字符串（若配置了 `GEMINI_GATEWAY_API_KEY` 则填对应密钥）
+- 可用模型：`gemini-4-hydrogen`（快速纯 Chat）、`gemini-4-neon`（Pro 编程与推理）、`gemini-4-carbon`（深度思考）
+
+常用网关环境变量：
+- `GEMINI_API_TEMPORARY_CHAT=1`（默认 `1`，原生临时对话，不污染个人历史与记忆；设 `0` 可保留记录）
+- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen`（默认 `hydrogen` 走纯 Chat `/v1/processSession` 并自动回退 `StreamGenerate`；如需让 Neon 也优先走 Chat 可设为 `hydrogen,neon`）
+- `GEMINI_API_PS_MAX_PROMPT_BYTES=160000`（超过该 UTF-8 字节阈值的超长提示词直走 `StreamGenerate`）
+- `GEMINI_GATEWAY_API_KEY`（可选网关访问密钥，或启动时传 `--api-key`，监听 `0.0.0.0` 对局域网/公网开放时建议配置）
+- `GEMINI_API_CORS_ORIGINS=*`（默认 `*`，浏览器端 Web UI 开箱即用；可设逗号分隔域名或 `off`）
 
 ---
 
@@ -114,10 +147,10 @@ ClawHub 上的运行 skill 包按 MIT-0 分发；MCP 服务器源码和仓库开
 安装 [uv](https://docs.astral.sh/uv/) 后运行：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
 ```
 
-这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@` 后的分支名换成已审核的 commit SHA。
+这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.1`）或已审核的 commit SHA。
 
 ### 1. 使用已有 Chrome 会话
 
@@ -137,7 +170,7 @@ Chrome 已登录 [Gemini](https://gemini.google.com) 时，使用下面带 `[all
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101",
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main",
         "gemini-web-mcp"
       ]
     }
@@ -151,7 +184,7 @@ Codex、Claude Desktop、Claude Code 和 VS Code 的完整可复制配置见
 ### 3. 从源码开发（可选）
 
 ```bash
-git clone --branch codex/gemini-tools-polish-20261101 https://github.com/Luckycat133/gemini-web-mcp.git
+git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
 python -m venv .venv
 . .venv/bin/activate
@@ -395,7 +428,7 @@ Gemini Web `学习辅导` 输入模式。
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -404,7 +437,7 @@ npx --yes skills@1.5.21 add \
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#main" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```
