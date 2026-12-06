@@ -1394,6 +1394,37 @@ def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp
         assert r.json()["error"]["type"] == "rate_limit_error"
         assert "c_orphan_1095" in deleted
 
+        # Streaming SSE also emits proper rate_limit_error (not generic api_error)
+        r_sse = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert r_sse.status_code == 200
+        assert '"type": "rate_limit_error"' in r_sse.text
+
+
+def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldown():
+    fake_client = SimpleNamespace(_running=True, build_label="boq_test")
+    assert http_api._can_use_process_session(fake_client, "hydrogen", "high", [], None) is True
+    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is False
+
+    async def _run():
+        import pytest
+
+        limiter = http_api._ConcurrencyLimiter(max_concurrent=2, max_queued=4, queue_timeout=2.0)
+        limiter.note_stream_generate_1095(cooldown_seconds=5.0)
+        with pytest.raises(http_api._StreamGenerateRateLimitedError):
+            async with limiter.slot(model="hydrogen", serialized=True):
+                pass
+        # Non-serialized processSession slot is unaffected by StreamGenerate cooldown!
+        async with limiter.slot(model="hydrogen", serialized=False) as sid:
+            assert sid in (0, 1)
+        assert limiter.snapshot()["active"] == 0
+        assert limiter.snapshot()["queued"] == 0
+
+    asyncio.run(_run())
+
 
 
 

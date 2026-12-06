@@ -311,7 +311,7 @@ class StickyChatStore:
                 self._entries.pop(key, None)
             self._cid_counts.pop(cid, None)
             self._cid_locks.pop(cid, None)
-        await _cleanup_chat_ids([cid])
+        await _cleanup_chat_ids([cid], retry_delay=1.5)
 
     async def close(self) -> None:
         async with self._guard:
@@ -365,7 +365,7 @@ def _can_use_process_session(
     """Use /v1/processSession for eligible non-Task Hydrogen turns on real initialized clients."""
     if not process_session_enabled():
         return False
-    if model != "hydrogen" or thinking_level not in {"low", "medium"} or file_paths:
+    if model != "hydrogen" or thinking_level not in {"low", "medium", "high"} or file_paths:
         return False
     if existing_meta is not None and not is_process_session_metadata(existing_meta):
         return False
@@ -681,7 +681,7 @@ class _StreamGenerateRateLimitedError(RuntimeError):
 
 
 class _ConcurrencyLimiter:
-    """Bounded concurrency + bounded FIFO queue + per-slot isolated GeminiClient pool."""
+    """Bounded concurrency + FIFO queue + single-flight StreamGenerate lane."""
 
     def __init__(
         self,
@@ -697,7 +697,6 @@ class _ConcurrencyLimiter:
         for slot_id in range(self.max_concurrent):
             self._slot_queue.put_nowait(slot_id)
         self._heavy_model_sem = asyncio.Semaphore(1)
-        self._extra_clients: dict[int, Any] = {}
         self._sg_1095_cooldown_until = 0.0
         self._active = 0
         self._queued = 0
@@ -721,65 +720,34 @@ class _ConcurrencyLimiter:
         if self._queued > 0:
             self._queued -= 1
 
-    async def acquire_slot_client(self, slot_id: int, *, reset: bool = False) -> Any:
-        """Return an isolated GeminiClient for slot_id so watchdog/close on one stream never kills another."""
-        if slot_id == 0:
-            if reset:
-                with suppress(Exception):
-                    await recover_client_connection(refresh_browser_cookie=False)
-            return await initialize_client()
-
-        client = self._extra_clients.get(slot_id)
-        if reset and client is not None:
+    async def acquire_slot_client(self, _slot_id: int, *, reset: bool = False) -> Any:
+        """Return the active GeminiClient; StreamGenerate is single-flight while processSession isolates its own HTTP session."""
+        if reset:
             with suppress(Exception):
-                await client.close()
-            self._extra_clients.pop(slot_id, None)
-            client = None
-
-        if client is not None and getattr(client, "_running", False):
-            return client
-
-        if client is not None:
-            with suppress(Exception):
-                await client.close()
-            self._extra_clients.pop(slot_id, None)
-
-        base = await initialize_client()
-        if type(base).__name__ != "ThinkingLevelGeminiClient":
-            return base
-
-        from .thinking_client import ThinkingLevelGeminiClient
-
-        cookies = dict(getattr(base, "cookies", {}) or {})
-        psid = cookies.get("__Secure-1PSID") or os.environ.get("GEMINI_PSID", "")
-        psidts = cookies.get("__Secure-1PSIDTS") or os.environ.get("GEMINI_PSIDTS", "")
-        proxy = getattr(base, "proxy", None)
-        isolated = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
-        if cookies:
-            isolated.cookies = dict(cookies)
-        await isolated.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False)
-        self._extra_clients[slot_id] = isolated
-        return isolated
+                await recover_client_connection(refresh_browser_cookie=False)
+        return await initialize_client()
 
     async def close(self) -> None:
-        clients = list(self._extra_clients.values())
-        self._extra_clients.clear()
-        for client in clients:
-            with suppress(Exception):
-                await client.close()
+        return None
 
     @asynccontextmanager
-    async def slot(self, *, reserved: bool = False, model: str | None = None) -> AsyncIterator[int]:
+    async def slot(
+        self,
+        *,
+        reserved: bool = False,
+        model: str | None = None,
+        serialized: bool | None = None,
+    ) -> AsyncIterator[int]:
         if not reserved:
             self.reserve()
-        # Google rejects concurrent in-flight StreamGenerate calls on neon/carbon with error 1095,
-        # while hydrogen (processSession) runs safely in parallel in the remaining slot.
-        need_heavy = bool(model and model in _SERIALIZED_STREAM_MODELS)
+        # Google rejects concurrent in-flight StreamGenerate calls with error 1095,
+        # while /v1/processSession (Hydrogen) runs safely in parallel in the remaining slot.
+        need_serial = serialized if serialized is not None else bool(model and model in _SERIALIZED_STREAM_MODELS)
         heavy_acquired = False
         slot_id: int | None = None
         deadline = (time.monotonic() + self.queue_timeout) if self.queue_timeout > 0 else None
         try:
-            if need_heavy:
+            if need_serial:
                 if deadline is not None:
                     await asyncio.wait_for(
                         self._heavy_model_sem.acquire(),
@@ -788,6 +756,9 @@ class _ConcurrencyLimiter:
                 else:
                     await self._heavy_model_sem.acquire()
                 heavy_acquired = True
+                cooldown_rem = self.stream_generate_cooldown_remaining()
+                if cooldown_rem > 0:
+                    raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
             if deadline is not None:
                 slot_id = await asyncio.wait_for(
                     self._slot_queue.get(),
@@ -1739,7 +1710,7 @@ async def _execute_gemini_stream(
                         await store.evict_chat(evict_target)
                         targets = [t for t in targets if t != evict_target]
                     if targets:
-                        await _cleanup_chat_ids(targets)
+                        await _cleanup_chat_ids(targets, retry_delay=1.5)
 
                 def _flush_provisional() -> list[tuple[str, Any]]:
                     nonlocal provisional_mode, downstream_emitted
@@ -1781,8 +1752,19 @@ async def _execute_gemini_stream(
                         async with store.lock_for(prev_cid):
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
-                            async with limiter.slot(reserved=use_reserved, model=model) as slot_id:
-                                if slot_id > 0 or not getattr(client, "_running", True):
+                            use_ps_hint = not ps_disabled_for_request and _can_use_process_session(
+                                client,
+                                model,
+                                thinking_level,
+                                file_paths,
+                                existing_meta,
+                            )
+                            async with limiter.slot(
+                                reserved=use_reserved,
+                                model=model,
+                                serialized=not use_ps_hint,
+                            ) as slot_id:
+                                if not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
                                 use_ps = not ps_disabled_for_request and _can_use_process_session(
                                     client,
@@ -2383,7 +2365,8 @@ def create_app() -> Starlette:
                     })
                     yield _anthropic_sse("message_stop", {"type": "message_stop"})
                 except Exception as err:
-                    yield _anthropic_sse("error", {"type": "error", "error": {"type": "api_error", "message": str(err)}})
+                    _code, err_type, msg, _hdrs = _api_error_response_parts(err, anthropic=True)
+                    yield _anthropic_sse("error", {"type": "error", "error": {"type": err_type, "message": msg}})
 
             return StreamingResponse(sse_gen(), media_type="text/event-stream", headers=headers)
 
@@ -2570,7 +2553,8 @@ def create_app() -> Starlette:
                         })
                     yield _openai_sse("[DONE]")
                 except Exception as err:
-                    yield _openai_sse({"error": {"message": str(err), "type": "api_error"}})
+                    _code, err_type, msg, _hdrs = _api_error_response_parts(err, anthropic=False)
+                    yield _openai_sse({"error": {"message": msg, "type": err_type}})
                     yield _openai_sse("[DONE]")
 
             return StreamingResponse(oai_sse(), media_type="text/event-stream", headers=headers)
@@ -2632,8 +2616,8 @@ def create_app() -> Starlette:
         base_url = str(request.base_url).rstrip("/")
         try:
             client = await initialize_client()
-            async with limiter.slot(model=model) as slot_id:
-                if slot_id > 0 or not getattr(client, "_running", True):
+            async with limiter.slot(model=model, serialized=True) as slot_id:
+                if not getattr(client, "_running", True):
                     client = await limiter.acquire_slot_client(slot_id)
                 chat = client.start_chat(model=model)
                 response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
@@ -2643,7 +2627,7 @@ def create_app() -> Starlette:
         saved = await _save_generated_images(response, client, media_dir, base_url)
         cid = extract_remote_chat_id(response)
         if cid:
-            await _cleanup_chat_ids([cid])
+            await _cleanup_chat_ids([cid], retry_delay=1.5)
         if not saved:
             return JSONResponse({"error": {"message": getattr(response, "text", None) or "No image generated"}}, status_code=502)
         items: list[dict[str, str]] = []
