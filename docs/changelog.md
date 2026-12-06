@@ -6,6 +6,19 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-06
+
+### Added
+
+- Local Anthropic/OpenAI-compatible HTTP API gateway (`gemini-web-cli serve`) with native Gemini Web Temporary Chat enabled by default (`GEMINI_API_TEMPORARY_CHAT=1`, per-request `X-Gemini-Temporary: 0/1` override), 10-minute sliding prompt-cache sticky sessions (`600s` TTL, Anthropic/OpenAI cache token reporting), bounded concurrency + queue backpressure (`529 overloaded_error` / `429 rate_limit_error`), client `<tool_call>` XML bridge, media `/v1/media/{filename}` serving, SSE keepalives, and client warmup.
+- Native Gemini Web `/v1/processSession` (WebChannel `VER=8` + Protobuf) streaming transport with `SAPISIDHASH` auth + `X-Server-Token` (`PI9WOb`) extraction, non-Task `4 Hydrogen` and `4 Neon` Chat routing (`GEMINI_API_PROCESS_SESSION_MODELS`), WebChannel `AID` 60s long-poll reconnect, `first_content_timeout` stall watchdog (`35s`/`45s`), 1-try pre-emission fallback to `StreamGenerate` with per-model adaptive circuit-breaker (`120s` cooldown), multi-turn `field 72` continuation, and active remote cleanup.
+- Background Task confirmation auto-approval (`gemini-web-cli approve-tasks [--watch]` and inside `gemini-web-cli serve`), including recursive subagent Task discovery, on-demand background `Gemini.app` `AXPress` for macOS local-machine cards, stdio watcher yielding to local `18090` gateway, and exponential rate-limit backoff.
+- macOS Safari cookie fallback discovery, `launchd` TCC verified-session cache preservation, direct `starlette`/`uvicorn` dependency contracts, parent-death stdio orphan auto-exit, and automated local release deploy/pruning in `scripts/update_local_mcp.py`.
+
+### Fixed
+
+- Hardened `StreamGenerate` `1095` resilience: bounded inline prompt compaction (`180 KB` / `130 KB` on retry) on Neon/Carbon, single-flight Pro/`StreamGenerate` serialization with parallel Hydrogen slot 2, serialized `_reinit_lock` preventing duplicate `client.init()` storms, `4s` in-lane pacing + `20s` `429` cooldown on persistent `1095`, model-aware timeouts, positional-safe `[cid, rid, rcid]` sticky metadata normalization, pre-emission retries on transient transport errors/refusals, and Task-aware `http_api:*` remote cleanup preserving single-dispatch MCP Task fencing.
+
 ## [0.24.10] - 2026-11-29
 
 ### Fixed
