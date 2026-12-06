@@ -44,7 +44,7 @@ from .client_wrapper import (
     recover_client_connection,
     schedule_remote_chat_cleanup,
 )
-from .constants import is_generation_failure_reply
+from .constants import is_generation_failure_reply, is_research_refusal_reply
 from .domain.results import DomainErrorCode, classify_exception
 from .services.cleanup_scope import observe_cleanup_frames
 from .services.process_session_transport import (
@@ -69,13 +69,26 @@ _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _LATEST_INLINE_MAX_BYTES = 12000
-_PROVISIONAL_BUFFER_MAX_CHARS = 96
+_PROVISIONAL_BUFFER_MAX_CHARS = 160
+_MAX_REFUSAL_RETRIES = 2
 _CANNED_REFUSAL_REPLIES = frozenset({
     "由于程序代码的局限，我没法办到。",
     "由于程序代码的局限，我没法办到",
     "由于程序代码的局限，我无法提供这方面的帮助。",
     "由于程序代码的局限，我无法提供这方面的帮助",
 })
+_CANNED_REFUSAL_RE = re.compile(
+    r"\A(?:"
+    r"由于程序代码的局限|"
+    r"(?:很)?抱歉[，,]?\s*我(?:无法|不能|没法|帮不了)|"
+    r"我(?:无法|不能|没法)(?:提供这方面的帮助|协助|帮助|满足|处理|完成|回答这个问题)|"
+    r"出于安全(?:原因|考虑|政策)|"
+    r"I(?:'m| am) sorry,?\s*(?:but\s+)?I (?:can['’]t|cannot) (?:help|assist|fulfill|comply|do that)|"
+    r"I (?:can['’]t|cannot) (?:help|assist) with that|"
+    r"Sorry,?\s*I (?:can['’]t|cannot) (?:help|assist|do that)"
+    r")",
+    re.IGNORECASE,
+)
 _SAFE_MEDIA_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _DATA_URI_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.DOTALL)
 
@@ -500,7 +513,12 @@ def _is_retryable_canned_refusal(text: str) -> bool:
     normalized = " ".join(text.split()).strip()
     if not normalized:
         return False
-    return normalized in _CANNED_REFUSAL_REPLIES or is_generation_failure_reply(normalized)
+    return (
+        normalized in _CANNED_REFUSAL_REPLIES
+        or is_generation_failure_reply(normalized)
+        or is_research_refusal_reply(normalized)
+        or (len(normalized) <= _PROVISIONAL_BUFFER_MAX_CHARS and bool(_CANNED_REFUSAL_RE.match(normalized)))
+    )
 
 
 def _extract_latest_user_text(messages: list[_PreparedMessage]) -> str:
@@ -1346,6 +1364,7 @@ async def _execute_gemini_stream(
         downstream_emitted = False
         auth_refreshed = False
         stability_retried = False
+        refusal_retries = 0
         ps_disabled_for_request = False
         used_process_session = False
         used_temporary = False
@@ -1380,7 +1399,7 @@ async def _execute_gemini_stream(
                 final_response = None
                 observed_meta = []
                 active_chat = None
-                provisional_mode = not downstream_emitted and not stability_retried
+                provisional_mode = not downstream_emitted and (not stability_retried or refusal_retries < _MAX_REFUSAL_RETRIES)
                 provisional_events: list[tuple[str, Any]] = []
                 provisional_chars = 0
 
@@ -1535,13 +1554,15 @@ async def _execute_gemini_stream(
                                     if (
                                         provisional_mode
                                         and not downstream_emitted
-                                        and not stability_retried
+                                        and refusal_retries < _MAX_REFUSAL_RETRIES
                                         and not tool_calls
                                         and not saved_images
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
+                                        refusal_retries += 1
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=canned_refusal endpoint=%s model=%s transport=%s",
+                                            "Retrying Gemini Web request before emission reason=canned_refusal attempt=%d endpoint=%s model=%s transport=%s",
+                                            refusal_retries,
                                             endpoint,
                                             model,
                                             "process_session" if use_ps else "stream_generate",
@@ -1551,7 +1572,6 @@ async def _execute_gemini_stream(
                                         final_response = None
                                         if use_ps:
                                             ps_disabled_for_request = True
-                                        stability_retried = True
                                         retry_requested = True
                                         retry_fresh = True
                                     else:

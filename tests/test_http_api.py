@@ -575,7 +575,7 @@ def test_generation_failure_reply_rejected_and_not_cached_in_sticky_store(monkey
         assert "event: message_stop" not in r_stream.text
         assert tc.get("/health").json()["sticky_chats"] == 0
 
-    assert set(deleted) == {"c_poison_1"} and len(deleted) == 4
+    assert set(deleted) == {"c_poison_1"} and len(deleted) == 6
 
 
 def test_thinking_client_scoped_bounded_timeout(monkeypatch):
@@ -886,3 +886,19 @@ def test_is_retryable_upstream_error_classifies_transient_curl_and_sticky_400():
         UsageLimitExceededError("limit reached"),
         has_sticky_meta=True,
     ) is False
+
+
+def test_is_retryable_canned_refusal_matches_common_short_cn_en_refusals():
+    for sample in (
+        "由于程序代码的局限，我没法办到。",
+        "我是一个语言模型，在这方面帮不上忙。",
+        "抱歉，我无法协助完成这个请求。",
+        "I'm sorry, I can't assist with that.",
+        "I'm just a language model, so I can't help you with that.",
+        "I can't help with that.",
+    ):
+        assert http_api._is_retryable_canned_refusal(sample) is True
+
+    # Genuine substantive reply that merely starts apologetically or is long must not retry.
+    assert http_api._is_retryable_canned_refusal("抱歉，我无法复现该 bug，原因如下：" + "a" * 200) is False
+    assert http_api._is_retryable_canned_refusal("OK-1") is False
