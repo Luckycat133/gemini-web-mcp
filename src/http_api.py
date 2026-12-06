@@ -67,7 +67,8 @@ _STICKY_IDLE_TTL_SECONDS = 600.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
 _DEFAULT_MAX_CONCURRENCY = 2
 _DEFAULT_MAX_QUEUE = 8
-_DEFAULT_QUEUE_TIMEOUT_SECONDS = 30.0
+_DEFAULT_QUEUE_TIMEOUT_SECONDS = 120.0
+_SERIALIZED_STREAM_MODELS = frozenset({"neon", "carbon"})
 _SWEEP_INTERVAL_SECONDS = 30.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
@@ -672,6 +673,7 @@ class _ConcurrencyLimiter:
         self._slot_queue: asyncio.Queue[int] = asyncio.Queue()
         for slot_id in range(self.max_concurrent):
             self._slot_queue.put_nowait(slot_id)
+        self._heavy_model_sem = asyncio.Semaphore(1)
         self._extra_clients: dict[int, Any] = {}
         self._active = 0
         self._queued = 0
@@ -736,13 +738,30 @@ class _ConcurrencyLimiter:
                 await client.close()
 
     @asynccontextmanager
-    async def slot(self, *, reserved: bool = False) -> AsyncIterator[int]:
+    async def slot(self, *, reserved: bool = False, model: str | None = None) -> AsyncIterator[int]:
         if not reserved:
             self.reserve()
+        # Google rejects concurrent in-flight StreamGenerate calls on neon/carbon with error 1095,
+        # while hydrogen (processSession) runs safely in parallel in the remaining slot.
+        need_heavy = bool(model and model in _SERIALIZED_STREAM_MODELS)
+        heavy_acquired = False
         slot_id: int | None = None
+        deadline = (time.monotonic() + self.queue_timeout) if self.queue_timeout > 0 else None
         try:
-            if self.queue_timeout > 0:
-                slot_id = await asyncio.wait_for(self._slot_queue.get(), timeout=self.queue_timeout)
+            if need_heavy:
+                if deadline is not None:
+                    await asyncio.wait_for(
+                        self._heavy_model_sem.acquire(),
+                        timeout=max(0.001, deadline - time.monotonic()),
+                    )
+                else:
+                    await self._heavy_model_sem.acquire()
+                heavy_acquired = True
+            if deadline is not None:
+                slot_id = await asyncio.wait_for(
+                    self._slot_queue.get(),
+                    timeout=max(0.001, deadline - time.monotonic()),
+                )
             else:
                 slot_id = await self._slot_queue.get()
             self._queued = max(0, self._queued - 1)
@@ -760,6 +779,8 @@ class _ConcurrencyLimiter:
             if slot_id is not None:
                 self._active = max(0, self._active - 1)
                 self._slot_queue.put_nowait(slot_id)
+            if heavy_acquired:
+                self._heavy_model_sem.release()
 
     def snapshot(self) -> dict[str, int]:
         return {
@@ -1721,7 +1742,7 @@ async def _execute_gemini_stream(
                         async with store.lock_for(prev_cid):
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
-                            async with limiter.slot(reserved=use_reserved) as slot_id:
+                            async with limiter.slot(reserved=use_reserved, model=model) as slot_id:
                                 if slot_id > 0 or not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
                                 use_ps = not ps_disabled_for_request and _can_use_process_session(
@@ -1908,11 +1929,12 @@ async def _execute_gemini_stream(
                                             disable_ctx_file = True
                                             inline_budget = min(inline_budget, _RETRY_COMPACT_PROMPT_MAX_BYTES)
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=%s slot=%d endpoint=%s model=%s",
+                                            "Retrying Gemini Web request before emission reason=%s slot=%d endpoint=%s model=%s detail=%s",
                                             type(error).__name__,
                                             slot_id,
                                             endpoint,
                                             model,
+                                            err_text[:160],
                                         )
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
@@ -2538,7 +2560,7 @@ def create_app() -> Starlette:
         base_url = str(request.base_url).rstrip("/")
         try:
             client = await initialize_client()
-            async with limiter.slot() as slot_id:
+            async with limiter.slot(model=model) as slot_id:
                 if slot_id > 0 or not getattr(client, "_running", True):
                     client = await limiter.acquire_slot_client(slot_id)
                 chat = client.start_chat(model=model)

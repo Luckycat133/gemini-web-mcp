@@ -1242,3 +1242,52 @@ def test_concurrency_limiter_assigns_distinct_isolated_slots():
 
     asyncio.run(_run())
 
+
+def test_concurrency_limiter_serializes_neon_while_allowing_parallel_hydrogen():
+    async def _run():
+        limiter = http_api._ConcurrencyLimiter(max_concurrent=2, max_queued=4, queue_timeout=2.0)
+        neon1_entered = asyncio.Event()
+        neon1_release = asyncio.Event()
+        neon2_entered = asyncio.Event()
+        hydrogen_done = asyncio.Event()
+        overlap_neon = False
+        neon_in_flight = 0
+
+        async def neon_worker(entered_ev: asyncio.Event, wait_ev: asyncio.Event | None):
+            nonlocal neon_in_flight, overlap_neon
+            async with limiter.slot(model="neon"):
+                neon_in_flight += 1
+                if neon_in_flight > 1:
+                    overlap_neon = True
+                entered_ev.set()
+                if wait_ev is not None:
+                    await wait_ev.wait()
+                neon_in_flight -= 1
+
+        async def hydrogen_worker():
+            async with limiter.slot(model="hydrogen"):
+                hydrogen_done.set()
+
+        t_n1 = asyncio.create_task(neon_worker(neon1_entered, neon1_release))
+        await asyncio.wait_for(neon1_entered.wait(), timeout=2.0)
+
+        # Queue a 2nd neon request (must wait on heavy lane, NOT consume slot 2)
+        t_n2 = asyncio.create_task(neon_worker(neon2_entered, None))
+        await asyncio.sleep(0.05)
+        assert not neon2_entered.is_set()
+
+        # Hydrogen runs immediately in parallel with neon #1 even while neon #2 is queued!
+        t_h = asyncio.create_task(hydrogen_worker())
+        await asyncio.wait_for(hydrogen_done.wait(), timeout=2.0)
+        await t_h
+
+        neon1_release.set()
+        await asyncio.gather(t_n1, t_n2)
+        assert not overlap_neon
+        assert limiter.snapshot()["active"] == 0
+        assert limiter.snapshot()["queued"] == 0
+        await limiter.close()
+
+    asyncio.run(_run())
+
+
