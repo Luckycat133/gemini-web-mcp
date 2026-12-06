@@ -544,12 +544,12 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
 
-    # 1) TimeoutError triggers immediate connection recovery without forced cookie wipe;
+    # 1) Single transient TimeoutError backs off without resetting the shared client mid-stream;
     # 2) First WebContextUnavailable triggers recovery (consecutive_failures==2) with refresh_cookie=True;
     # 3) Second WebContextUnavailable also triggers recovery with refresh_cookie=True;
     # 4) ClientRateLimited backs off without resetting the client;
     # 5) Success resets backoff back to default 5.0s.
-    assert recover_calls == [False, True, True]
+    assert recover_calls == [True, True]
     assert sleeps[0] == 5.0
     assert sleeps[1] == 10.0
     assert sleeps[2] == 20.0

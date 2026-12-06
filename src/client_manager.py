@@ -438,9 +438,11 @@ class ClientManager:
         """Initialize one current client and share the attempt across callers."""
         loop = asyncio.get_running_loop()
         retried_browser_reload = False
+        retried_closed_reset = False
 
         while True:
             client = self.get_client()
+            need_closed_reset = False
             with self._lock:
                 if self._client is not client:
                     continue
@@ -462,11 +464,14 @@ class ClientManager:
                             retried_browser_reload = True
                         else:
                             raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
+                    elif not retried_closed_reset and getattr(client, "_running", True) is False:
+                        retried_closed_reset = True
+                        need_closed_reset = True
                     else:
                         return client
-                else:
+                if need_closed_reset:
                     retried = False
-                if self._initialized and retried_browser_reload:
+                elif self._initialized and retried_browser_reload:
                     retried = True
                 else:
                     retried = False
@@ -481,6 +486,10 @@ class ClientManager:
                             name=f"gemini-client-init-{generation}",
                         )
                         self._init_task = init_task
+            if need_closed_reset:
+                logger.warning("检测到 Gemini 客户端已关闭 (_running=False)，正在重置并重新初始化")
+                await self.reset_async()
+                continue
             if retried:
                 await self.reset_async()
                 os.environ.pop("GEMINI_PSID", None)

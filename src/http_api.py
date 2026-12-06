@@ -481,7 +481,12 @@ def _normalize_chat_metadata(chat_meta: Any) -> list[str]:
     return [str(x) for x in chat_meta[:3] if isinstance(x, str)]
 
 
-def _is_retryable_upstream_error(error: Exception, *, has_sticky_meta: bool) -> bool:
+def _is_retryable_upstream_error(
+    error: Exception,
+    *,
+    has_sticky_meta: bool,
+    client_closed: bool = False,
+) -> bool:
     if isinstance(
         error,
         (SDKUsageLimitExceededError, SDKTemporarilyBlockedError, SDKModelInvalidError, SDKAuthError),
@@ -508,7 +513,9 @@ def _is_retryable_upstream_error(error: Exception, *, has_sticky_meta: bool) -> 
         )
     ):
         return True
-    if isinstance(error, SDKAPIError) and has_sticky_meta and "Status: 400" in msg:
+    if isinstance(error, SDKAPIError) and (has_sticky_meta or client_closed) and "Status: 400" in msg:
+        return True
+    if client_closed and "closed" in msg.lower():
         return True
     return False
 
@@ -1311,17 +1318,22 @@ class _StreamTagFilter:
 
     @staticmethod
     def _try_load_json_dict(raw: str) -> dict[str, Any] | None:
-        try:
-            loaded = json.loads(raw)
-        except Exception:
-            if raw.endswith("}") and raw.count("{") == raw.count("}") + 1:
+        stripped = raw.strip()
+        candidates = [raw]
+        if stripped.startswith("{"):
+            if stripped != raw:
+                candidates.append(stripped)
+            candidates.append(stripped + "}")
+            candidates.append(stripped + "}}")
+        for text in candidates:
+            for strict in (True, False):
                 try:
-                    loaded = json.loads(raw + "}")
+                    loaded = json.loads(text, strict=strict)
                 except Exception:
-                    return None
-            else:
-                return None
-        return loaded if isinstance(loaded, dict) else None
+                    continue
+                if isinstance(loaded, dict):
+                    return loaded
+        return None
 
 
 async def _materialize_attachments(
@@ -1744,7 +1756,11 @@ async def _execute_gemini_stream(
                                     elif (
                                         not stability_retried
                                         and not downstream_emitted
-                                        and _is_retryable_upstream_error(error, has_sticky_meta=existing_meta is not None)
+                                        and _is_retryable_upstream_error(
+                                            error,
+                                            has_sticky_meta=existing_meta is not None,
+                                            client_closed=not getattr(client, "_running", True),
+                                        )
                                     ):
                                         logger.warning(
                                             "Retrying Gemini Web request before emission reason=%s endpoint=%s model=%s",

@@ -858,6 +858,15 @@ def test_stream_tag_filter_handles_embedded_closing_tag_and_missing_trailing_bra
     assert len(tool_events2) == 1
     assert tool_events2[0]["input"] == {"command": "echo hi"}
 
+    flt3 = http_api._StreamTagFilter({"Bash"})
+    braces_in_str_and_newline = (
+        '<tool_call>\n{"name": "Bash", "arguments": {"command": "awk \'{print $1}\'\necho done"}\n</tool_call>'
+    )
+    events3 = flt3.feed(braces_in_str_and_newline) + flt3.finalize()
+    tool_events3 = [payload for kind, payload in events3 if kind == "tool_use"]
+    assert len(tool_events3) == 1
+    assert tool_events3[0]["input"] == {"command": "awk '{print $1}'\necho done"}
+
 
 def test_is_retryable_upstream_error_classifies_transient_curl_and_sticky_400():
     from gemini_webapi.exceptions import APIError, UsageLimitExceededError
@@ -878,6 +887,16 @@ def test_is_retryable_upstream_error_classifies_transient_curl_and_sticky_400():
         APIError("Failed to generate contents. Status: 400"),
         has_sticky_meta=False,
     ) is False
+    assert http_api._is_retryable_upstream_error(
+        APIError("Failed to generate contents. Status: 400"),
+        has_sticky_meta=False,
+        client_closed=True,
+    ) is True
+    assert http_api._is_retryable_upstream_error(
+        RuntimeError("Session is closed"),
+        has_sticky_meta=False,
+        client_closed=True,
+    ) is True
     assert http_api._is_retryable_upstream_error(
         APIError("Failed to generate contents (stream). Unknown API error code: 1095."),
         has_sticky_meta=False,

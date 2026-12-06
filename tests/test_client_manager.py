@@ -322,6 +322,35 @@ def test_client_manager_initialize_short_circuits_when_initialized(monkeypatch):
     assert init_call_count["n"] == 0  # 已初始化，不重复调用
 
 
+def test_client_manager_initialize_reinitializes_when_client_closed(clean_psid_env, monkeypatch):
+    """initialize 发现已初始化客户端被 SDK 关闭 (_running=False) 时自动重置并重建。"""
+    closed_client = MagicMock()
+    closed_client._running = False
+    closed_client.close = AsyncMock()
+
+    fresh_client = MagicMock()
+    fresh_client._running = True
+    fresh_client.init = AsyncMock()
+    fresh_client.close = AsyncMock()
+
+    monkeypatch.setattr(
+        "src.thinking_client.ThinkingLevelGeminiClient",
+        lambda *args, **kwargs: fresh_client,
+        raising=False,
+    )
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", False)
+
+    mgr = ClientManager()
+    mgr._client = closed_client
+    mgr._initialized = True
+
+    result = asyncio.run(mgr.initialize())
+    assert result is fresh_client
+    closed_client.close.assert_awaited_once_with()
+    fresh_client.init.assert_awaited_once()
+    assert mgr._initialized is True
+
+
 def test_client_manager_initialize_calls_init_when_not_initialized(monkeypatch):
     """initialize 在 _initialized=False 时调用 client.init 并标记为已初始化。"""
     mgr = ClientManager()

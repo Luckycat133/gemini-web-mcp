@@ -949,7 +949,7 @@ async def watch_web_task_approvals() -> None:
                 )
                 should_recover = (
                     consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
-                    or isinstance(error, (asyncio.TimeoutError, TimeoutError, ClientAuthenticationRequired))
+                    or isinstance(error, ClientAuthenticationRequired)
                 )
                 logger.warning(
                     "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
