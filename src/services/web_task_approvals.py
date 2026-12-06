@@ -724,6 +724,155 @@ async def _approve_mac_gemini_app_card(
     return False
 
 
+async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
+    """When Web RPC auth is temporarily unavailable (e.g. launchd Chrome TCC denial),
+    keep Mac Gemini.app local-machine approvals working directly via background AXPress."""
+    if not mac_app_approvals_enabled():
+        return 0
+    listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
+    windows = listed.get("windows") if isinstance(listed, dict) else None
+    if not isinstance(windows, list):
+        return 0
+
+    approved_count = 0
+    for win in windows:
+        if not isinstance(win, dict) or win.get("layer") != 0:
+            continue
+        bounds = win.get("bounds")
+        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+            continue
+        pid, wid = win.get("pid"), win.get("window_id")
+        if not isinstance(pid, int) or not isinstance(wid, int):
+            continue
+
+        switched_from: str | None = None
+        try:
+            found = await _query_mac_approval_button(pid, wid)
+            if found:
+                target_token, target_label = found
+                clicked = await _run_cua_tool(
+                    "click",
+                    {"pid": pid, "window_id": wid, "element_token": target_token,
+                     "delivery_mode": "background", "session": _CUA_SESSION},
+                )
+                if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
+                    approved_count += 1
+                    logger.info(
+                        "Mac Gemini.app auth-fallback card auto-approved button=%s",
+                        target_label,
+                    )
+            if not await _mac_gemini_app_is_frontmost(pid):
+                sidebar = await _run_cua_tool(
+                    "get_window_state",
+                    {
+                        "pid": pid,
+                        "window_id": wid,
+                        "include_screenshot": False,
+                        "timeout_ms": 10000,
+                        "max_elements": 1500,
+                        "query": "需要注意|needs attention",
+                        "session": _CUA_SESSION,
+                    },
+                    timeout=15.0,
+                )
+                sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
+                sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
+                if isinstance(sb_snap, str) and isinstance(sb_tree, str):
+                    orig_title = _extract_window_conversation_title(sb_tree)
+                    attention = [
+                        (r, cid)
+                        for r, cid, lbl in _parse_sidebar_conversations(sb_tree)
+                        if _MAC_NEEDS_ATTENTION_RE.search(lbl)
+                        and not (orig_title and orig_title in lbl)
+                    ][:3]
+                    for idx, (row, cid) in enumerate(attention):
+                        token = f"{sb_snap}:{row}"
+                        if idx > 0:
+                            ref = await _run_cua_tool(
+                                "get_window_state",
+                                {
+                                    "pid": pid,
+                                    "window_id": wid,
+                                    "include_screenshot": False,
+                                    "timeout_ms": 8000,
+                                    "max_elements": 1500,
+                                    "query": cid,
+                                    "session": _CUA_SESSION,
+                                },
+                                timeout=12.0,
+                            )
+                            ref_snap = ref.get("snapshot_id") if isinstance(ref, dict) else None
+                            ref_tree = ref.get("tree_markdown") if isinstance(ref, dict) else None
+                            if not isinstance(ref_snap, str) or not isinstance(ref_tree, str):
+                                continue
+                            ref_rows = [r for r, c, _ in _parse_sidebar_conversations(ref_tree) if c == cid]
+                            if not ref_rows:
+                                continue
+                            token = f"{ref_snap}:{ref_rows[0]}"
+                        nav = await _run_cua_tool(
+                            "click",
+                            {
+                                "pid": pid,
+                                "window_id": wid,
+                                "element_token": token,
+                                "delivery_mode": "background",
+                                "session": _CUA_SESSION,
+                            },
+                        )
+                        if not isinstance(nav, dict) or nav.get("error") or nav.get("refused"):
+                            continue
+                        if switched_from is None:
+                            switched_from = orig_title
+                        await asyncio.sleep(1.2)
+                        found_sub = await _query_mac_approval_button(pid, wid)
+                        if not found_sub:
+                            continue
+                        sub_token, sub_label = found_sub
+                        clicked = await _run_cua_tool(
+                            "click",
+                            {"pid": pid, "window_id": wid, "element_token": sub_token,
+                             "delivery_mode": "background", "session": _CUA_SESSION},
+                        )
+                        if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
+                            approved_count += 1
+                            logger.info(
+                                "Mac Gemini.app auth-fallback sidebar card auto-approved chat_id=%s button=%s",
+                                cid,
+                                sub_label,
+                            )
+        finally:
+            if switched_from and not await _mac_gemini_app_is_frontmost(pid):
+                restore = await _run_cua_tool(
+                    "get_window_state",
+                    {
+                        "pid": pid,
+                        "window_id": wid,
+                        "include_screenshot": False,
+                        "timeout_ms": 8000,
+                        "max_elements": 1500,
+                        "query": switched_from,
+                        "session": _CUA_SESSION,
+                    },
+                    timeout=12.0,
+                )
+                res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
+                res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
+                if isinstance(res_snap, str) and isinstance(res_tree, str):
+                    orig_rows = [r for r, _c, lbl in _parse_sidebar_conversations(res_tree) if switched_from in lbl]
+                    if orig_rows:
+                        await _run_cua_tool(
+                            "click",
+                            {
+                                "pid": pid,
+                                "window_id": wid,
+                                "element_token": f"{res_snap}:{orig_rows[0]}",
+                                "delivery_mode": "background",
+                                "session": _CUA_SESSION,
+                            },
+                        )
+    return approved_count
+
+
 def extract_subagent_task_ids(turns: list[dict[str, Any]], *, parent_chat_id: str = "") -> list[str]:
     """Collect deduplicated subagent Task chat IDs referenced in parent Task action cards."""
     discovered: list[str] = []
@@ -969,6 +1118,17 @@ async def watch_web_task_approvals() -> None:
                         logger.warning(
                             "Web Task approval client recovery failed error_type=%s",
                             type(recover_error).__name__,
+                        )
+                if is_auth_or_context and mac_app_approvals_enabled():
+                    try:
+                        await await_before_deadline(
+                            _approve_mac_gemini_app_unauthenticated_fallback(),
+                            timeout=30,
+                        )
+                    except Exception as mac_error:
+                        logger.warning(
+                            "Mac Gemini.app auth-fallback approval failed error_type=%s",
+                            type(mac_error).__name__,
                         )
                 sleep_seconds = min(
                     sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),

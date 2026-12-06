@@ -540,6 +540,7 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
     monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", fake_scan)
     monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "false")
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
@@ -913,6 +914,7 @@ def test_watch_web_task_approvals_backs_off_exponentially_on_temporarily_blocked
     monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
     monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", fake_scan)
     monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "false")
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
@@ -1163,3 +1165,39 @@ def test_web_watcher_idle_skips_repeat_completed_parent_scans_and_relaxes_cadenc
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
     assert sleeps == [15.0]
+
+
+def test_watch_web_task_approvals_runs_mac_app_fallback_when_web_auth_expires(monkeypatch):
+    from src import client_wrapper
+    from src.client_manager import ClientAuthenticationRequired
+
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    monkeypatch.setattr(approvals, "local_gateway_running", lambda: False)
+
+    fallback_calls = 0
+
+    async def fail_auth():
+        raise ClientAuthenticationRequired("expired cache")
+
+    async def fake_recover(*, refresh_browser_cookie: bool = False):
+        return None
+
+    async def fake_mac_fallback() -> int:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return 1
+
+    async def stop_after_one(_seconds: float):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fail_auth)
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
+    monkeypatch.setattr(approvals, "_approve_mac_gemini_app_unauthenticated_fallback", fake_mac_fallback)
+    monkeypatch.setattr(approvals.asyncio, "sleep", stop_after_one)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approvals.watch_web_task_approvals())
+    assert fallback_calls == 1
