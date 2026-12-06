@@ -63,8 +63,11 @@ from .tools.utils import extract_remote_chat_id
 logger = logging.getLogger(__name__)
 
 _STICKY_MAX_SESSIONS = 128
-_STICKY_IDLE_TTL_SECONDS = 180.0
+_STICKY_IDLE_TTL_SECONDS = 600.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
+_DEFAULT_MAX_CONCURRENCY = 2
+_DEFAULT_MAX_QUEUE = 8
+_DEFAULT_QUEUE_TIMEOUT_SECONDS = 30.0
 _SWEEP_INTERVAL_SECONDS = 30.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
@@ -562,15 +565,125 @@ def _extract_chat_cid(chat: Any, response: Any = None) -> str | None:
     return extract_remote_chat_id(response) if response is not None else None
 
 
-def _api_error_status_and_message(err: Exception) -> tuple[int, str]:
+class _GatewayOverloadedError(RuntimeError):
+    """Raised when the local gateway concurrency queue is full or wait timed out."""
+
+    def __init__(self, message: str = "Gateway concurrency limit reached; retry shortly.", *, retry_after: int = 5) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after
+
+
+class _ConcurrencyLimiter:
+    """Bounded concurrency + bounded FIFO queue mimicking cloud API admission control."""
+
+    def __init__(
+        self,
+        *,
+        max_concurrent: int = _DEFAULT_MAX_CONCURRENCY,
+        max_queued: int = _DEFAULT_MAX_QUEUE,
+        queue_timeout: float = _DEFAULT_QUEUE_TIMEOUT_SECONDS,
+    ) -> None:
+        self.max_concurrent = max(1, max_concurrent)
+        self.max_queued = max(0, max_queued)
+        self.queue_timeout = max(0.0, queue_timeout)
+        self._semaphore = asyncio.Semaphore(self.max_concurrent)
+        self._active = 0
+        self._queued = 0
+        self._rejected = 0
+
+    def reserve(self) -> None:
+        """Reserve a queue slot up front so overload rejects with 429/529 before streaming starts."""
+        if self._active + self._queued >= self.max_concurrent + self.max_queued:
+            self._rejected += 1
+            raise _GatewayOverloadedError()
+        self._queued += 1
+
+    def cancel_reservation(self) -> None:
+        if self._queued > 0:
+            self._queued -= 1
+
+    @asynccontextmanager
+    async def slot(self, *, reserved: bool = False) -> AsyncIterator[None]:
+        if not reserved:
+            self.reserve()
+        acquired = False
+        try:
+            if self.queue_timeout > 0:
+                await asyncio.wait_for(self._semaphore.acquire(), timeout=self.queue_timeout)
+            else:
+                await self._semaphore.acquire()
+            acquired = True
+            self._queued = max(0, self._queued - 1)
+            self._active += 1
+            yield
+        except asyncio.TimeoutError as exc:
+            self._queued = max(0, self._queued - 1)
+            self._rejected += 1
+            raise _GatewayOverloadedError("Gateway concurrency queue timed out; retry shortly.") from exc
+        except BaseException:
+            if not acquired:
+                self._queued = max(0, self._queued - 1)
+            raise
+        finally:
+            if acquired:
+                self._active = max(0, self._active - 1)
+                self._semaphore.release()
+
+    def snapshot(self) -> dict[str, int]:
+        return {
+            "max": self.max_concurrent,
+            "active": self._active,
+            "queued": self._queued,
+            "max_queue": self.max_queued,
+            "rejected": self._rejected,
+        }
+
+
+def _max_concurrency() -> int:
+    raw = os.environ.get("GEMINI_API_MAX_CONCURRENCY", "").strip()
+    try:
+        return max(1, int(raw)) if raw else _DEFAULT_MAX_CONCURRENCY
+    except ValueError:
+        return _DEFAULT_MAX_CONCURRENCY
+
+
+def _max_queue() -> int:
+    raw = os.environ.get("GEMINI_API_MAX_QUEUE", "").strip()
+    try:
+        return max(0, int(raw)) if raw else _DEFAULT_MAX_QUEUE
+    except ValueError:
+        return _DEFAULT_MAX_QUEUE
+
+
+def _queue_timeout() -> float:
+    raw = os.environ.get("GEMINI_API_QUEUE_TIMEOUT", "").strip()
+    try:
+        parsed = float(raw) if raw else _DEFAULT_QUEUE_TIMEOUT_SECONDS
+    except ValueError:
+        return _DEFAULT_QUEUE_TIMEOUT_SECONDS
+    return max(0.0, parsed)
+
+
+def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, str, str, dict[str, str]]:
+    """Map exceptions to cloud-compatible HTTP status, error type, message, and headers."""
+    if isinstance(err, _GatewayOverloadedError):
+        status = 529 if anthropic else 429
+        err_type = "overloaded_error" if anthropic else "rate_limit_error"
+        return status, err_type, str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     classified = classify_exception(err)
-    code = (
-        401
-        if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
-        else 502
-    )
+    if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
+        return 401, "authentication_error", classified.error.message, {}
+    if classified.error and classified.error.code == DomainErrorCode.RATE_LIMITED:
+        retry_after = getattr(err, "retry_after_seconds", None)
+        wait = int(retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else 30
+        return 429, "rate_limit_error", classified.error.message, {"Retry-After": str(wait)}
     msg = classified.error.message if classified.error else str(err)
-    return code, msg
+    return 502, "api_error", msg, {}
+
+
+def _api_error_status_and_message(err: Exception) -> tuple[int, str]:
+    status, _err_type, msg, _hdrs = _api_error_response_parts(err, anthropic=True)
+    return status, msg
 
 
 def _resolve_model_and_thinking(
@@ -1312,7 +1425,7 @@ async def _iter_with_keepalive(
 async def _execute_gemini_stream(
     *,
     store: StickyChatStore,
-    semaphore: asyncio.Semaphore,
+    limiter: _ConcurrencyLimiter,
     endpoint: str,
     model: str,
     thinking_level: str,
@@ -1322,32 +1435,41 @@ async def _execute_gemini_stream(
     media_dir: Path,
     base_url: str,
     one_shot: bool = False,
-) -> tuple[bool, str | None, AsyncIterator[tuple[str, Any]]]:
-    """Resolve sticky session + initialize client, then yield normalized stream events."""
-    system_hash = _sha256_text(effective_system)
-    fingerprints = [m.fingerprint for m in messages]
-    match = await store.match_prefix(
-        model=model,
-        thinking_level=thinking_level,
-        system_hash=system_hash,
-        fingerprints=fingerprints,
-    )
-    sticky_hit = match is not None
-    fresh_prompt = _serialize_fresh_prompt(effective_system, messages)
-    latest_user_text = _extract_latest_user_text(messages)
-    if match is not None:
-        split_idx, prev_meta, prev_cid = match
-        delta_msgs = messages[split_idx:]
-        prompt_text = _serialize_delta_prompt(delta_msgs)
-        attach_msgs = delta_msgs
-        existing_meta: tuple[str, ...] | None = prev_meta
-    else:
-        prompt_text = fresh_prompt
-        attach_msgs = messages
-        prev_cid = None
-        existing_meta = None
+) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
+    """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
+    limiter.reserve()
+    try:
+        system_hash = _sha256_text(effective_system)
+        fingerprints = [m.fingerprint for m in messages]
+        match = await store.match_prefix(
+            model=model,
+            thinking_level=thinking_level,
+            system_hash=system_hash,
+            fingerprints=fingerprints,
+        )
+        sticky_hit = match is not None
+        fresh_prompt = _serialize_fresh_prompt(effective_system, messages)
+        latest_user_text = _extract_latest_user_text(messages)
+        if match is not None:
+            split_idx, prev_meta, prev_cid = match
+            delta_msgs = messages[split_idx:]
+            prompt_text = _serialize_delta_prompt(delta_msgs)
+            attach_msgs = delta_msgs
+            existing_meta: tuple[str, ...] | None = prev_meta
+            cached_tokens = _estimate_tokens(effective_system) + sum(
+                _estimate_tokens(m.text) for m in messages[:split_idx]
+            )
+        else:
+            prompt_text = fresh_prompt
+            attach_msgs = messages
+            prev_cid = None
+            existing_meta = None
+            cached_tokens = 0
 
-    client = await initialize_client()
+        client = await initialize_client()
+    except BaseException:
+        limiter.cancel_reservation()
+        raise
 
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
         nonlocal client, prev_cid, existing_meta, prompt_text, attach_msgs
@@ -1369,6 +1491,7 @@ async def _execute_gemini_stream(
         ps_disabled_for_request = False
         used_process_session = False
         used_temporary = False
+        reservation_consumed = False
 
         def _on_observed_identity(obj: Any) -> None:
             cand = extract_remote_chat_id(obj)
@@ -1445,8 +1568,12 @@ async def _execute_gemini_stream(
                         if ctx_file_path is not None:
                             file_paths.append(str(ctx_file_path))
 
-                        async with semaphore:
-                            async with store.lock_for(prev_cid):
+                        # Serialize per-session turns before acquiring a global concurrency slot
+                        # so concurrent requests on the same chat never starve other sessions.
+                        async with store.lock_for(prev_cid):
+                            use_reserved = not reservation_consumed
+                            reservation_consumed = True
+                            async with limiter.slot(reserved=use_reserved):
                                 use_ps = not ps_disabled_for_request and _can_use_process_session(
                                     client,
                                     model,
@@ -1714,6 +1841,8 @@ async def _execute_gemini_stream(
                 },
             )
         finally:
+            if not reservation_consumed:
+                limiter.cancel_reservation()
             if not recorded and existing_meta is None:
                 cleanup_targets = list(observed_cids)
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
@@ -1722,15 +1851,31 @@ async def _execute_gemini_stream(
                 if cleanup_targets:
                     asyncio.create_task(_cleanup_chat_ids(cleanup_targets))
 
-    return sticky_hit, prev_cid, run_stream()
+    return sticky_hit, prev_cid, cached_tokens, run_stream()
 
 
 def create_app() -> Starlette:
     """Create the ASGI application exposing Anthropic + OpenAI endpoints over Gemini Web."""
     store = StickyChatStore(idle_ttl_seconds=_sticky_idle_ttl())
-    max_concurrency = max(1, int(os.environ.get("GEMINI_API_MAX_CONCURRENCY", "2")))
-    semaphore = asyncio.Semaphore(max_concurrency)
+    limiter = _ConcurrencyLimiter(
+        max_concurrent=_max_concurrency(),
+        max_queued=_max_queue(),
+        queue_timeout=_queue_timeout(),
+    )
     media_dir = _media_dir()
+
+    def _base_headers(*, request_id: str, sticky_hit: bool, chat_id: str | None) -> dict[str, str]:
+        snap = limiter.snapshot()
+        hdrs = {
+            "X-Request-Id": request_id,
+            "X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss",
+            "X-Gemini-Cache-TTL": str(int(store.idle_ttl_seconds)),
+            "X-RateLimit-Limit-Requests": str(snap["max"]),
+            "X-RateLimit-Remaining-Requests": str(max(0, snap["max"] - snap["active"])),
+        }
+        if chat_id:
+            hdrs["X-Gemini-Chat-Id"] = chat_id
+        return hdrs
 
     async def hello(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
@@ -1740,10 +1885,12 @@ def create_app() -> Starlette:
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
+            "prompt_cache_ttl_seconds": int(store.idle_ttl_seconds),
             "sticky_sessions": store.active_count,
             "sticky_chats": store.chat_count,
             "sticky_hits": store.hits,
             "sticky_misses": store.misses,
+            "concurrency": limiter.snapshot(),
         })
 
     async def list_models(_request: Request) -> JSONResponse:
@@ -1811,11 +1958,11 @@ def create_app() -> Starlette:
             or (not tools and isinstance(raw_max_tokens, int) and 0 < raw_max_tokens <= 128 and len(messages) == 1)
         )
         base_url = str(request.base_url).rstrip("/")
-        input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
+        total_input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
-            sticky_hit, chat_id, events = await _execute_gemini_stream(
+            sticky_hit, chat_id, cached_tokens, events = await _execute_gemini_stream(
                 store=store,
-                semaphore=semaphore,
+                limiter=limiter,
                 endpoint="/v1/messages",
                 model=model,
                 thinking_level=thinking_level,
@@ -1827,13 +1974,32 @@ def create_app() -> Starlette:
                 one_shot=one_shot,
             )
         except Exception as err:
-            code, msg = _api_error_status_and_message(err)
-            return JSONResponse({"type": "error", "error": {"type": "api_error", "message": msg}}, status_code=code)
+            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=True)
+            return JSONResponse(
+                {"type": "error", "error": {"type": err_type, "message": msg}},
+                status_code=code,
+                headers=err_hdrs,
+            )
 
-        headers = {"X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss"}
-        if chat_id:
-            headers["X-Gemini-Chat-Id"] = chat_id
         msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+        headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id)
+        if sticky_hit:
+            cache_read_tokens = min(cached_tokens, max(0, total_input_tokens - 1))
+            cache_creation_tokens = 0
+            uncached_input_tokens = max(1, total_input_tokens - cache_read_tokens)
+        elif not one_shot:
+            cache_read_tokens = 0
+            cache_creation_tokens = min(_estimate_tokens(effective_system), max(0, total_input_tokens - 1))
+            uncached_input_tokens = max(1, total_input_tokens - cache_creation_tokens)
+        else:
+            cache_read_tokens = 0
+            cache_creation_tokens = 0
+            uncached_input_tokens = max(1, total_input_tokens)
+        anthropic_input_usage = {
+            "input_tokens": uncached_input_tokens,
+            "cache_creation_input_tokens": cache_creation_tokens,
+            "cache_read_input_tokens": cache_read_tokens,
+        }
 
         if body.get("stream"):
             async def sse_gen() -> AsyncIterator[bytes]:
@@ -1847,7 +2013,7 @@ def create_app() -> Starlette:
                         "content": [],
                         "stop_reason": None,
                         "stop_sequence": None,
-                        "usage": {"input_tokens": input_tokens, "output_tokens": 0},
+                        "usage": {**anthropic_input_usage, "output_tokens": 0},
                     },
                 })
                 block_idx = 0
@@ -1974,8 +2140,12 @@ def create_app() -> Starlette:
                 elif kind == "done" and isinstance(payload, dict):
                     done_info = payload
         except Exception as err:
-            code, msg = _api_error_status_and_message(err)
-            return JSONResponse({"type": "error", "error": {"type": "api_error", "message": msg}}, status_code=code)
+            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=True)
+            return JSONResponse(
+                {"type": "error", "error": {"type": err_type, "message": msg}},
+                status_code=code,
+                headers=err_hdrs,
+            )
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         content_blocks: list[dict[str, Any]] = []
@@ -2006,7 +2176,7 @@ def create_app() -> Starlette:
                 "content": content_blocks,
                 "stop_reason": stop_reason,
                 "stop_sequence": None,
-                "usage": {"input_tokens": input_tokens, "output_tokens": out_tokens},
+                "usage": {**anthropic_input_usage, "output_tokens": out_tokens},
             },
             headers=headers,
         )
@@ -2040,9 +2210,9 @@ def create_app() -> Starlette:
         base_url = str(request.base_url).rstrip("/")
         prompt_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
-            sticky_hit, chat_id, events = await _execute_gemini_stream(
+            sticky_hit, chat_id, cached_tokens, events = await _execute_gemini_stream(
                 store=store,
-                semaphore=semaphore,
+                limiter=limiter,
                 endpoint="/v1/chat/completions",
                 model=model,
                 thinking_level=thinking_level,
@@ -2054,16 +2224,15 @@ def create_app() -> Starlette:
                 one_shot=one_shot,
             )
         except Exception as err:
-            code, msg = _api_error_status_and_message(err)
-            return JSONResponse({"error": {"message": msg, "type": "api_error"}}, status_code=code)
+            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
+            return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
 
-        headers = {"X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss"}
-        if chat_id:
-            headers["X-Gemini-Chat-Id"] = chat_id
         req_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id)
         created = int(time.time())
         stream_opts = body.get("stream_options")
         include_usage = isinstance(stream_opts, Mapping) and bool(stream_opts.get("include_usage"))
+        cached_prompt_tokens = min(cached_tokens, prompt_tokens) if sticky_hit else 0
 
         if body.get("stream"):
             async def oai_sse() -> AsyncIterator[bytes]:
@@ -2140,6 +2309,7 @@ def create_app() -> Starlette:
                                 "prompt_tokens": prompt_tokens,
                                 "completion_tokens": comp_tokens,
                                 "total_tokens": prompt_tokens + comp_tokens,
+                                "prompt_tokens_details": {"cached_tokens": cached_prompt_tokens},
                             },
                         })
                     yield _openai_sse("[DONE]")
@@ -2155,8 +2325,8 @@ def create_app() -> Starlette:
                 if kind == "done" and isinstance(payload, dict):
                     done_info = payload
         except Exception as err:
-            code, msg = _api_error_status_and_message(err)
-            return JSONResponse({"error": {"message": msg, "type": "api_error"}}, status_code=code)
+            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
+            return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         final_text = str(done_info.get("text") or "")
@@ -2191,6 +2361,7 @@ def create_app() -> Starlette:
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": comp_tokens,
                     "total_tokens": prompt_tokens + comp_tokens,
+                    "prompt_tokens_details": {"cached_tokens": cached_prompt_tokens},
                 },
             },
             headers=headers,
@@ -2203,10 +2374,14 @@ def create_app() -> Starlette:
         prompt = f"Generate an image: {str(body['prompt']).strip()}"
         model, _ = _resolve_model_and_thinking(str(body.get("model") or "gemini-4-hydrogen"))
         base_url = str(request.base_url).rstrip("/")
-        client = await initialize_client()
-        async with semaphore:
-            chat = client.start_chat(model=model)
-            response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
+        try:
+            client = await initialize_client()
+            async with limiter.slot():
+                chat = client.start_chat(model=model)
+                response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
+        except Exception as err:
+            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
+            return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
         saved = await _save_generated_images(response, client, media_dir, base_url)
         cid = extract_remote_chat_id(response)
         if cid:

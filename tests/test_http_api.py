@@ -950,3 +950,130 @@ def test_canned_refusal_after_thinking_still_retries_fresh(monkeypatch, tmp_path
         assert len(attempts) == 2
         assert "REAL_ANSWER" in resp.text
         assert "由于程序代码的局限" not in resp.text
+
+
+def test_cloud_api_prompt_cache_10m_ttl_and_usage_reporting(monkeypatch, tmp_path):
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class EchoClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            chat = kwargs["chat"]
+            cid = chat.metadata[0] if chat.metadata else "c_cache_10m"
+            chat.metadata = [cid, "r_1", "rc_1"]
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta="pong", text="pong",
+                metadata=chat.metadata, images=[],
+            )
+
+    fake_client = EchoClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GEMINI_API_STICKY_IDLE_TTL", raising=False)
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    sys_prompt = "You are a concise engineering assistant. " * 20
+    with TestClient(http_api.create_app()) as tc:
+        h = tc.get("/health").json()
+        assert h["prompt_cache_ttl_seconds"] == 600
+        assert h["concurrency"]["max"] == 2
+
+        # Turn 1 (miss): creates cache for system prompt.
+        r1 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "system": sys_prompt,
+            "messages": [{"role": "user", "content": "First turn question"}],
+        })
+        assert r1.status_code == 200
+        assert r1.headers["x-gemini-cache-ttl"] == "600"
+        assert r1.headers["x-gemini-sticky-session"] == "miss"
+        assert r1.headers["x-request-id"].startswith("msg_")
+        u1 = r1.json()["usage"]
+        assert u1["cache_creation_input_tokens"] > 0
+        assert u1["cache_read_input_tokens"] == 0
+
+        # Turn 2 (hit): reads cached prefix in Anthropic usage.
+        r2 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "system": sys_prompt,
+            "messages": [
+                {"role": "user", "content": "First turn question"},
+                {"role": "assistant", "content": "pong"},
+                {"role": "user", "content": "Second turn"},
+            ],
+        })
+        assert r2.status_code == 200
+        assert r2.headers["x-gemini-sticky-session"] == "hit"
+        u2 = r2.json()["usage"]
+        assert u2["cache_read_input_tokens"] > 0
+        assert u2["cache_creation_input_tokens"] == 0
+
+        # OpenAI Turn 2 (hit): reports prompt_tokens_details.cached_tokens.
+        o1 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-neon",
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": "OAI turn 1"},
+            ],
+        })
+        assert o1.status_code == 200
+        assert o1.json()["usage"]["prompt_tokens_details"]["cached_tokens"] == 0
+        o2 = tc.post("/v1/chat/completions", json={
+            "model": "gemini-4-neon",
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": "OAI turn 1"},
+                {"role": "assistant", "content": "pong"},
+                {"role": "user", "content": "OAI turn 2"},
+            ],
+        })
+        assert o2.status_code == 200
+        assert o2.json()["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
+
+
+def test_concurrency_limiter_returns_cloud_overload_and_rate_limit_statuses(monkeypatch, tmp_path):
+    import pytest
+    from src.client_manager import ClientRateLimited
+
+    limiter = http_api._ConcurrencyLimiter(max_concurrent=1, max_queued=0, queue_timeout=1.0)
+    limiter.reserve()
+    with pytest.raises(http_api._GatewayOverloadedError):
+        limiter.reserve()
+    assert limiter.snapshot()["rejected"] == 1
+    limiter.cancel_reservation()
+
+    status_ant, err_type_ant, _msg, hdrs_ant = http_api._api_error_response_parts(
+        http_api._GatewayOverloadedError(retry_after=5),
+        anthropic=True,
+    )
+    assert status_ant == 529 and err_type_ant == "overloaded_error" and hdrs_ant["Retry-After"] == "5"
+
+    status_oai, err_type_oai, _msg, hdrs_oai = http_api._api_error_response_parts(
+        http_api._GatewayOverloadedError(retry_after=5),
+        anthropic=False,
+    )
+    assert status_oai == 429 and err_type_oai == "rate_limit_error" and hdrs_oai["Retry-After"] == "5"
+
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(
+        http_api,
+        "initialize_client",
+        AsyncMock(side_effect=ClientRateLimited(retry_after_seconds=42)),
+    )
+    with TestClient(http_api.create_app()) as tc:
+        r_rl = tc.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "messages": [{"role": "user", "content": "hi"}],
+        })
+        assert r_rl.status_code == 429
+        assert r_rl.headers["retry-after"] == "42"
+        assert r_rl.json()["error"]["type"] == "rate_limit_error"
