@@ -72,6 +72,8 @@ _SWEEP_INTERVAL_SECONDS = 30.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
+_DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
+_RETRY_COMPACT_PROMPT_MAX_BYTES = 130000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
 _MAX_REFUSAL_RETRIES = 2
@@ -541,6 +543,78 @@ def _extract_latest_user_text(messages: list[_PreparedMessage]) -> str:
     return messages[-1].text if messages else ""
 
 
+def _inline_prompt_max_bytes() -> int:
+    raw = os.environ.get("GEMINI_API_INLINE_MAX_BYTES", "").strip()
+    if not raw:
+        return _DEFAULT_INLINE_PROMPT_MAX_BYTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return _DEFAULT_INLINE_PROMPT_MAX_BYTES
+    return max(16000, parsed)
+
+
+def _truncate_utf8_middle(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    marker = "\n[... truncated to fit Gemini Web inline limit ...]\n"
+    avail = max(256, max_bytes - len(marker.encode("utf-8")))
+    head_bytes = avail // 2
+    tail_bytes = avail - head_bytes
+    head = raw[:head_bytes].decode("utf-8", errors="ignore")
+    tail = raw[-tail_bytes:].decode("utf-8", errors="ignore")
+    return f"{head}{marker}{tail}"
+
+
+def _fit_inline_prompt(
+    effective_system: str,
+    messages: list[_PreparedMessage],
+    *,
+    max_bytes: int,
+    delta_only: bool = False,
+) -> str:
+    """Keep prompt inline within Google's safe byte budget (avoiding 1095 on neon/carbon)."""
+    full = _serialize_delta_prompt(messages) if delta_only else _serialize_fresh_prompt(effective_system, messages)
+    if len(full.encode("utf-8")) <= max_bytes:
+        return full
+    if delta_only:
+        return _truncate_utf8_middle(full, max_bytes)
+
+    sys_budget = max_bytes // 2
+    kept_system = _truncate_utf8_middle(effective_system, sys_budget) if effective_system else ""
+    base_len = len(_serialize_fresh_prompt(kept_system, []).encode("utf-8")) + 256
+    remaining = max(4096, max_bytes - base_len)
+
+    kept_reversed: list[_PreparedMessage] = []
+    used = 0
+    for msg in reversed(messages):
+        msg_bytes = len(msg.text.encode("utf-8")) + 48
+        if kept_reversed and used + msg_bytes > remaining:
+            break
+        if not kept_reversed and msg_bytes > remaining:
+            trimmed = _truncate_utf8_middle(msg.text, max(1024, remaining - 64))
+            kept_reversed.append(
+                _PreparedMessage(role=msg.role, fingerprint=msg.fingerprint, text=trimmed, attachments=msg.attachments)
+            )
+            used += len(trimmed.encode("utf-8")) + 48
+            break
+        kept_reversed.append(msg)
+        used += msg_bytes
+
+    kept_messages = list(reversed(kept_reversed))
+    omitted = len(messages) - len(kept_messages)
+    if omitted > 0:
+        notice = _PreparedMessage(
+            role="user",
+            fingerprint="omitted-notice",
+            text=f"[... {omitted} earlier conversation turns omitted to stay within Gemini Web inline context limit ...]",
+        )
+        kept_messages = [notice, *kept_messages]
+    fitted = _serialize_fresh_prompt(kept_system, kept_messages)
+    return fitted if len(fitted.encode("utf-8")) <= max_bytes else _truncate_utf8_middle(fitted, max_bytes)
+
+
 def _spill_large_prompt_to_file(
     prompt: str,
     latest_user_text: str,
@@ -583,7 +657,7 @@ class _GatewayOverloadedError(RuntimeError):
 
 
 class _ConcurrencyLimiter:
-    """Bounded concurrency + bounded FIFO queue mimicking cloud API admission control."""
+    """Bounded concurrency + bounded FIFO queue + per-slot isolated GeminiClient pool."""
 
     def __init__(
         self,
@@ -595,7 +669,10 @@ class _ConcurrencyLimiter:
         self.max_concurrent = max(1, max_concurrent)
         self.max_queued = max(0, max_queued)
         self.queue_timeout = max(0.0, queue_timeout)
-        self._semaphore = asyncio.Semaphore(self.max_concurrent)
+        self._slot_queue: asyncio.Queue[int] = asyncio.Queue()
+        for slot_id in range(self.max_concurrent):
+            self._slot_queue.put_nowait(slot_id)
+        self._extra_clients: dict[int, Any] = {}
         self._active = 0
         self._queued = 0
         self._rejected = 0
@@ -611,32 +688,78 @@ class _ConcurrencyLimiter:
         if self._queued > 0:
             self._queued -= 1
 
+    async def acquire_slot_client(self, slot_id: int, *, reset: bool = False) -> Any:
+        """Return an isolated GeminiClient for slot_id so watchdog/close on one stream never kills another."""
+        if slot_id == 0:
+            if reset:
+                with suppress(Exception):
+                    await recover_client_connection(refresh_browser_cookie=False)
+            return await initialize_client()
+
+        client = self._extra_clients.get(slot_id)
+        if reset and client is not None:
+            with suppress(Exception):
+                await client.close()
+            self._extra_clients.pop(slot_id, None)
+            client = None
+
+        if client is not None and getattr(client, "_running", False):
+            return client
+
+        if client is not None:
+            with suppress(Exception):
+                await client.close()
+            self._extra_clients.pop(slot_id, None)
+
+        base = await initialize_client()
+        if type(base).__name__ != "ThinkingLevelGeminiClient":
+            return base
+
+        from .thinking_client import ThinkingLevelGeminiClient
+
+        cookies = dict(getattr(base, "cookies", {}) or {})
+        psid = cookies.get("__Secure-1PSID") or os.environ.get("GEMINI_PSID", "")
+        psidts = cookies.get("__Secure-1PSIDTS") or os.environ.get("GEMINI_PSIDTS", "")
+        proxy = getattr(base, "proxy", None)
+        isolated = ThinkingLevelGeminiClient(psid, psidts, proxy=proxy)
+        if cookies:
+            isolated.cookies = dict(cookies)
+        await isolated.init(timeout=30, verbose=False, auto_close=False, auto_refresh=False)
+        self._extra_clients[slot_id] = isolated
+        return isolated
+
+    async def close(self) -> None:
+        clients = list(self._extra_clients.values())
+        self._extra_clients.clear()
+        for client in clients:
+            with suppress(Exception):
+                await client.close()
+
     @asynccontextmanager
-    async def slot(self, *, reserved: bool = False) -> AsyncIterator[None]:
+    async def slot(self, *, reserved: bool = False) -> AsyncIterator[int]:
         if not reserved:
             self.reserve()
-        acquired = False
+        slot_id: int | None = None
         try:
             if self.queue_timeout > 0:
-                await asyncio.wait_for(self._semaphore.acquire(), timeout=self.queue_timeout)
+                slot_id = await asyncio.wait_for(self._slot_queue.get(), timeout=self.queue_timeout)
             else:
-                await self._semaphore.acquire()
-            acquired = True
+                slot_id = await self._slot_queue.get()
             self._queued = max(0, self._queued - 1)
             self._active += 1
-            yield
+            yield slot_id
         except asyncio.TimeoutError as exc:
             self._queued = max(0, self._queued - 1)
             self._rejected += 1
             raise _GatewayOverloadedError("Gateway concurrency queue timed out; retry shortly.") from exc
         except BaseException:
-            if not acquired:
+            if slot_id is None:
                 self._queued = max(0, self._queued - 1)
             raise
         finally:
-            if acquired:
+            if slot_id is not None:
                 self._active = max(0, self._active - 1)
-                self._semaphore.release()
+                self._slot_queue.put_nowait(slot_id)
 
     def snapshot(self) -> dict[str, int]:
         return {
@@ -1506,6 +1629,8 @@ async def _execute_gemini_stream(
         used_process_session = False
         used_temporary = False
         reservation_consumed = False
+        disable_ctx_file = model in {"neon", "carbon"}
+        inline_budget = _inline_prompt_max_bytes()
 
         def _on_observed_identity(obj: Any) -> None:
             cand = extract_remote_chat_id(obj)
@@ -1574,10 +1699,19 @@ async def _execute_gemini_stream(
                 with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
                     ctx_temp_dir: Path | None = None
                     try:
-                        attempt_prompt, ctx_file_path, ctx_temp_dir = _spill_large_prompt_to_file(
-                            prompt_text,
-                            latest_user_text,
-                        )
+                        if disable_ctx_file:
+                            attempt_prompt = _fit_inline_prompt(
+                                effective_system,
+                                attach_msgs if existing_meta is not None else messages,
+                                max_bytes=inline_budget,
+                                delta_only=existing_meta is not None,
+                            )
+                            ctx_file_path, ctx_temp_dir = None, None
+                        else:
+                            attempt_prompt, ctx_file_path, ctx_temp_dir = _spill_large_prompt_to_file(
+                                prompt_text,
+                                latest_user_text,
+                            )
                         file_paths = await _materialize_attachments(temp_dir, attach_msgs)
                         if ctx_file_path is not None:
                             file_paths.append(str(ctx_file_path))
@@ -1587,7 +1721,9 @@ async def _execute_gemini_stream(
                         async with store.lock_for(prev_cid):
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
-                            async with limiter.slot(reserved=use_reserved):
+                            async with limiter.slot(reserved=use_reserved) as slot_id:
+                                if slot_id > 0 or not getattr(client, "_running", True):
+                                    client = await limiter.acquire_slot_client(slot_id)
                                 use_ps = not ps_disabled_for_request and _can_use_process_session(
                                     client,
                                     model,
@@ -1752,7 +1888,10 @@ async def _execute_gemini_stream(
                                         and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}
                                         and await try_auto_refresh_auth(error)
                                     ):
-                                        client = get_gemini_client()
+                                        if slot_id > 0:
+                                            client = await limiter.acquire_slot_client(slot_id, reset=True)
+                                        else:
+                                            client = get_gemini_client()
                                         auth_refreshed = True
                                         retry_requested = True
                                     elif (
@@ -1764,9 +1903,14 @@ async def _execute_gemini_stream(
                                             client_closed=not getattr(client, "_running", True),
                                         )
                                     ):
+                                        err_text = str(error)
+                                        if "code: 1095" in err_text:
+                                            disable_ctx_file = True
+                                            inline_budget = min(inline_budget, _RETRY_COMPACT_PROMPT_MAX_BYTES)
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=%s endpoint=%s model=%s",
+                                            "Retrying Gemini Web request before emission reason=%s slot=%d endpoint=%s model=%s",
                                             type(error).__name__,
+                                            slot_id,
                                             endpoint,
                                             model,
                                         )
@@ -1774,14 +1918,11 @@ async def _execute_gemini_stream(
                                         active_chat = None
                                         final_response = None
                                         if not getattr(client, "_running", True):
-                                            client = await initialize_client()
-                                        elif limiter.snapshot()["active"] <= 1 and any(
-                                            t in str(error) for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
+                                            client = await limiter.acquire_slot_client(slot_id, reset=False)
+                                        elif any(
+                                            t in err_text for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
                                         ):
-                                            # Never reset the shared client while another concurrent stream is in flight.
-                                            with suppress(Exception):
-                                                await recover_client_connection(refresh_browser_cookie=False)
-                                            client = await initialize_client()
+                                            client = await limiter.acquire_slot_client(slot_id, reset=True)
                                         stability_retried = True
                                         retry_requested = True
                                         retry_fresh = True
@@ -2397,7 +2538,9 @@ def create_app() -> Starlette:
         base_url = str(request.base_url).rstrip("/")
         try:
             client = await initialize_client()
-            async with limiter.slot():
+            async with limiter.slot() as slot_id:
+                if slot_id > 0 or not getattr(client, "_running", True):
+                    client = await limiter.acquire_slot_client(slot_id)
                 chat = client.start_chat(model=model)
                 response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
         except Exception as err:
@@ -2464,6 +2607,7 @@ def create_app() -> Starlette:
                     bg_task.cancel()
                     with suppress(asyncio.CancelledError, Exception):
                         await bg_task
+            await limiter.close()
             await store.close()
 
     return Starlette(

@@ -1148,3 +1148,97 @@ def test_recovery_timeout_is_retried_and_concurrent_retry_does_not_reset_shared_
         assert attempts == 2
         assert r.json()["content"][0]["text"] == "RECOVERED_OK"
         assert recover_calls == []
+
+
+def test_fit_inline_prompt_preserves_system_and_latest_turn():
+    messages = [
+        http_api._PreparedMessage(role="user", fingerprint=f"u{i}", text=f"turn-{i} " + ("x" * 2000))
+        for i in range(10)
+    ]
+    messages.append(http_api._PreparedMessage(role="user", fingerprint="latest", text="FINAL_QUESTION"))
+    fitted = http_api._fit_inline_prompt("SYSTEM_RULES", messages, max_bytes=6000)
+    assert len(fitted.encode("utf-8")) <= 6000
+    assert "SYSTEM_RULES" in fitted
+    assert "FINAL_QUESTION" in fitted
+    assert "earlier conversation turns omitted" in fitted
+
+
+def test_neon_avoids_context_file_and_compacts_on_1095(monkeypatch, tmp_path):
+    """Neon/carbon never upload message.txt (which triggers 1095) and compact further on 1095 retry."""
+    from gemini_webapi.exceptions import APIError
+
+    seen_calls: list[dict] = []
+
+    class NeonClient:
+        client = object()
+        _running = True
+
+        def start_chat(self, **kwargs):
+            return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
+
+        async def generate_content_stream(self, **kwargs):
+            seen_calls.append({"prompt_bytes": len(kwargs["prompt"].encode("utf-8")), "files": kwargs.get("files")})
+            if len(seen_calls) == 1:
+                raise APIError("Unknown API error code: 1095")
+            kwargs["chat"].metadata = ["c_neon_ok", "r_1", "rc_1"]
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta="NEON_INLINE_OK", text="NEON_INLINE_OK",
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = NeonClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "1000")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    huge_messages = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i} " + ("A" * 25000)}
+        for i in range(10)
+    ]
+    huge_messages.append({"role": "user", "content": "Reply OK"})
+
+    with TestClient(http_api.create_app()) as tc:
+        r = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "system": "Be concise.",
+            "messages": huge_messages,
+        })
+        assert r.status_code == 200
+        assert r.json()["content"][0]["text"] == "NEON_INLINE_OK"
+        assert len(seen_calls) == 2
+        assert seen_calls[0]["files"] is None
+        assert seen_calls[1]["files"] is None
+        assert seen_calls[0]["prompt_bytes"] <= http_api._DEFAULT_INLINE_PROMPT_MAX_BYTES
+        assert seen_calls[1]["prompt_bytes"] <= http_api._RETRY_COMPACT_PROMPT_MAX_BYTES
+
+
+def test_concurrency_limiter_assigns_distinct_isolated_slots():
+    async def _run():
+        limiter = http_api._ConcurrencyLimiter(max_concurrent=2, max_queued=2, queue_timeout=2.0)
+        got: list[int] = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def worker():
+            async with limiter.slot() as slot_id:
+                got.append(slot_id)
+                if len(got) == 2:
+                    entered.set()
+                await release.wait()
+
+        t1 = asyncio.create_task(worker())
+        t2 = asyncio.create_task(worker())
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        assert sorted(got) == [0, 1]
+        assert limiter.snapshot()["active"] == 2
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert limiter.snapshot()["active"] == 0
+        assert limiter.snapshot()["queued"] == 0
+        await limiter.close()
+
+    asyncio.run(_run())
+
