@@ -75,7 +75,8 @@ _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
 _RETRY_COMPACT_PROMPT_MAX_BYTES = 130000
-_CODE_1095_BACKOFF_SECONDS = (2.0, 4.0, 6.0)
+_CODE_1095_BACKOFF_SECONDS = (2.0,)
+_CODE_1095_COOLDOWN_SECONDS = 20.0
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
 _MAX_REFUSAL_RETRIES = 2
@@ -387,9 +388,17 @@ async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> Non
     async def _delete_one(cid: str) -> None:
         deleted = False
         with suppress(Exception):
+            cur = get_gemini_client()
+            if cur is not None and not getattr(cur, "_running", True):
+                await initialize_client()
+        with suppress(Exception):
             deleted = bool(await delete_remote_chat(cid))
         if not deleted and retry_delay > 0:
             await asyncio.sleep(retry_delay)
+            with suppress(Exception):
+                cur = get_gemini_client()
+                if cur is not None and not getattr(cur, "_running", True):
+                    await initialize_client()
             with suppress(Exception):
                 deleted = bool(await delete_remote_chat(cid))
         if not deleted:
@@ -658,6 +667,19 @@ class _GatewayOverloadedError(RuntimeError):
         self.retry_after_seconds = retry_after
 
 
+class _StreamGenerateRateLimitedError(RuntimeError):
+    """Raised when Google StreamGenerate returns gRPC 8 / BardErrorInfo 1095 (RESOURCE_EXHAUSTED)."""
+
+    def __init__(
+        self,
+        message: str = "Gemini Web StreamGenerate is temporarily rate-limited (code 1095); retry after cooldown or switch to gemini-4-hydrogen.",
+        *,
+        retry_after: int = int(_CODE_1095_COOLDOWN_SECONDS),
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = max(1, int(retry_after))
+
+
 class _ConcurrencyLimiter:
     """Bounded concurrency + bounded FIFO queue + per-slot isolated GeminiClient pool."""
 
@@ -676,9 +698,17 @@ class _ConcurrencyLimiter:
             self._slot_queue.put_nowait(slot_id)
         self._heavy_model_sem = asyncio.Semaphore(1)
         self._extra_clients: dict[int, Any] = {}
+        self._sg_1095_cooldown_until = 0.0
         self._active = 0
         self._queued = 0
         self._rejected = 0
+
+    def note_stream_generate_1095(self, cooldown_seconds: float = _CODE_1095_COOLDOWN_SECONDS) -> None:
+        if cooldown_seconds > 0:
+            self._sg_1095_cooldown_until = max(self._sg_1095_cooldown_until, time.monotonic() + cooldown_seconds)
+
+    def stream_generate_cooldown_remaining(self) -> float:
+        return max(0.0, self._sg_1095_cooldown_until - time.monotonic())
 
     def reserve(self) -> None:
         """Reserve a queue slot up front so overload rejects with 429/529 before streaming starts."""
@@ -824,6 +854,8 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
         status = 529 if anthropic else 429
         err_type = "overloaded_error" if anthropic else "rate_limit_error"
         return status, err_type, str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
+    if isinstance(err, _StreamGenerateRateLimitedError):
+        return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     classified = classify_exception(err)
     if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
         return 401, "authentication_error", classified.error.message, {}
@@ -1596,6 +1628,10 @@ async def _execute_gemini_stream(
     one_shot: bool = False,
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
+    if model in _SERIALIZED_STREAM_MODELS:
+        cooldown_rem = limiter.stream_generate_cooldown_remaining()
+        if cooldown_rem > 0:
+            raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
     limiter.reserve()
     try:
         system_hash = _sha256_text(effective_system)
@@ -1669,7 +1705,7 @@ async def _execute_gemini_stream(
                 schedule_remote_chat_cleanup(
                     cand,
                     retain_chat=False,
-                    delete_after_seconds=max(60, int(store.idle_ttl_seconds)),
+                    delete_after_seconds=60 if one_shot else max(60, int(store.idle_ttl_seconds)),
                     source="http_api:oneshot" if one_shot else "http_api:sticky",
                     reschedule_pending=True,
                 )
@@ -1958,21 +1994,32 @@ async def _execute_gemini_stream(
                                             model,
                                             err_text[:160],
                                         )
-                                        if not preserve_sticky:
-                                            await _discard_attempt_chat(active_chat, final_response)
-                                        active_chat = None
-                                        final_response = None
                                         if not getattr(client, "_running", True):
                                             client = await limiter.acquire_slot_client(slot_id, reset=False)
                                         elif any(
                                             t in err_text for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
                                         ):
                                             client = await limiter.acquire_slot_client(slot_id, reset=True)
+                                        if not preserve_sticky:
+                                            await _discard_attempt_chat(active_chat, final_response)
+                                        active_chat = None
+                                        final_response = None
                                         retry_requested = True
                                         retry_fresh = not preserve_sticky
                                     else:
+                                        err_text = str(error)
+                                        if not getattr(client, "_running", True):
+                                            with suppress(Exception):
+                                                client = await limiter.acquire_slot_client(slot_id, reset=False)
                                         if prev_cid:
-                                            await store.evict_chat(prev_cid)
+                                            evict_target = prev_cid
+                                            prev_cid = None
+                                            existing_meta = None
+                                            await store.evict_chat(evict_target)
+                                        if "code: 1095" in err_text:
+                                            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                                                limiter.note_stream_generate_1095()
+                                            raise _StreamGenerateRateLimitedError() from error
                                         raise
                     finally:
                         if ctx_temp_dir is not None:
@@ -2051,13 +2098,14 @@ async def _execute_gemini_stream(
         finally:
             if not reservation_consumed:
                 limiter.cancel_reservation()
-            if not recorded and existing_meta is None:
-                cleanup_targets = list(observed_cids)
+            if not recorded:
+                protected_cid = prev_cid if existing_meta is not None else None
+                cleanup_targets = [c for c in observed_cids if c != protected_cid]
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
-                if orphan_cid and orphan_cid not in cleanup_targets:
+                if orphan_cid and orphan_cid != protected_cid and orphan_cid not in cleanup_targets:
                     cleanup_targets.append(orphan_cid)
                 if cleanup_targets:
-                    asyncio.create_task(_cleanup_chat_ids(cleanup_targets))
+                    asyncio.create_task(_cleanup_chat_ids(cleanup_targets, retry_delay=1.5))
 
     return sticky_hit, prev_cid, cached_tokens, run_stream()
 

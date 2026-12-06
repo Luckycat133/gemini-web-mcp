@@ -1291,8 +1291,8 @@ def test_concurrency_limiter_serializes_neon_while_allowing_parallel_hydrogen():
     asyncio.run(_run())
 
 
-def test_code_1095_retries_multiple_times_and_preserves_sticky_on_first_hit(monkeypatch, tmp_path):
-    """Transient 1095 cooldown retries up to 3x and preserves sticky metadata on the first retry."""
+def test_code_1095_retries_once_and_preserves_sticky_on_first_hit(monkeypatch, tmp_path):
+    """Single transient 1095 retries once while preserving sticky metadata."""
     from gemini_webapi.exceptions import APIError
 
     calls: list[list[str]] = []
@@ -1314,10 +1314,9 @@ def test_code_1095_retries_multiple_times_and_preserves_sticky_on_first_hit(monk
                     metadata=kwargs["chat"].metadata, images=[],
                 )
                 return
-            # Turn 2 fails twice with 1095 before succeeding on attempt 3
-            if len(calls) in (2, 3):
+            if len(calls) == 2:
                 raise APIError("Failed to generate contents (stream). Unknown API error code: 1095.")
-            kwargs["chat"].metadata = ["c_sticky_recovered", "r_2", "rc_2"]
+            kwargs["chat"].metadata = ["c_sticky_1095", "r_2", "rc_2"]
             yield SimpleNamespace(
                 thoughts_delta="", thoughts="", text_delta="TURN2_RECOVERED", text="TURN2_RECOVERED",
                 metadata=kwargs["chat"].metadata, images=[],
@@ -1346,43 +1345,54 @@ def test_code_1095_retries_multiple_times_and_preserves_sticky_on_first_hit(monk
         })
         assert r2.status_code == 200
         assert r2.json()["content"][0]["text"] == "TURN2_RECOVERED"
-        # Call 2 (Turn 2 attempt 1) and Call 3 (Turn 2 retry 1) both preserved sticky chat metadata;
-        # Call 4 (Turn 2 retry 2) fell back to fresh metadata.
         assert calls[1][:1] == ["c_sticky_1095"]
         assert calls[2][:1] == ["c_sticky_1095"]
-        assert calls[3] == []
 
 
-def test_code_1095_exhausted_returns_502_not_index_error(monkeypatch, tmp_path):
-    """Exhausting all 1095 backoff retries surfaces clean 502 APIError (never IndexError)."""
+def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp_path):
+    """Persistent 1095 (gRPC 8 RESOURCE_EXHAUSTED) returns HTTP 429 + Retry-After and cleans orphan chats."""
     from gemini_webapi.exceptions import APIError
+
+    deleted: list[str] = []
 
     class Always1095Client:
         client = object()
         _running = True
 
         def start_chat(self, **kwargs):
-            return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
+            return SimpleNamespace(metadata=["c_orphan_1095"])
 
         async def generate_content_stream(self, **kwargs):
+            self._running = False
             raise APIError("Failed to generate contents (stream). Unknown API error code: 1095.")
             yield  # pragma: no cover
 
     fake_client = Always1095Client()
+
+    async def fake_init():
+        fake_client._running = True
+        return fake_client
+
+    async def fake_delete(cid):
+        assert fake_client._running is True
+        deleted.append(cid)
+        return True
+
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
-    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "initialize_client", fake_init)
     monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
-    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_delete)
 
     with TestClient(http_api.create_app()) as tc:
         r = tc.post("/v1/messages", json={
             "model": "gemini-4-neon",
             "messages": [{"role": "user", "content": "Hello"}],
         })
-        assert r.status_code == 502
-        assert "tuple index out of range" not in r.text
-        assert r.json()["error"]["type"] == "api_error"
+        assert r.status_code == 429
+        assert r.headers.get("retry-after") == "20"
+        assert r.json()["error"]["type"] == "rate_limit_error"
+        assert "c_orphan_1095" in deleted
 
 
 
