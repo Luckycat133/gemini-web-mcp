@@ -26,7 +26,14 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
+from gemini_webapi.exceptions import (
+    APIError as SDKAPIError,
+    AuthError as SDKAuthError,
+    ModelInvalidError as SDKModelInvalidError,
+    TemporarilyBlockedError as SDKTemporarilyBlockedError,
+    TimeoutError as SDKTimeoutError,
+    UsageLimitExceededError as SDKUsageLimitExceededError,
+)
 
 from . import __version__
 from .client_wrapper import (
@@ -34,6 +41,7 @@ from .client_wrapper import (
     delete_remote_chat,
     get_gemini_client,
     initialize_client,
+    recover_client_connection,
     schedule_remote_chat_cleanup,
 )
 from .constants import is_generation_failure_reply
@@ -236,7 +244,7 @@ class StickyChatStore:
         fingerprints: list[str],
         metadata: list[str] | tuple[str, ...],
     ) -> str | None:
-        clean_meta = tuple(str(item) for item in metadata if isinstance(item, str))
+        clean_meta = tuple(_normalize_chat_metadata(metadata))
         if not clean_meta:
             return None
         cid = clean_meta[0] if clean_meta[0].startswith("c_") else None
@@ -443,6 +451,49 @@ def _sweep_interval() -> float:
     except ValueError:
         return _SWEEP_INTERVAL_SECONDS
     return parsed if parsed > 0 else 0.0
+
+
+def _normalize_chat_metadata(chat_meta: Any) -> list[str]:
+    if not isinstance(chat_meta, (list, tuple)):
+        return []
+    if is_process_session_metadata(chat_meta):
+        return [str(x) for x in chat_meta[:4] if isinstance(x, str)]
+    # StreamGenerate ChatSession metadata only needs [cid, rid, rcid]; stripping
+    # positional Nones from the 10-slot SDK array shifts the trailing "" into
+    # indices 3 -> 4 -> 5 across sticky turns and causes HTTP 400 on Turn 4.
+    return [str(x) for x in chat_meta[:3] if isinstance(x, str)]
+
+
+def _is_retryable_upstream_error(error: Exception, *, has_sticky_meta: bool) -> bool:
+    if isinstance(
+        error,
+        (SDKUsageLimitExceededError, SDKTemporarilyBlockedError, SDKModelInvalidError, SDKAuthError),
+    ):
+        return False
+    if isinstance(error, (SDKTimeoutError, asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    msg = str(error)
+    if any(
+        token in msg
+        for token in (
+            "curl: (28)",
+            "curl: (35)",
+            "curl: (52)",
+            "curl: (56)",
+            "SSL_connect",
+            "Connection closed abruptly",
+            "Status: 0",
+            "Status: 500",
+            "Status: 502",
+            "Status: 503",
+            "Unknown API error code:",
+            "temporary error",
+        )
+    ):
+        return True
+    if isinstance(error, SDKAPIError) and has_sticky_meta and "Status: 400" in msg:
+        return True
+    return False
 
 
 def _is_retryable_canned_refusal(text: str) -> bool:
@@ -1047,19 +1098,26 @@ class _StreamTagFilter:
                 return len(raw), [("text", raw)]
             return None, []
 
-        close_idx = self._buf.lower().find("</tool_call>", open_end)
-        if close_idx < 0:
-            if final:
-                raw = self._buf
-                return len(raw), [("text", raw)]
-            return None, []
-
-        end_idx = close_idx + len("</tool_call>")
-        inner = self._buf[open_end:close_idx]
-        parsed = self._parse_tool_call_json(inner)
-        if parsed is not None:
-            return self._skip_surrounding_blank_lines(end_idx), [("tool_use", parsed)]
-        return end_idx, [("text", self._buf[:end_idx])]
+        lower_buf = self._buf.lower()
+        search_from = open_end
+        first_close_idx = -1
+        while True:
+            close_idx = lower_buf.find("</tool_call>", search_from)
+            if close_idx < 0:
+                if final:
+                    if first_close_idx >= 0:
+                        end_idx = first_close_idx + len("</tool_call>")
+                        return end_idx, [("text", self._buf[:end_idx])]
+                    raw = self._buf
+                    return len(raw), [("text", raw)]
+                return None, []
+            if first_close_idx < 0:
+                first_close_idx = close_idx
+            end_idx = close_idx + len("</tool_call>")
+            parsed = self._parse_tool_call_json(self._buf[open_end:close_idx])
+            if parsed is not None:
+                return self._skip_surrounding_blank_lines(end_idx), [("tool_use", parsed)]
+            search_from = end_idx
 
     def _skip_surrounding_blank_lines(self, pos: int) -> int:
         while pos < len(self._buf) and self._buf[pos] in {"\r", "\n"}:
@@ -1124,7 +1182,13 @@ class _StreamTagFilter:
         try:
             loaded = json.loads(raw)
         except Exception:
-            return None
+            if raw.endswith("}") and raw.count("{") == raw.count("}") + 1:
+                try:
+                    loaded = json.loads(raw + "}")
+                except Exception:
+                    return None
+            else:
+                return None
         return loaded if isinstance(loaded, dict) else None
 
 
@@ -1498,8 +1562,7 @@ async def _execute_gemini_stream(
                                             if use_ps
                                             else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
                                         )
-                                        if isinstance(chat_meta, (list, tuple)):
-                                            observed_meta = [str(x) for x in chat_meta if isinstance(x, str)]
+                                        observed_meta = _normalize_chat_metadata(chat_meta)
                                 except Exception as error:
                                     classified = classify_exception(error)
                                     if (
@@ -1533,17 +1596,23 @@ async def _execute_gemini_stream(
                                     elif (
                                         not stability_retried
                                         and not downstream_emitted
-                                        and isinstance(error, (SDKTimeoutError, asyncio.TimeoutError, TimeoutError))
+                                        and _is_retryable_upstream_error(error, has_sticky_meta=existing_meta is not None)
                                     ):
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=timeout endpoint=%s model=%s timeout=%.1fs",
+                                            "Retrying Gemini Web request before emission reason=%s endpoint=%s model=%s",
+                                            type(error).__name__,
                                             endpoint,
                                             model,
-                                            upstream_timeout,
                                         )
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
+                                        if not getattr(client, "_running", True) or any(
+                                            t in str(error) for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
+                                        ):
+                                            with suppress(Exception):
+                                                await recover_client_connection(refresh_browser_cookie=False)
+                                            client = await initialize_client()
                                         stability_retried = True
                                         retry_requested = True
                                         retry_fresh = True

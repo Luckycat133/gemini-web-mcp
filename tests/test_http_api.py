@@ -826,3 +826,63 @@ def test_sticky_prune_expired_and_failed_delete_reschedules(monkeypatch):
         )
 
     asyncio.run(_run())
+
+
+def test_normalize_chat_metadata_preserves_three_ids_without_shifting_trailing_empty():
+    from src.services.process_session_transport import PS_CONTINUATION_PREFIX
+
+    sdk_meta = ["c_abc", "r_1", "rc_1", None, None, None, None, None, None, ""]
+    assert http_api._normalize_chat_metadata(sdk_meta) == ["c_abc", "r_1", "rc_1"]
+
+    ps_meta = ["c_abc", "r_1", "rc_1", f"{PS_CONTINUATION_PREFIX}tok_123"]
+    assert http_api._normalize_chat_metadata(ps_meta) == ps_meta
+
+
+def test_stream_tag_filter_handles_embedded_closing_tag_and_missing_trailing_brace():
+    flt = http_api._StreamTagFilter({"Bash"})
+    embedded = (
+        '<tool_call>\n'
+        '{"name": "Bash", "arguments": {"command": "python3 -c \'s.split(\\"</tool_call>\\")\'"}}\n'
+        '</tool_call>\n'
+    )
+    events = flt.feed(embedded) + flt.finalize()
+    tool_events = [payload for kind, payload in events if kind == "tool_use"]
+    assert len(tool_events) == 1
+    assert tool_events[0]["name"] == "Bash"
+    assert "</tool_call>" in tool_events[0]["input"]["command"]
+
+    flt2 = http_api._StreamTagFilter({"Bash"})
+    missing_brace = '<tool_call>\n{"name": "Bash", "arguments": {"command": "echo hi"}\n</tool_call>'
+    events2 = flt2.feed(missing_brace) + flt2.finalize()
+    tool_events2 = [payload for kind, payload in events2 if kind == "tool_use"]
+    assert len(tool_events2) == 1
+    assert tool_events2[0]["input"] == {"command": "echo hi"}
+
+
+def test_is_retryable_upstream_error_classifies_transient_curl_and_sticky_400():
+    from gemini_webapi.exceptions import APIError, UsageLimitExceededError
+
+    assert http_api._is_retryable_upstream_error(
+        RuntimeError("Failed to perform, curl: (35) BoringSSL SSL_connect: Connection closed abruptly"),
+        has_sticky_meta=False,
+    ) is True
+    assert http_api._is_retryable_upstream_error(
+        RuntimeError("Failed to perform, curl: (28) Operation timed out after 30003 milliseconds"),
+        has_sticky_meta=False,
+    ) is True
+    assert http_api._is_retryable_upstream_error(
+        APIError("Failed to generate contents. Status: 400"),
+        has_sticky_meta=True,
+    ) is True
+    assert http_api._is_retryable_upstream_error(
+        APIError("Failed to generate contents. Status: 400"),
+        has_sticky_meta=False,
+    ) is False
+    assert http_api._is_retryable_upstream_error(
+        APIError("Failed to generate contents (stream). Unknown API error code: 1095."),
+        has_sticky_meta=False,
+    ) is True
+    assert http_api._is_retryable_upstream_error(
+        UsageLimitExceededError("limit reached"),
+        has_sticky_meta=True,
+    ) is False
