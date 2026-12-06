@@ -380,6 +380,11 @@ def _header_truthy(request: Request, *names: str) -> bool:
     return False
 
 
+def _temporary_chat_enabled() -> bool:
+    """Use native Gemini Web temporary chat by default to isolate personal memory and keep history clean."""
+    return os.environ.get("GEMINI_API_TEMPORARY_CHAT", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
 async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> None:
     targets = [cid for cid in dict.fromkeys(cids) if cid]
     if not targets:
@@ -1773,7 +1778,7 @@ async def _execute_gemini_stream(
                                     file_paths,
                                     existing_meta,
                                 )
-                                temporary_turn = bool(use_ps and one_shot and existing_meta is None)
+                                temporary_turn = bool(one_shot or _temporary_chat_enabled())
                                 used_process_session = use_ps
                                 used_temporary = temporary_turn
                                 chat = None
@@ -1809,6 +1814,7 @@ async def _execute_gemini_stream(
                                                 thinking_level=thinking_level,
                                                 files=file_paths or None,
                                                 chat=chat,
+                                                temporary=temporary_turn,
                                                 timeout=upstream_timeout,
                                             )
                                         async for chunk in upstream_iter:
@@ -2107,6 +2113,7 @@ def create_app() -> Starlette:
         hdrs = {
             "X-Request-Id": request_id,
             "X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss",
+            "X-Gemini-Temporary-Chat": "1" if _temporary_chat_enabled() else "0",
             "X-Gemini-Cache-TTL": str(int(store.idle_ttl_seconds)),
             "X-RateLimit-Limit-Requests": str(snap["max"]),
             "X-RateLimit-Remaining-Requests": str(max(0, snap["max"] - snap["active"])),
@@ -2123,6 +2130,7 @@ def create_app() -> Starlette:
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
+            "temporary_chat": _temporary_chat_enabled(),
             "prompt_cache_ttl_seconds": int(store.idle_ttl_seconds),
             "sticky_sessions": store.active_count,
             "sticky_chats": store.chat_count,
@@ -2620,7 +2628,13 @@ def create_app() -> Starlette:
                 if not getattr(client, "_running", True):
                     client = await limiter.acquire_slot_client(slot_id)
                 chat = client.start_chat(model=model)
-                response = await client.generate_content(prompt=prompt, model=model, chat=chat, timeout=_upstream_timeout())
+                response = await client.generate_content(
+                    prompt=prompt,
+                    model=model,
+                    chat=chat,
+                    temporary=_temporary_chat_enabled(),
+                    timeout=_upstream_timeout(),
+                )
         except Exception as err:
             code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
             return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)

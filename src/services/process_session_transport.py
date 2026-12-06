@@ -279,7 +279,7 @@ def build_init_frame(
     inner += pb_varint(28, 1)
     inner += pb_bytes(31, _DEFAULT_CLIENT_FLAGS)
     inner += pb_bytes(42, pb_varint(1, 2))
-    if temporary and not is_cont:
+    if temporary:
         inner += pb_varint(46, 1)
     inner += pb_varint(50, 0)
     inner += pb_varint(54, 0)
@@ -494,7 +494,7 @@ async def stream_process_session(
         model_id=model_id,
         model_number=model_number,
         thinking_level_id=level_id,
-        temporary=temporary and continuation is None,
+        temporary=temporary,
         build_label=build_label,
         session_uuid=sess_uuid,
     )
@@ -569,7 +569,7 @@ async def stream_process_session(
                 model_number=model_number,
                 thinking_level_id=level_id,
                 req_uuid=req_uuid,
-                temporary=temporary and continuation is None,
+                temporary=temporary,
                 continuation=continuation,
             )
         ).decode("ascii")

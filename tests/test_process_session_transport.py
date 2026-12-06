@@ -71,6 +71,24 @@ def test_init_frame_temporary_and_continuation_encoding():
     f72 = {fn: val.decode("utf-8") for fn, wt, val in ps.iter_pb_fields(c_fields[72]) if wt == 2}
     assert f72 == {1: "c_1122334455667788", 8: "AwAAAAAAAAAQANM7mBjXKZQp46NCJBo"}
 
+    # Temporary multi-turn continuation keeps field 46 == 1 alongside field 72
+    temp_cont_pb = ps.build_init_frame(
+        model_id="56fdd199312815e2",
+        model_number=1,
+        thinking_level_id=4,
+        req_uuid="REQ-UUID-3",
+        temporary=True,
+        continuation=("c_1122334455667788", "AwAAAAAAAAAQANM7mBjXKZQp46NCJBo"),
+    )
+    tcm1 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(temp_cont_pb) if wt == 2)
+    tcm8 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(tcm1[1]) if wt == 2)
+    tcm5 = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(tcm8[8]) if wt == 2)
+    tcm_in = dict((fn, val) for fn, wt, val in ps.iter_pb_fields(tcm5[5]) if wt == 2)
+    tc_fields = {fn: val for fn, _, val in ps.iter_pb_fields(tcm_in[1])}
+    assert tc_fields[46] == 1
+    assert tc_fields[97] == 0
+    assert 72 in tc_fields
+
 
 def test_webchannel_batch_draining_and_frame_parsing():
     # Build synthetic candidate protobuf with text + thoughts + continuation token
@@ -119,16 +137,6 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         ps_calls.append(kwargs)
         if fail_next_ps:
             raise RuntimeError("transient processSession error")
-        if kwargs.get("temporary"):
-            yield ps.ProcessSessionChunk(
-                text="TEMP_PONG",
-                cid="c_temp_ps",
-                rid="r_temp_ps",
-                rcid="rc_temp_ps",
-                continuation_token="TOK_TEMP",
-                is_final=True,
-            )
-            return
         if kwargs.get("continuation"):
             cont_cid, cont_tok = kwargs["continuation"]
             assert cont_cid == "c_mt_ps" and cont_tok == "TOK_T1"
@@ -138,6 +146,16 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
                 rid="r_t2",
                 rcid="rc_t2",
                 continuation_token="TOK_T2",
+                is_final=True,
+            )
+            return
+        if "TEMP_PONG" in kwargs.get("prompt", ""):
+            yield ps.ProcessSessionChunk(
+                text="TEMP_PONG",
+                cid="c_temp_ps",
+                rid="r_temp_ps",
+                rcid="rc_temp_ps",
+                continuation_token="TOK_TEMP",
                 is_final=True,
             )
             return
@@ -197,7 +215,7 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert "c_temp_ps" in deleted
         assert scheduled == []
 
-        # 2. Multi-turn Hydrogen -> Turn 1 + Turn 2 sticky continuation via ps: token
+        # 2. Multi-turn Hydrogen -> Turn 1 + Turn 2 sticky continuation via ps: token (native temporary=True by default)
         r2a = tc.post("/v1/messages", json={
             "model": "gemini-4-hydrogen",
             "max_tokens": 256,
@@ -205,7 +223,8 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         })
         assert r2a.status_code == 200
         assert r2a.json()["content"][0]["text"] == "OK_T1"
-        assert ps_calls[-1]["temporary"] is False
+        assert r2a.headers["X-Gemini-Temporary-Chat"] == "1"
+        assert ps_calls[-1]["temporary"] is True
 
         r2b = tc.post("/v1/messages", json={
             "model": "gemini-4-hydrogen",
@@ -219,8 +238,9 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r2b.status_code == 200
         assert r2b.headers["X-Gemini-Sticky-Session"] == "hit"
         assert r2b.json()["content"][0]["text"] == "REMEMBERED_8842"
+        assert ps_calls[-1]["temporary"] is True
 
-        # 3. Carbon -> routes directly to StreamGenerate
+        # 3. Carbon -> routes directly to StreamGenerate with native temporary=True
         r3 = tc.post("/v1/chat/completions", json={
             "model": "gemini-4-carbon",
             "max_tokens": 32,
@@ -228,6 +248,7 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         })
         assert r3.status_code == 200
         assert r3.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
+        assert sg_calls[-1]["temporary"] is True
         assert len(sg_calls) == 1
 
         # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
