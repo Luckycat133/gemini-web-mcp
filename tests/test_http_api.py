@@ -902,3 +902,51 @@ def test_is_retryable_canned_refusal_matches_common_short_cn_en_refusals():
     # Genuine substantive reply that merely starts apologetically or is long must not retry.
     assert http_api._is_retryable_canned_refusal("抱歉，我无法复现该 bug，原因如下：" + "a" * 200) is False
     assert http_api._is_retryable_canned_refusal("OK-1") is False
+
+
+def test_canned_refusal_after_thinking_still_retries_fresh(monkeypatch, tmp_path):
+    attempts: list[int] = []
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class ThinkThenRefuseClient:
+        client = object()
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            attempts.append(1)
+            kwargs["chat"].metadata = [f"c_tr_{len(attempts)}", "r_1", "rc_1"]
+            if len(attempts) == 1:
+                yield SimpleNamespace(
+                    thoughts_delta="checking policy...", thoughts="checking policy...",
+                    text_delta="由于程序代码的局限，我没法办到。", text="由于程序代码的局限，我没法办到。",
+                    metadata=kwargs["chat"].metadata, images=[],
+                )
+            else:
+                yield SimpleNamespace(
+                    thoughts_delta="working on it", thoughts="working on it",
+                    text_delta="REAL_ANSWER", text="REAL_ANSWER",
+                    metadata=kwargs["chat"].metadata, images=[],
+                )
+
+    fake_client = ThinkThenRefuseClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        resp = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert resp.status_code == 200
+        assert len(attempts) == 2
+        assert "REAL_ANSWER" in resp.text
+        assert "由于程序代码的局限" not in resp.text

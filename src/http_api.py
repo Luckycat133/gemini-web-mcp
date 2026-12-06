@@ -1496,10 +1496,10 @@ async def _execute_gemini_stream(
                                             thought_piece = thought_acc.consume(chunk)
                                             if thought_piece:
                                                 if provisional_mode:
-                                                    for ev in _flush_provisional():
-                                                        yield ev
-                                                downstream_emitted = True
-                                                yield ("thinking", thought_piece)
+                                                    provisional_events.append(("thinking", thought_piece))
+                                                else:
+                                                    downstream_emitted = True
+                                                    yield ("thinking", thought_piece)
                                             text_piece = text_acc.consume(chunk)
                                             if text_piece:
                                                 for ev_kind, ev_payload in tag_filter.feed(text_piece):
