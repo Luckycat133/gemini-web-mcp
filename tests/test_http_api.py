@@ -1096,3 +1096,55 @@ def test_concurrency_limiter_returns_cloud_overload_and_rate_limit_statuses(monk
         assert r_rl.status_code == 429
         assert r_rl.headers["retry-after"] == "42"
         assert r_rl.json()["error"]["type"] == "rate_limit_error"
+
+
+def test_recovery_timeout_is_retried_and_concurrent_retry_does_not_reset_shared_client(monkeypatch, tmp_path):
+    from gemini_webapi.exceptions import APIError
+
+    assert http_api._is_retryable_upstream_error(
+        APIError("The connection to Gemini was lost while generating the response, and recovery timed out."),
+        has_sticky_meta=False,
+    ) is True
+
+    recover_calls: list[bool] = []
+    attempts = 0
+
+    class FakeChat:
+        def __init__(self, metadata=None, model=None):
+            self.metadata = list(metadata) if metadata else []
+
+    class RecoveryTimeoutClient:
+        client = object()
+        _running = True
+
+        def start_chat(self, **kwargs):
+            return FakeChat(**kwargs)
+
+        async def generate_content_stream(self, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise APIError("The connection to Gemini was lost while generating the response, and recovery timed out.")
+            kwargs["chat"].metadata = ["c_rec_ok", "r_1", "rc_1"]
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta="RECOVERED_OK", text="RECOVERED_OK",
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = RecoveryTimeoutClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "recover_client_connection", AsyncMock(side_effect=lambda **kw: recover_calls.append(True)))
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert r.status_code == 200
+        assert attempts == 2
+        assert r.json()["content"][0]["text"] == "RECOVERED_OK"
+        assert recover_calls == []

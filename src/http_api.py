@@ -504,6 +504,8 @@ def _is_retryable_upstream_error(
             "curl: (56)",
             "SSL_connect",
             "Connection closed abruptly",
+            "connection to Gemini was lost",
+            "recovery timed out",
             "Status: 0",
             "Status: 500",
             "Status: 502",
@@ -1771,9 +1773,12 @@ async def _execute_gemini_stream(
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
-                                        if not getattr(client, "_running", True) or any(
+                                        if not getattr(client, "_running", True):
+                                            client = await initialize_client()
+                                        elif limiter.snapshot()["active"] <= 1 and any(
                                             t in str(error) for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
                                         ):
+                                            # Never reset the shared client while another concurrent stream is in flight.
                                             with suppress(Exception):
                                                 await recover_client_connection(refresh_browser_cookie=False)
                                             client = await initialize_client()
