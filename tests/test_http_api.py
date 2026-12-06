@@ -1353,4 +1353,37 @@ def test_code_1095_retries_multiple_times_and_preserves_sticky_on_first_hit(monk
         assert calls[3] == []
 
 
+def test_code_1095_exhausted_returns_502_not_index_error(monkeypatch, tmp_path):
+    """Exhausting all 1095 backoff retries surfaces clean 502 APIError (never IndexError)."""
+    from gemini_webapi.exceptions import APIError
+
+    class Always1095Client:
+        client = object()
+        _running = True
+
+        def start_chat(self, **kwargs):
+            return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
+
+        async def generate_content_stream(self, **kwargs):
+            raise APIError("Failed to generate contents (stream). Unknown API error code: 1095.")
+            yield  # pragma: no cover
+
+    fake_client = Always1095Client()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert r.status_code == 502
+        assert "tuple index out of range" not in r.text
+        assert r.json()["error"]["type"] == "api_error"
+
+
+
 

@@ -1923,7 +1923,8 @@ async def _execute_gemini_stream(
                                         and (
                                             ("code: 1095" in str(error) and code_1095_retries < len(_CODE_1095_BACKOFF_SECONDS))
                                             or (
-                                                not stability_retried
+                                                "code: 1095" not in str(error)
+                                                and not stability_retried
                                                 and _is_retryable_upstream_error(
                                                     error,
                                                     has_sticky_meta=existing_meta is not None,
