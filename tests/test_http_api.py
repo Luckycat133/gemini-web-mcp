@@ -1291,3 +1291,66 @@ def test_concurrency_limiter_serializes_neon_while_allowing_parallel_hydrogen():
     asyncio.run(_run())
 
 
+def test_code_1095_retries_multiple_times_and_preserves_sticky_on_first_hit(monkeypatch, tmp_path):
+    """Transient 1095 cooldown retries up to 3x and preserves sticky metadata on the first retry."""
+    from gemini_webapi.exceptions import APIError
+
+    calls: list[list[str]] = []
+
+    class Flaky1095Client:
+        client = object()
+        _running = True
+
+        def start_chat(self, **kwargs):
+            return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
+
+        async def generate_content_stream(self, **kwargs):
+            meta_in = list(kwargs["chat"].metadata)
+            calls.append(meta_in)
+            if len(calls) == 1:
+                kwargs["chat"].metadata = ["c_sticky_1095", "r_1", "rc_1"]
+                yield SimpleNamespace(
+                    thoughts_delta="", thoughts="", text_delta="TURN1_OK", text="TURN1_OK",
+                    metadata=kwargs["chat"].metadata, images=[],
+                )
+                return
+            # Turn 2 fails twice with 1095 before succeeding on attempt 3
+            if len(calls) in (2, 3):
+                raise APIError("Failed to generate contents (stream). Unknown API error code: 1095.")
+            kwargs["chat"].metadata = ["c_sticky_recovered", "r_2", "rc_2"]
+            yield SimpleNamespace(
+                thoughts_delta="", thoughts="", text_delta="TURN2_RECOVERED", text="TURN2_RECOVERED",
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = Flaky1095Client()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r1 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "messages": [{"role": "user", "content": "Hello"}],
+        })
+        assert r1.status_code == 200
+        r2 = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "messages": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "TURN1_OK"},
+                {"role": "user", "content": "Next"},
+            ],
+        })
+        assert r2.status_code == 200
+        assert r2.json()["content"][0]["text"] == "TURN2_RECOVERED"
+        # Call 2 (Turn 2 attempt 1) and Call 3 (Turn 2 retry 1) both preserved sticky chat metadata;
+        # Call 4 (Turn 2 retry 2) fell back to fresh metadata.
+        assert calls[1][:1] == ["c_sticky_1095"]
+        assert calls[2][:1] == ["c_sticky_1095"]
+        assert calls[3] == []
+
+
+

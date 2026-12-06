@@ -75,6 +75,7 @@ _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
 _RETRY_COMPACT_PROMPT_MAX_BYTES = 130000
+_CODE_1095_BACKOFF_SECONDS = (2.0, 4.0, 6.0)
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
 _MAX_REFUSAL_RETRIES = 2
@@ -1645,6 +1646,7 @@ async def _execute_gemini_stream(
         downstream_emitted = False
         auth_refreshed = False
         stability_retried = False
+        code_1095_retries = 0
         refusal_retries = 0
         ps_disabled_for_request = False
         used_process_session = False
@@ -1716,6 +1718,7 @@ async def _execute_gemini_stream(
 
                 retry_requested = False
                 retry_fresh = False
+                retry_delay = 0.0
 
                 with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
                     ctx_temp_dir: Path | None = None
@@ -1916,27 +1919,46 @@ async def _execute_gemini_stream(
                                         auth_refreshed = True
                                         retry_requested = True
                                     elif (
-                                        not stability_retried
-                                        and not downstream_emitted
-                                        and _is_retryable_upstream_error(
-                                            error,
-                                            has_sticky_meta=existing_meta is not None,
-                                            client_closed=not getattr(client, "_running", True),
+                                        not downstream_emitted
+                                        and (
+                                            ("code: 1095" in str(error) and code_1095_retries < len(_CODE_1095_BACKOFF_SECONDS))
+                                            or (
+                                                not stability_retried
+                                                and _is_retryable_upstream_error(
+                                                    error,
+                                                    has_sticky_meta=existing_meta is not None,
+                                                    client_closed=not getattr(client, "_running", True),
+                                                )
+                                            )
                                         )
                                     ):
                                         err_text = str(error)
-                                        if "code: 1095" in err_text:
+                                        is_code_1095 = "code: 1095" in err_text
+                                        preserve_sticky = False
+                                        if is_code_1095:
+                                            retry_delay = (
+                                                0.0
+                                                if os.environ.get("PYTEST_CURRENT_TEST")
+                                                else _CODE_1095_BACKOFF_SECONDS[code_1095_retries]
+                                            )
+                                            code_1095_retries += 1
                                             disable_ctx_file = True
                                             inline_budget = min(inline_budget, _RETRY_COMPACT_PROMPT_MAX_BYTES)
+                                            preserve_sticky = existing_meta is not None and code_1095_retries == 1
+                                        else:
+                                            stability_retried = True
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=%s slot=%d endpoint=%s model=%s detail=%s",
+                                            "Retrying Gemini Web request before emission reason=%s slot=%d attempt_1095=%d backoff=%.1fs endpoint=%s model=%s detail=%s",
                                             type(error).__name__,
                                             slot_id,
+                                            code_1095_retries,
+                                            retry_delay,
                                             endpoint,
                                             model,
                                             err_text[:160],
                                         )
-                                        await _discard_attempt_chat(active_chat, final_response)
+                                        if not preserve_sticky:
+                                            await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
                                         if not getattr(client, "_running", True):
@@ -1945,9 +1967,8 @@ async def _execute_gemini_stream(
                                             t in err_text for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
                                         ):
                                             client = await limiter.acquire_slot_client(slot_id, reset=True)
-                                        stability_retried = True
                                         retry_requested = True
-                                        retry_fresh = True
+                                        retry_fresh = not preserve_sticky
                                     else:
                                         if prev_cid:
                                             await store.evict_chat(prev_cid)
@@ -1958,6 +1979,8 @@ async def _execute_gemini_stream(
 
                 if not retry_requested:
                     break
+                if retry_delay > 0:
+                    await asyncio.sleep(retry_delay)
                 if retry_fresh:
                     prompt_text = fresh_prompt
                     attach_msgs = messages
