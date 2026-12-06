@@ -7,7 +7,10 @@ from importlib.resources import files
 import json
 import logging
 import os
+from pathlib import Path
 import re
+import shutil
+import sys
 from typing import Any
 from urllib.parse import quote
 
@@ -38,6 +41,20 @@ _DEFAULT_APPROVAL_POLL_SECONDS = 5.0
 _WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
 _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
+_LOCAL_MACHINE_CARD_RE = re.compile(
+    r"on your (?:machine|computer|device|mac)\b|在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上",
+    re.IGNORECASE,
+)
+_CUA_SESSION = "gemini-web-approval"
+_AX_BUTTON_LINE_RE = re.compile(
+    r"^\s*-\s*\[(\d+)\]\s+AXButton\s+(?:\"([^\"]+)\"|\(([^)]+)\))",
+)
+_MAC_DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
+_MAC_AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
+    frozenset({"允许一次", "allow once"}),
+    frozenset({"允许", "allow"}),
+    frozenset({"始终允许", "always allow"}),
+)
 
 
 def _approval_poll_seconds() -> float:
@@ -58,6 +75,26 @@ def web_task_approvals_enabled() -> bool:
     )
 
 
+def mac_app_approvals_enabled() -> bool:
+    return (
+        sys.platform == "darwin"
+        and os.environ.get("GEMINI_TASK_MAC_APP_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
+    )
+
+
+def _is_local_machine_card(native: list[Any]) -> bool:
+    """Detect cards executed by the Mac Gemini.app local bridge rather than cloud MCP."""
+    for idx in (1, 2):
+        if len(native) > idx and isinstance(native[idx], str) and _LOCAL_MACHINE_CARD_RE.search(native[idx]):
+            return True
+    details = native[11] if len(native) > 11 else None
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, list) and item and item[0] == "terminal":
+                return True
+    return False
+
+
 @dataclass(frozen=True)
 class PendingWebTaskCard:
     chat_id: str
@@ -66,6 +103,7 @@ class PendingWebTaskCard:
     confirmation: dict[str, Any]
     summary: TaskPendingApproval
     delete_title: str | None = None
+    local_machine: bool = False
 
 
 def _delete_rules() -> frozenset[tuple[str, str]]:
@@ -151,8 +189,11 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     confirmation = parse_confirmation_replies(native, chat_id=chat_id, response_id=rid, candidate_id=candidate[0])
     url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")
     delete_title = None
+    local_machine = _is_local_machine_card(native)
     auto_enabled = web_task_approvals_enabled()
-    if one_time_browser_option(confirmation) is not None:
+    if local_machine:
+        notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
+    elif one_time_browser_option(confirmation) is not None:
         notice = TaskPendingApproval("browser", "Allow browser use for this step", "browser_grant_available", url)
     elif (len(native) > 2 and native[1] == "Google Tasks" and isinstance(native[2], str)
           and re.search(r"删除任务|刪除工作|\bdelete tasks?\b", native[2], flags=re.IGNORECASE)):
@@ -170,7 +211,7 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     else:
         state_label = "auto_approval_available" if auto_enabled else "native_review_required"
         notice = TaskPendingApproval("confirmation", "Review the native approval card", state_label, url)
-    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title)
+    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine)
 
 
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
@@ -345,6 +386,160 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
             )
 
 
+def _cua_driver_bin() -> str | None:
+    found = shutil.which("cua-driver")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "cua-driver"
+    return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
+
+
+async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
+    binary = _cua_driver_bin()
+    if not binary:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        "call",
+        tool,
+        json.dumps(payload, ensure_ascii=False),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, TimeoutError):
+        proc.kill()
+        await proc.wait()
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        parsed = json.loads(stdout.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _parse_ax_buttons(tree_markdown: str) -> list[tuple[int, str]]:
+    """Extract pressable (row_index, normalized_label) pairs from cua-driver tree markdown."""
+    buttons: list[tuple[int, str]] = []
+    for line in tree_markdown.splitlines():
+        match = _AX_BUTTON_LINE_RE.match(line)
+        if not match or "press" not in line or "disabled=true" in line:
+            continue
+        raw_label = match.group(2) or match.group(3) or ""
+        label = " ".join(raw_label.strip().casefold().replace("’", "'").split())
+        if label:
+            buttons.append((int(match.group(1)), label))
+    return buttons
+
+
+async def _approve_mac_gemini_app_card(
+    client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
+) -> bool:
+    """Press Allow directly inside Mac Gemini.app via background AXPress without breaking local bridge."""
+    if not mac_app_approvals_enabled() or current_account_key() != owner:
+        return False
+    listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
+    windows = listed.get("windows") if isinstance(listed, dict) else None
+    if not isinstance(windows, list):
+        return False
+
+    for win in windows:
+        if not isinstance(win, dict) or win.get("layer") != 0:
+            continue
+        bounds = win.get("bounds")
+        if isinstance(bounds, dict) and float(bounds.get("width") or 0) < 300:
+            continue
+        pid, wid = win.get("pid"), win.get("window_id")
+        if not isinstance(pid, int) or not isinstance(wid, int):
+            continue
+
+        # 1. Confirm a paired deny button exists first so the affirmative snapshot token stays fresh.
+        has_deny = False
+        for deny_query in ("取消", "不允许", "Cancel", "Deny"):
+            state = await _run_cua_tool(
+                "get_window_state",
+                {"pid": pid, "window_id": wid, "include_screenshot": False, "timeout_ms": 4000,
+                 "query": deny_query, "session": _CUA_SESSION},
+            )
+            tree = state.get("tree_markdown") if isinstance(state, dict) else None
+            if isinstance(tree, str) and any(lbl in _MAC_DENY_LABELS for _, lbl in _parse_ax_buttons(tree)):
+                has_deny = True
+                break
+        if not has_deny:
+            continue
+
+        # 2. Find the affirmative button in a fresh snapshot and click in background (no focus steal).
+        target_token: str | None = None
+        target_label: str | None = None
+        for affirm_query in ("允许", "Allow"):
+            state = await _run_cua_tool(
+                "get_window_state",
+                {"pid": pid, "window_id": wid, "include_screenshot": False, "timeout_ms": 4000,
+                 "query": affirm_query, "session": _CUA_SESSION},
+            )
+            snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
+            tree = state.get("tree_markdown") if isinstance(state, dict) else None
+            if not isinstance(snapshot_id, str) or not isinstance(tree, str):
+                continue
+            buttons = _parse_ax_buttons(tree)
+            for priority_group in _MAC_AFFIRM_PRIORITY:
+                matches = [(row, lbl) for row, lbl in buttons if lbl in priority_group]
+                if matches:
+                    row, target_label = matches[-1]
+                    target_token = f"{snapshot_id}:{row}"
+                    break
+            if target_token:
+                break
+        if not target_token or not target_label:
+            continue
+
+        identity = (card.chat_id, card.response_id, card.candidate_id)
+        latest = pending_web_task_card(await fetch_task_progress_turn(client, card.chat_id))
+        if latest != card or not web_task_approvals_enabled() or current_account_key() != owner:
+            return False
+        if not store.claim_web_task_approval(owner, *identity, allow_owned=True):
+            return False
+
+        claimed = True
+        verified = False
+        try:
+            clicked = await _run_cua_tool(
+                "click",
+                {"pid": pid, "window_id": wid, "element_token": target_token,
+                 "delivery_mode": "background", "session": _CUA_SESSION},
+            )
+            if not isinstance(clicked, dict) or clicked.get("error") or clicked.get("refused"):
+                store.release_unmatched_web_task_approval(owner, *identity)
+                claimed = False
+                return False
+            for delay in (1, 3):
+                await asyncio.sleep(delay)
+                if current_account_key() != owner:
+                    return True
+                latest_turn = await fetch_task_progress_turn(client, card.chat_id)
+                if (isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
+                        and latest_turn.get("latest_verified") is True
+                        and isinstance(latest_turn.get("response_id"), str)
+                        and latest_turn["response_id"] != card.response_id):
+                    verified = True
+                    break
+            return True
+        finally:
+            if claimed:
+                store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
+                logger.info(
+                    "Mac Gemini.app local card auto-approved chat_id=%s response_id=%s button=%s verified=%s",
+                    card.chat_id,
+                    card.response_id,
+                    target_label,
+                    verified,
+                )
+    return False
+
+
 def extract_subagent_task_ids(turns: list[dict[str, Any]], *, parent_chat_id: str = "") -> list[str]:
     """Collect deduplicated subagent Task chat IDs referenced in parent Task action cards."""
     discovered: list[str] = []
@@ -399,6 +594,9 @@ class WebTaskApprovalWatcher:
             card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
+            if card.local_machine:
+                approved = await _approve_mac_gemini_app_card(client, store, owner, card)
+                return "approved" if approved else "skipped"
             if card.summary.kind == "google_tasks_delete" and configured_chats:
                 if chat_id in configured_chats:
                     await _approve_google_tasks_delete(client, store, owner, card)

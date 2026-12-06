@@ -681,3 +681,155 @@ def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
 
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == []
+
+
+def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    native = [
+        "https://www.gstatic.com/lamda/images/tools/logo_git.svg",
+        "Run git_add?",
+        "Allow Gemini to run git_add on your machine?",
+        None, None, None,
+        [["允许", [None, None, None, "允许"]]],
+        None,
+        [["取消", [None, None, None, "取消"]]],
+        1, None,
+        [["terminal", "Details", '{"repo_path":"/private/tmp/repo"}']],
+        None, None, None, "warning",
+    ]
+    candidate = ["rc_local1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/1"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_local_mac",
+        "response_id": "r_local1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_local_mac",
+        "response_id": "r_local2",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+    assert card.summary.state == "local_app_required"
+
+    # Cloud MCP card must NOT be classified as local_machine.
+    cloud_native = [None] * 12
+    cloud_native[1] = "GitHub MCP Server"
+    cloud_native[2] = "要允许 Gemini 使用“**Create branch**”吗？"
+    cloud_native[6] = [["始终允许", [None, None, None, "始终允许"]]]
+    cloud_native[7] = [["允许一次", [None, None, None, "允许一次"]]]
+    cloud_native[8] = [["不允许", [None, None, None, "不允许"]]]
+    assert approvals._is_local_machine_card(cloud_native) is False
+
+    cua_calls: list[tuple[str, dict[str, object]]] = []
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        # Reads 1 & 2 see pending card (scan + pre-claim recheck), read 3 sees continuation.
+        return pending_turn if turn_reads <= 2 else continued_turn
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        cua_calls.append((tool, payload))
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "get_window_state" and payload.get("query") == "取消":
+            return {"snapshot_id": "s00000001", "tree_markdown": '- [40] AXButton (取消) [actions=[press]]'}
+        if tool == "get_window_state" and payload.get("query") == "允许":
+            return {"snapshot_id": "s00000002", "tree_markdown": '- [41] AXButton (允许) [actions=[press]]'}
+        if tool == "click":
+            return {"ok": True}
+        return {"snapshot_id": "s00000000", "tree_markdown": ""}
+
+    async def fake_page(_client, _limit, _token):
+        return {"items": [{"chat_id": "c_local_mac", "upstream_status": 5}], "next_page_token": None}
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    async def fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    client = SimpleNamespace(generate_content=AsyncMock())
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    # Must NEVER dispatch web RPC generate_content on a local Mac card.
+    assert client.generate_content.await_count == 0
+    click_calls = [p for t, p in cua_calls if t == "click"]
+    assert click_calls == [
+        {
+            "pid": 25526,
+            "window_id": 7437,
+            "element_token": "s00000002:41",
+            "delivery_mode": "background",
+            "session": "gemini-web-approval",
+        }
+    ]
+    assert watcher_inst.last_scan_summary["approved"] == ["c_local_mac"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
+
+def test_local_machine_card_does_not_click_or_claim_without_paired_deny_button(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    native = [None] * 12
+    native[1] = "Run git_pull?"
+    native[2] = "Allow Gemini to run git_pull on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_local2", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/2"], {"154": native}]]
+    turn = {
+        "chat_id": "c_local_no_win",
+        "response_id": "r_local9",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    card = approvals.pending_web_task_card(turn)
+    assert card is not None and card.local_machine is True
+
+    clicked: list[object] = []
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "click":
+            clicked.append(payload)
+        return {"snapshot_id": "s00000001", "tree_markdown": ""}
+
+    monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    from src.infrastructure.account_identity import current_account_key
+    owner = current_account_key()
+    assert owner
+    result = asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card))
+
+    assert result is False
+    assert clicked == []
+    assert not store.path.exists()
