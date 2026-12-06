@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 import logging
 import os
+import signal
 from collections.abc import Mapping
 from functools import wraps
 from typing import Any, Dict, Optional, Self
@@ -499,6 +500,13 @@ async def _drain_due_cleanup() -> None:
         logger.warning("Deferred cleanup could not run error_type=%s", type(error).__name__)
 
 
+def _parent_process_gone(initial_ppid: int) -> bool:
+    """Return True when a POSIX stdio MCP server has been reparented after parent exit."""
+    if os.name != "posix" or initial_ppid <= 1 or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return os.getppid() != initial_ppid
+
+
 @asynccontextmanager
 async def server_lifespan(_server: Any):
     """Resume durable cleanup while serving and finish active sessions on exit."""
@@ -508,8 +516,14 @@ async def server_lifespan(_server: Any):
         web_task_approvals_enabled,
     )
 
+    initial_ppid = os.getppid()
+
     async def maintain() -> None:
         while True:
+            if _parent_process_gone(initial_ppid):
+                logger.warning("Parent process %s exited; terminating orphaned gemini-web-mcp", initial_ppid)
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
             try:
                 from .infrastructure.operation_store import OperationStore
                 from .services.background import maintain_background_operations, repair_operation_cleanup

@@ -1090,3 +1090,23 @@ def test_update_local_mcp_prune_old_releases_preserves_current_active_and_recent
     removed = mod.prune_old_releases(releases, current=releases / "current_rel", keep=3)
     assert removed == ["old_1"]
     assert sorted(p.name for p in releases.iterdir()) == ["current_rel", "old_active", "recent_1", "recent_2"]
+
+
+def test_server_lifespan_terminates_when_parent_process_exits(monkeypatch):
+    import signal
+    from src import client_wrapper
+
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(client_wrapper, "_parent_process_gone", lambda _ppid: True)
+    monkeypatch.setattr(client_wrapper.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_lifecycle_service", SimpleNamespace(reset_all=AsyncMock()))
+    monkeypatch.setattr(client_wrapper, "_client_manager", SimpleNamespace(reset_async=AsyncMock()))
+
+    async def run_once():
+        async with client_wrapper.server_lifespan(None):
+            await asyncio.sleep(0.05)
+
+    asyncio.run(run_once())
+    assert killed == [(client_wrapper.os.getpid(), signal.SIGTERM)]

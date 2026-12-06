@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -100,10 +101,62 @@ def prune_old_releases(releases: Path, *, current: Path, keep: int = 3) -> list[
     return removed
 
 
+def _restart_gateway_if_loaded() -> bool:
+    """Kickstart the macOS user LaunchAgent gateway when installed so it runs the new release."""
+    if sys.platform != "darwin":
+        return False
+    target = f"gui/{os.getuid()}/com.gemini-web-mcp.gateway"
+    check = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if check.returncode != 0:
+        return False
+    kick = subprocess.run(["launchctl", "kickstart", "-k", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return kick.returncode == 0
+
+
+def _refresh_stale_mcp_processes(releases: Path, *, current: Path) -> dict[str, list[int]]:
+    """Recycle stale idle MCP children under auto-respawning hosts (Antigravity/Codex)."""
+    out = subprocess.check_output(["ps", "-Ao", "pid,ppid,command"], text=True, stderr=subprocess.DEVNULL)
+    procs: dict[int, tuple[int, str]] = {}
+    for line in out.splitlines()[1:]:
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            procs[int(parts[0])] = (int(parts[1]), parts[2])
+    worker_parents = {ppid for _pid, (ppid, cmd) in procs.items() if "src.operation_worker" in cmd}
+    refreshed: list[int] = []
+    skipped_busy: list[int] = []
+    prefix = f"{releases}/"
+    current_prefix = f"{current}/"
+    for pid, (ppid, cmd) in procs.items():
+        if prefix not in cmd or current_prefix in cmd or not cmd.rstrip().endswith("/gemini-web-mcp"):
+            continue
+        parent_cmd = procs.get(ppid, (0, ""))[1]
+        is_auto_respawn_host = (
+            "Antigravity.app" in parent_cmd
+            or "CodexCLI.app" in parent_cmd
+            or ppid == 1
+        )
+        if not is_auto_respawn_host:
+            continue
+        if pid in worker_parents:
+            skipped_busy.append(pid)
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            refreshed.append(pid)
+        except ProcessLookupError:
+            pass
+    return {"refreshed": refreshed, "skipped_busy": skipped_busy}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, help="Install an already built wheel")
     parser.add_argument("--offline", action="store_true", help="Use uv's local cache")
+    parser.add_argument(
+        "--refresh-mcp",
+        action="store_true",
+        help="Send SIGTERM to idle old-release stdio MCP processes under auto-respawning hosts",
+    )
     args = parser.parse_args()
     uv = shutil.which("uv")
     if uv is None:
@@ -151,6 +204,12 @@ def main() -> None:
                 resolved = str(link.readlink())
                 if "gemini-web-mcp" in resolved:
                     link.unlink()
+        gateway_restarted = _restart_gateway_if_loaded()
+        refresh_info = (
+            _refresh_stale_mcp_processes(releases, current=runtime)
+            if args.refresh_mcp
+            else {"refreshed": [], "skipped_busy": []}
+        )
         pruned = prune_old_releases(releases, current=runtime, keep=3)
         print(
             json.dumps(
@@ -159,6 +218,9 @@ def main() -> None:
                     "wheel_sha256": digest,
                     "commands": str(commands),
                     "runtime": str(runtime),
+                    "gateway_restarted": gateway_restarted,
+                    "refreshed_mcp_pids": refresh_info["refreshed"],
+                    "skipped_busy_mcp_pids": refresh_info["skipped_busy"],
                     "pruned_releases": len(pruned),
                 }
             )
