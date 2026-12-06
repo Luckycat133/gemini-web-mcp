@@ -112,7 +112,7 @@ def test_http_api_health_hello_models_and_sticky_anthropic_reuse(monkeypatch, tm
         assert "FollowUp" not in text1
         assert "Hello world" in text1 and "/v1/media/" in text1
         assert calls[0]["model"] == "neon" and calls[0]["thinking_level"] == "high"
-        assert calls[0]["timeout"] == 90.0
+        assert calls[0]["timeout"] == 120.0
         assert len(calls[0]["files"]) == 1
 
         # Verify generated image downloadable via /v1/media/{filename}
@@ -1424,6 +1424,65 @@ def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldow
         assert limiter.snapshot()["queued"] == 0
 
     asyncio.run(_run())
+
+
+def test_carbon_timeout_and_per_request_temporary_override(monkeypatch, tmp_path):
+    """Carbon gets extended 90s/180s watchdog timeouts and X-Gemini-Temporary: 0 opts out per request."""
+    monkeypatch.delenv("GEMINI_API_UPSTREAM_TIMEOUT", raising=False)
+    assert http_api._upstream_timeout("medium", model="carbon") == 90.0
+    assert http_api._upstream_timeout("high", model="carbon") == 180.0
+    assert http_api._upstream_timeout("medium", model="neon") == 60.0
+    assert http_api._upstream_timeout("high", model="neon") == 120.0
+    assert http_api._upstream_timeout("medium", model="hydrogen") == 45.0
+
+    seen: list[dict] = []
+
+    class CarbonClient:
+        client = object()
+        _running = True
+
+        def start_chat(self, **kwargs):
+            return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
+
+        async def generate_content_stream(self, **kwargs):
+            seen.append({"model": kwargs.get("model"), "temporary": kwargs.get("temporary"), "timeout": kwargs.get("timeout")})
+            kwargs["chat"].metadata = ["c_carbon_1", "r_1", "rc_1"]
+            yield SimpleNamespace(
+                thoughts_delta="plan", thoughts="plan", text_delta="CARBON_OK", text="CARBON_OK",
+                metadata=kwargs["chat"].metadata, images=[],
+            )
+
+    fake_client = CarbonClient()
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
+
+    with TestClient(http_api.create_app()) as tc:
+        r_default = tc.post("/v1/messages", json={
+            "model": "gemini-4-carbon",
+            "max_tokens": 256,
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "Think hard"}],
+        })
+        assert r_default.status_code == 200
+        assert r_default.headers["X-Gemini-Temporary-Chat"] == "1"
+        assert seen[-1] == {"model": "carbon", "temporary": True, "timeout": 180.0}
+
+        r_opt_out = tc.post(
+            "/v1/messages",
+            headers={"X-Gemini-Temporary": "0"},
+            json={
+                "model": "gemini-4-carbon",
+                "max_tokens": 256,
+                "messages": [{"role": "user", "content": "Persist this one"}],
+            },
+        )
+        assert r_opt_out.status_code == 200
+        assert r_opt_out.headers["X-Gemini-Temporary-Chat"] == "0"
+        assert seen[-1] == {"model": "carbon", "temporary": False, "timeout": 90.0}
+
 
 
 

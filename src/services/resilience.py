@@ -100,6 +100,16 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
             cookie_source = ""
     if os.environ.get("GEMINI_PSID") and not cookie_source.startswith(("browser_", "browser_worker")):
         return False
+    cache_path = None
+    backup_bytes: bytes | None = None
+    try:
+        from ..client_manager import _verified_browser_session_cache_path
+
+        cache_path = _verified_browser_session_cache_path()
+        if cache_path is not None and cache_path.is_file():
+            backup_bytes = cache_path.read_bytes()
+    except Exception:
+        backup_bytes = None
     try:
         invalidate_verified_browser_session_cache()
         prepare_browser_cookie_cache(force=True)
@@ -113,6 +123,18 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         await initialize_client()
         return True
     except Exception as refresh_error:
+        if (
+            backup_bytes is not None
+            and cache_path is not None
+            and getattr(_client_manager, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+        ):
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(backup_bytes)
+            except OSError:
+                pass
         logger.debug("Silent cookie refresh did not recover auth error_type=%s", type(refresh_error).__name__)
         return False
 

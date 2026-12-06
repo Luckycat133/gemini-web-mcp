@@ -385,6 +385,15 @@ def _temporary_chat_enabled() -> bool:
     return os.environ.get("GEMINI_API_TEMPORARY_CHAT", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
+def _resolve_temporary_chat(request: Request, *, one_shot: bool) -> bool:
+    raw = (request.headers.get("X-Gemini-Temporary") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    return bool(one_shot or _temporary_chat_enabled())
+
+
 async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> None:
     targets = [cid for cid in dict.fromkeys(cids) if cid]
     if not targets:
@@ -437,7 +446,7 @@ def _prune_stale_media(media_dir: Path, max_age_seconds: float = _MEDIA_MAX_AGE_
                     entry.unlink()
 
 
-def _upstream_timeout(thinking_level: str = "medium") -> float:
+def _upstream_timeout(thinking_level: str = "medium", model: str = "hydrogen") -> float:
     raw = os.environ.get("GEMINI_API_UPSTREAM_TIMEOUT", "").strip()
     if not raw:
         base = 45.0
@@ -450,6 +459,14 @@ def _upstream_timeout(thinking_level: str = "medium") -> float:
             if parsed <= 0:
                 return 0.0
             base = parsed
+    if model == "carbon":
+        return max(base, 180.0 if thinking_level == "high" else 90.0)
+    if model == "neon":
+        if thinking_level == "high":
+            return max(base, 120.0)
+        if thinking_level == "medium":
+            return max(base, 60.0)
+        return base
     if thinking_level == "high":
         return max(base, 90.0)
     return base
@@ -1602,6 +1619,7 @@ async def _execute_gemini_stream(
     media_dir: Path,
     base_url: str,
     one_shot: bool = False,
+    temporary_chat: bool | None = None,
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
     if model in _SERIALIZED_STREAM_MODELS:
@@ -1645,7 +1663,7 @@ async def _execute_gemini_stream(
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
         nonlocal client, prev_cid, existing_meta, prompt_text, attach_msgs
         started = time.monotonic()
-        upstream_timeout = _upstream_timeout(thinking_level)
+        upstream_timeout = _upstream_timeout(thinking_level, model=model)
         thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
         visible_text_parts: list[str] = []
         tool_calls: list[dict[str, Any]] = []
@@ -1778,7 +1796,9 @@ async def _execute_gemini_stream(
                                     file_paths,
                                     existing_meta,
                                 )
-                                temporary_turn = bool(one_shot or _temporary_chat_enabled())
+                                temporary_turn = bool(
+                                    temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
+                                )
                                 used_process_session = use_ps
                                 used_temporary = temporary_turn
                                 chat = None
@@ -2108,12 +2128,19 @@ def create_app() -> Starlette:
     )
     media_dir = _media_dir()
 
-    def _base_headers(*, request_id: str, sticky_hit: bool, chat_id: str | None) -> dict[str, str]:
+    def _base_headers(
+        *,
+        request_id: str,
+        sticky_hit: bool,
+        chat_id: str | None,
+        temporary_chat: bool | None = None,
+    ) -> dict[str, str]:
         snap = limiter.snapshot()
+        effective_temp = _temporary_chat_enabled() if temporary_chat is None else temporary_chat
         hdrs = {
             "X-Request-Id": request_id,
             "X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss",
-            "X-Gemini-Temporary-Chat": "1" if _temporary_chat_enabled() else "0",
+            "X-Gemini-Temporary-Chat": "1" if effective_temp else "0",
             "X-Gemini-Cache-TTL": str(int(store.idle_ttl_seconds)),
             "X-RateLimit-Limit-Requests": str(snap["max"]),
             "X-RateLimit-Remaining-Requests": str(max(0, snap["max"] - snap["active"])),
@@ -2203,6 +2230,7 @@ def create_app() -> Starlette:
             _header_truthy(request, "X-Gemini-Temporary", "X-Gemini-One-Shot")
             or (not tools and isinstance(raw_max_tokens, int) and 0 < raw_max_tokens <= 128 and len(messages) == 1)
         )
+        temporary_chat = _resolve_temporary_chat(request, one_shot=one_shot)
         base_url = str(request.base_url).rstrip("/")
         total_input_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
@@ -2218,6 +2246,7 @@ def create_app() -> Starlette:
                 media_dir=media_dir,
                 base_url=base_url,
                 one_shot=one_shot,
+                temporary_chat=temporary_chat,
             )
         except Exception as err:
             code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=True)
@@ -2228,7 +2257,7 @@ def create_app() -> Starlette:
             )
 
         msg_id = f"msg_{uuid.uuid4().hex[:24]}"
-        headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id)
+        headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
         if sticky_hit:
             cache_read_tokens = min(cached_tokens, max(0, total_input_tokens - 1))
             cache_creation_tokens = 0
@@ -2454,6 +2483,7 @@ def create_app() -> Starlette:
             _header_truthy(request, "X-Gemini-Temporary", "X-Gemini-One-Shot")
             or (not tools and isinstance(raw_oai_max, int) and 0 < raw_oai_max <= 128 and len(messages) == 1)
         )
+        temporary_chat = _resolve_temporary_chat(request, one_shot=one_shot)
         base_url = str(request.base_url).rstrip("/")
         prompt_tokens = _estimate_tokens(effective_system) + sum(_estimate_tokens(m.text) for m in messages)
         try:
@@ -2469,13 +2499,14 @@ def create_app() -> Starlette:
                 media_dir=media_dir,
                 base_url=base_url,
                 one_shot=one_shot,
+                temporary_chat=temporary_chat,
             )
         except Exception as err:
             code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
             return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
 
         req_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-        headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id)
+        headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
         created = int(time.time())
         stream_opts = body.get("stream_options")
         include_usage = isinstance(stream_opts, Mapping) and bool(stream_opts.get("include_usage"))
@@ -2633,7 +2664,7 @@ def create_app() -> Starlette:
                     model=model,
                     chat=chat,
                     temporary=_temporary_chat_enabled(),
-                    timeout=_upstream_timeout(),
+                    timeout=_upstream_timeout(model=model),
                 )
         except Exception as err:
             code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
