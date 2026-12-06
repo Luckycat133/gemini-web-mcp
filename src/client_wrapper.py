@@ -485,7 +485,11 @@ def list_pending_remote_chat_cleanup() -> Dict[str, Dict[str, Any]]:
 
 
 async def _drain_due_cleanup() -> None:
+    from .services.web_task_approvals import local_gateway_running
+
     cleanup_expired_sessions()
+    if local_gateway_running():
+        return
     pending = _cleanup_manager.list_pending_cleanup()
     if not any(task.delete_at <= time.time() for task in pending.values()):
         return
@@ -498,7 +502,11 @@ async def _drain_due_cleanup() -> None:
 @asynccontextmanager
 async def server_lifespan(_server: Any):
     """Resume durable cleanup while serving and finish active sessions on exit."""
-    from .services.web_task_approvals import watch_web_task_approvals, web_task_approvals_enabled
+    from .services.web_task_approvals import (
+        _YIELD_TO_LOCAL_GATEWAY,
+        watch_web_task_approvals,
+        web_task_approvals_enabled,
+    )
 
     async def maintain() -> None:
         while True:
@@ -515,7 +523,13 @@ async def server_lifespan(_server: Any):
             await asyncio.sleep(15)
 
     maintenance = asyncio.create_task(maintain())
-    approval_watch = asyncio.create_task(watch_web_task_approvals()) if web_task_approvals_enabled() else None
+    approval_watch = None
+    if web_task_approvals_enabled():
+        token = _YIELD_TO_LOCAL_GATEWAY.set(True)
+        try:
+            approval_watch = asyncio.create_task(watch_web_task_approvals())
+        finally:
+            _YIELD_TO_LOCAL_GATEWAY.reset(token)
     try:
         yield {}
     finally:

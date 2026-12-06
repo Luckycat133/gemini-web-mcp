@@ -1,6 +1,7 @@
 """Observe native approval cards on website Tasks without taking cleanup ownership."""
 
 import asyncio
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 from importlib.resources import files
@@ -10,10 +11,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sys
 from typing import Any
 from urllib.parse import quote
 
+from ..domain.results import classify_exception
 from ..domain.task_progress import TaskPendingApproval
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.account_identity import current_account_key
@@ -41,6 +44,8 @@ _DEFAULT_APPROVAL_POLL_SECONDS = 5.0
 _WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
 _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
+_WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS = 300.0
+_YIELD_TO_LOCAL_GATEWAY: ContextVar[bool] = ContextVar("_YIELD_TO_LOCAL_GATEWAY", default=False)
 _LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上",
     re.IGNORECASE,
@@ -66,6 +71,22 @@ def _approval_poll_seconds() -> float:
     except ValueError:
         return _DEFAULT_APPROVAL_POLL_SECONDS
     return max(2.0, parsed)
+
+
+def local_gateway_running() -> bool:
+    """Return True when the persistent local HTTP gateway (default 127.0.0.1:18090) is listening."""
+    if os.environ.get("GEMINI_TASK_WEB_APPROVALS_FORCE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return False
+    raw_port = os.environ.get("GEMINI_API_PORT", "").strip()
+    try:
+        port = int(raw_port) if raw_port else 18090
+    except ValueError:
+        port = 18090
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+            return True
+    except OSError:
+        return False
 
 
 def web_task_approvals_enabled() -> bool:
@@ -695,7 +716,11 @@ async def watch_web_task_approvals() -> None:
 
     watcher = WebTaskApprovalWatcher()
     consecutive_failures = 0
+    consecutive_rate_limits = 0
     while web_task_approvals_enabled():
+        if _YIELD_TO_LOCAL_GATEWAY.get() and local_gateway_running():
+            await asyncio.sleep(30.0)
+            continue
         sleep_seconds = _approval_poll_seconds()
         try:
             await await_before_deadline(initialize_client(), timeout=60)
@@ -704,40 +729,60 @@ async def watch_web_task_approvals() -> None:
                 timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,
             )
             consecutive_failures = 0
+            consecutive_rate_limits = 0
         except asyncio.CancelledError:
             raise
-        except ClientRateLimited as error:
-            consecutive_failures += 1
-            retry_after = getattr(error, "retry_after_seconds", None)
-            sleep_seconds = (
-                min(max(sleep_seconds, float(retry_after)), 60.0)
-                if isinstance(retry_after, (int, float)) and retry_after > 0
-                else min(sleep_seconds * (2 ** min(consecutive_failures, 3)), _WATCHER_MAX_BACKOFF_SECONDS)
-            )
-            logger.warning("Web Task approval scan rate-limited retry_in=%.1fs", sleep_seconds)
         except Exception as error:
-            consecutive_failures += 1
-            is_auth_or_context = (
-                isinstance(error, ClientAuthenticationRequired)
-                or type(error).__name__ in {"WebContextUnavailable", "AuthError"}
+            is_rate_limited = (
+                isinstance(error, ClientRateLimited)
+                or classify_exception(error).error_code == "RATE_LIMITED"
             )
-            should_recover = (
-                consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
-                or isinstance(error, (asyncio.TimeoutError, TimeoutError, ClientAuthenticationRequired))
-            )
-            logger.warning(
-                "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
-                type(error).__name__,
-                consecutive_failures,
-                should_recover,
-            )
-            if should_recover:
-                try:
-                    await await_before_deadline(
-                        recover_client_connection(refresh_browser_cookie=is_auth_or_context or consecutive_failures >= 3),
-                        timeout=15,
-                    )
-                except Exception as recover_error:
-                    logger.warning("Web Task approval client recovery failed error_type=%s", type(recover_error).__name__)
-            sleep_seconds = min(sleep_seconds * (2 ** min(consecutive_failures - 1, 3)), _WATCHER_MAX_BACKOFF_SECONDS)
+            if is_rate_limited:
+                consecutive_failures += 1
+                consecutive_rate_limits += 1
+                retry_after = getattr(error, "retry_after_seconds", None)
+                base = (
+                    max(sleep_seconds, float(retry_after))
+                    if isinstance(retry_after, (int, float)) and retry_after > 0
+                    else max(sleep_seconds, 30.0)
+                )
+                sleep_seconds = min(
+                    base * (2 ** min(consecutive_rate_limits - 1, 4)),
+                    _WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS,
+                )
+                logger.warning("Web Task approval scan rate-limited retry_in=%.1fs", sleep_seconds)
+            else:
+                consecutive_failures += 1
+                consecutive_rate_limits = 0
+                is_auth_or_context = (
+                    isinstance(error, ClientAuthenticationRequired)
+                    or type(error).__name__ in {"WebContextUnavailable", "AuthError"}
+                )
+                should_recover = (
+                    consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
+                    or isinstance(error, (asyncio.TimeoutError, TimeoutError, ClientAuthenticationRequired))
+                )
+                logger.warning(
+                    "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
+                    type(error).__name__,
+                    consecutive_failures,
+                    should_recover,
+                )
+                if should_recover:
+                    try:
+                        await await_before_deadline(
+                            recover_client_connection(
+                                refresh_browser_cookie=is_auth_or_context or consecutive_failures >= 3,
+                            ),
+                            timeout=15,
+                        )
+                    except Exception as recover_error:
+                        logger.warning(
+                            "Web Task approval client recovery failed error_type=%s",
+                            type(recover_error).__name__,
+                        )
+                sleep_seconds = min(
+                    sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
+                    _WATCHER_MAX_BACKOFF_SECONDS,
+                )
         await asyncio.sleep(sleep_seconds)

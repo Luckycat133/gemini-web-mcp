@@ -833,3 +833,84 @@ def test_local_machine_card_does_not_click_or_claim_without_paired_deny_button(t
     assert result is False
     assert clicked == []
     assert not store.path.exists()
+
+
+def test_watch_web_task_approvals_yields_to_local_gateway_in_stdio_mcp(monkeypatch):
+    from src import client_wrapper
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    init_calls = 0
+    sleeps: list[float] = []
+
+    async def fake_init():
+        nonlocal init_calls
+        init_calls += 1
+        return SimpleNamespace()
+
+    async def fake_sleep(seconds: float):
+        sleeps.append(seconds)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(approvals, "local_gateway_running", lambda: True)
+    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+
+    token = approvals._YIELD_TO_LOCAL_GATEWAY.set(True)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(approvals.watch_web_task_approvals())
+    finally:
+        approvals._YIELD_TO_LOCAL_GATEWAY.reset(token)
+
+    assert init_calls == 0
+    assert sleeps == [30.0]
+
+
+def test_watch_web_task_approvals_backs_off_exponentially_on_temporarily_blocked(tmp_path, monkeypatch):
+    from gemini_webapi.exceptions import TemporarilyBlockedError
+    from src import client_wrapper
+    from src.client_manager import ClientRateLimited
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite3"))
+
+    outcomes: list[Exception] = [
+        TemporarilyBlockedError("blocked 1"),
+        ClientRateLimited(retry_after_seconds=30),
+        ClientRateLimited(retry_after_seconds=30),
+        ClientRateLimited(retry_after_seconds=30),
+        ClientRateLimited(retry_after_seconds=30),
+    ]
+    recover_calls: list[bool] = []
+    sleeps: list[float] = []
+
+    async def fake_init():
+        return SimpleNamespace()
+
+    async def fake_recover(*, refresh_browser_cookie: bool = False):
+        recover_calls.append(refresh_browser_cookie)
+
+    async def fake_scan(self, _client, _store):
+        raise outcomes.pop(0)
+
+    async def fake_sleep(seconds: float):
+        sleeps.append(seconds)
+        if not outcomes:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
+    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", fake_scan)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approvals.watch_web_task_approvals())
+
+    assert recover_calls == []
+    assert sleeps == [30.0, 60.0, 120.0, 240.0, 300.0]
