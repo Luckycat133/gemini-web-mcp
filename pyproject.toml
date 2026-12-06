@@ -32,9 +32,9 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = ["browser-cookie3>=0.19.0,<1"]
-image = ["pillow>=10.0.0,<13"]
-browser-control = ["aiortc>=1.15.0,<2", "pillow>=10.0.0,<13"]
-all = ["browser-cookie3>=0.19.0,<1", "pillow>=10.0.0,<13", "aiortc>=1.15.0,<2"]
+image = ["pillow>=13.0.0,<14"]
+browser-control = ["aiortc>=1.15.0,<2", "pillow>=13.0.0,<14"]
+all = ["browser-cookie3>=0.19.0,<1", "pillow>=13.0.0,<14", "aiortc>=1.15.0,<2"]
 dev = [
     "build>=1.2.0",
     "mypy>=2.0.0,<3",

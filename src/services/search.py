@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..domain import (
     ConversationLifecycleMetadata,
@@ -17,6 +16,7 @@ from ..domain import (
     OperationState,
     result_from_exception,
 )
+from ..infrastructure.response_fields import is_http_url, response_text
 from ..infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
 from .artifacts import observed_backend_from_response
 from .chat import ChatRequest, ChatService
@@ -91,7 +91,7 @@ class ResponseEvidence:
 def response_evidence(responses: Sequence[Any], response: Any, *, stream_text: str = "",
                       observed_at: str | None = None) -> ResponseEvidence:
     """Describe answer and structured sources observed for the selected reply."""
-    answer = (_answer_text(response) or stream_text).strip()
+    answer = (response_text(response) or stream_text).strip()
     sources = observed_sources_from_frames(responses, response)
     return ResponseEvidence(answer, _classify_grounding(answer, sources), sources, len(sources), observed_at)
 
@@ -227,7 +227,7 @@ def observed_sources_from_response(response: Any, *, final_answer: str | None = 
         if not isinstance(url, str):
             continue
         url = url.strip()
-        if not _is_http_url(url) or url in seen:
+        if not is_http_url(url) or url in seen:
             continue
         seen.add(url)
         title = _citation_field(citation, "title")
@@ -239,10 +239,10 @@ def observed_sources_from_response(response: Any, *, final_answer: str | None = 
         for item in getattr(candidates[chosen], "_retrieved_sources", ()):
             if not isinstance(item, CandidateSourceEvidence):
                 continue
-            if not _is_http_url(item.url) or item.url in seen:
+            if not is_http_url(item.url) or item.url in seen:
                 continue
             seen.add(item.url)
-            current_answer = _answer_text(response) or ""
+            current_answer = response_text(response) or ""
             target_answer = current_answer if final_answer is None else final_answer
             verified = attribution_matches_answer(item, current_answer) and attribution_matches_answer(item, target_answer)
             role = "source_attribution" if verified else "retrieved_only"
@@ -266,7 +266,7 @@ def observed_sources_from_frames(responses: Sequence[Any], final_response: Any) 
     for frame in (*responses, final_response):
         if _reply_identity(frame) != anchor:
             continue
-        for source in observed_sources_from_response(frame, final_answer=_answer_text(final_response) or ""):
+        for source in observed_sources_from_response(frame, final_answer=response_text(final_response) or ""):
             if source.url not in seen:
                 seen.add(source.url)
                 sources.append(source)
@@ -333,33 +333,14 @@ def _normalize_domains(domains: Sequence[str]) -> tuple[str, ...]:
     return tuple(normalized)
 
 
-def _answer_text(response: Any) -> str:
-    text = getattr(response, "text", "")
-    return text if isinstance(text, str) else ""
-
-
 def _citation_field(citation: Any, name: str) -> Any:
     if isinstance(citation, Mapping):
         return citation.get(name)
     return getattr(citation, name, None)
 
 
-def _is_http_url(url: str) -> bool:
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
-
-
 def _input_rejected(message: str) -> DomainResult[SearchOperationData]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-        details={"service": "search"},
-    )
+    return DomainResult.input_rejected(message, details={"service": "search"})
 
 
 def _search_failure(

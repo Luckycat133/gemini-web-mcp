@@ -14,6 +14,7 @@ from ..domain.conversations import CleanupObservation, CleanupState
 from ..domain.operations import InlineReportArtifact, OperationReadData, operation_failure_code
 from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
 from ..infrastructure.account_identity import operation_account_matches, uses_omni_video_api
+from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationRecord, OperationStore
 from ..infrastructure.rpc_contracts import execute_contract, get_contract
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
@@ -458,12 +459,12 @@ class OperationService:
             # Authentication recovery may replace the shared client instance.
             client = self.client_provider()
             response = await client.fetch_latest_chat_response(
-                record.upstream_chat_id, limit=10, match=_has_report,
+                record.upstream_chat_id, limit=10, match=has_ready_research_report,
             )
             if not self._research_access(record):
                 return _account_mismatch()
             read_limit = 10
-            if not _has_report(response):
+            if not has_ready_research_report(response):
                 # A later user turn must not hide a report just outside the
                 # initial window. Keep this bounded rather than scanning all
                 # private history.
@@ -471,12 +472,12 @@ class OperationService:
                 if not self._research_access(record):
                     return _account_mismatch()
                 response = await client.fetch_latest_chat_response(
-                    record.upstream_chat_id, limit=read_limit, match=_has_report,
+                    record.upstream_chat_id, limit=read_limit, match=has_ready_research_report,
                 )
                 if not self._research_access(record):
                     return _account_mismatch()
             document = getattr(response, "deep_research_document", None)
-            available = _has_report(response)
+            available = has_ready_research_report(response)
             running = False
             if not available and record.state != OperationState.COMPLETED.value and record.upstream_chat_id:
                 if not self._research_access(record):
@@ -530,10 +531,6 @@ class OperationService:
             if not self._research_access(record):
                 return _account_mismatch()
             return result_from_exception(error, logger=logger, operation="operation_read")
-def _has_report(response: Any) -> bool:
-    document = getattr(response, "deep_research_document", None)
-    content = getattr(document, "content", "")
-    return bool(getattr(document, "ready", False)) and isinstance(content, str) and bool(content.strip())
 
 
 def _operation_failure_message(data: OperationReadData) -> str:

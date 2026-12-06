@@ -41,7 +41,7 @@
   </qa_pair>
   <qa_pair>
     <question>How can an agent distinguish browser Cookie permission failure from Google rejecting an existing Gemini session?</question>
-    <answer>Inspect auth_reason and browser_auth_reason in the AUTH_REQUIRED result. BROWSER_COOKIE_ACCESS_DENIED means the MCP host cannot read browser storage. GEMINI_SESSION_REJECTED means Google rejected the configured session. Automatic discovery verifies a candidate before binding it.</answer>
+    <answer>The eight public tools return isError=true with their original text and structured domain result for AUTH_REQUIRED. Inspect auth_reason and browser_auth_reason in that result. BROWSER_COOKIE_ACCESS_DENIED means the MCP host cannot read browser storage. GEMINI_SESSION_REJECTED means Google rejected the configured session. Automatic discovery verifies a candidate before binding it.</answer>
   </qa_pair>
   <qa_pair>
     <question>Should a completed one-shot tool call keep its Gemini conversation by default, and what explicitly opts into retention?</question>

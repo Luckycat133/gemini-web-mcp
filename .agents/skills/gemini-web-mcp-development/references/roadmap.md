@@ -2,8 +2,8 @@
 
 ## Settled Boundaries
 
-- One repository and shared services support two independent MCP entries, `gemini-mcp-function` and `gemini-mcp-account`.
-- The default catalogs have six tools each. Function owns generation and operation recovery. Account owns explicit conversation and resource management and read-only Task metadata.
+- One repository and shared services support the installed function and account surfaces described in [architecture.md](architecture.md).
+- The default catalogs have eight function tools and six account tools. Function owns generation and operation recovery. Account owns explicit conversation and resource management and read-only Task metadata.
 - No `GEMINI_TOOLS` means the function surface. `function-full` and `account-full` expose the prior catalogs. Assist, compact and other legacy profiles remain compatibility routes.
 - Function media always starts in the background; preserve the same handle for recovery. Cancellation is not implemented.
 - Full-account `gemini_cleanup` is restricted to the MCP-owned ledger.

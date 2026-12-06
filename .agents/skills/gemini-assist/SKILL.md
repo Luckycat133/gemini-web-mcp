@@ -32,11 +32,11 @@ Extend the current task with Gemini assistance: a second opinion, grounded curre
 
 This surface deliberately exposes no history, Cookie, Scheduled, Gem, Prompt, manifest, or cleanup tools.
 
-When the default `gemini-mcp-function` surface is connected, prefer its `gemini_ask` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Hydrogen, and no web or tool enable switch is exposed. Observed source evidence is returned, but answer prose does not prove that an external app action or Task was executed.
+When the default `gemini-web-mcp` surface is connected, prefer its `ask-gemini` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Hydrogen, and no web or tool enable switch is exposed. Observed source evidence is returned, but answer prose does not prove that an external app action or Task was executed.
 
 ## Choose The Tool
 
-The following table describes the five-tool assist compatibility server; on the default function surface, use `gemini_ask` for current-web questions as noted above.
+The following table describes the five-tool assist compatibility server; on the default function surface, use `ask-gemini` for current-web questions as noted above.
 
 | User intent | Tool | What success means |
 | --- | --- | --- |
@@ -48,15 +48,15 @@ The following table describes the five-tool assist compatibility server; on the 
 
 ## Server And Installation
 
-The dedicated assistance entrypoint is `gemini-mcp-assist`; the MCP server name is `gemini_assist_mcp`.
+The dedicated assistance entrypoint is `python -I -m src.surfaces.assist`; the MCP server name is `gemini_assist_mcp`.
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-assist
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.surfaces.assist
 ```
 
 The catalog is exactly five tools: `gemini_ask`, `gemini_search`, `gemini_understand_image`, `gemini_understand`, and `gemini_research`.
 
-For an existing Notebook's sources, use the function server's `gemini_ask(notebook_ids=...)`, which returns a background ordinary-chat handle. Explicit multi-step Task execution uses function `gemini_run_task`; it is a separate mode. Those function-only arguments and Task tools are not part of this five-tool assist schema. Notebook/Task account metadata and explicit deletion use the account server; preserve the original operation handle for result recovery.
+For an existing Notebook's sources, use the default server's `ask-gemini(notebook_ids=...)`, which returns a background ordinary-chat handle. Explicit multi-step Task execution uses `run-task`; it is a separate mode. Those function-only arguments and Task tools are not part of this five-tool assist schema. Notebook/Task account metadata and explicit deletion use the account server; preserve the original operation handle for result recovery.
 
 Use the Flash compatibility default, which prefers discovered Hydrogen, for web search and multimodal understanding. Explicit Neon and Carbon choices must match the current account registry and verified plan. Legacy Argon and Pro remain available only when independently discovered, with no silent substitution. Earlier Argon writing preferences describe historical experience; independently check long-form consistency and constraints.
 
@@ -102,7 +102,7 @@ If the plan request is interrupted before an upstream chat ID is observed and ch
 
 Deduplication lasts only while the seven-day metadata record exists. Never reuse an expired or pruned handle: once its record has been deleted it can be treated as a new start.
 
-Use `gemini_research(action="status" | "result", operation_id=...)` on this surface; `query` may be omitted for those actions. The primary companion server (`gemini-mcp-server`, `GEMINI_TOOLS=research` or `core`) exposes `gemini_get_operation_status(operation_id=...)` and `gemini_get_operation_result(operation_id=...)`. They use the same local SQLite metadata database as this assist server, so an explicit handle works after restart and across clients. Set `GEMINI_OPERATION_DB_PATH` consistently when overriding its default location. Records expire after seven days; prompts, reports and Cookies are never stored in that database. Reads inspect a bounded recent-history window; no observed report can also mean readback was inconclusive or the report lies outside that window. It is not proof that the upstream job is still running. Cancellation is not implemented.
+Use `gemini_research(action="status" | "result", operation_id=...)` on this surface; `query` may be omitted for those actions. The primary companion server (`gemini-web-mcp`) exposes `get-operation`. Pass `status_only=true` for metadata or use the same `operation_id` without that flag for the result. Both servers use the same local SQLite metadata database as this assist server, so an explicit handle works after restart and across clients. Set `GEMINI_OPERATION_DB_PATH` consistently when overriding its default location. Records expire after seven days; prompts, reports and Cookies are never stored in that database. Reads inspect a bounded recent-history window; no observed report can also mean readback was inconclusive or the report lies outside that window. It is not proof that the upstream job is still running. Cancellation is not implemented.
 
 Deep Research requires an AI Plus subscription; report the typed `CAPABILITY_UNAVAILABLE` result instead of retrying.
 

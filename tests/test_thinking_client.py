@@ -1360,7 +1360,7 @@ def test_inject_web_request_options_apply_no_hang_slots():
     ))
     assert out_neon[49] == 40
 
-    # Carbon / Argon (mode 8) -> 99-slot layout with inner[49]=40 without forcing agent84=1
+    # Carbon / Argon (mode 8) -> full 99-slot layout with inner[49]=40
     carbon = [None] * 81
     carbon[79] = 8
     carbon[80] = 4

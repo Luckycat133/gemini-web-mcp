@@ -57,12 +57,12 @@ EXPECTED_REQUIREMENTS = {
 
 EXPECTED_OPTIONAL_REQUIREMENTS = {
     ("browser", "browser-cookie3"): "browser-cookie3>=0.19.0,<1",
-    ("image", "pillow"): "pillow>=10.0.0,<13",
+    ("image", "pillow"): "pillow>=13.0.0,<14",
     ("all", "browser-cookie3"): "browser-cookie3>=0.19.0,<1",
-    ("all", "pillow"): "pillow>=10.0.0,<13",
+    ("all", "pillow"): "pillow>=13.0.0,<14",
     ("all", "aiortc"): "aiortc>=1.15.0,<2",
     ("browser-control", "aiortc"): "aiortc>=1.15.0,<2",
-    ("browser-control", "pillow"): "pillow>=10.0.0,<13",
+    ("browser-control", "pillow"): "pillow>=13.0.0,<14",
 }
 
 

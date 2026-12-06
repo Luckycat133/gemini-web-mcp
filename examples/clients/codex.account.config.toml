@@ -4,8 +4,8 @@
 command = "uvx"
 args = [
   "--from",
-  "git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101",
-  "gemini-mcp-account",
+  "git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3",
+  "python", "-I", "-m", "src.surfaces.account",
 ]
 env_vars = ["GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"]
 startup_timeout_sec = 60

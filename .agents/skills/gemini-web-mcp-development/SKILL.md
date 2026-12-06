@@ -15,7 +15,7 @@ Use this Skill to change the repository. Use the runtime Skills to operate insta
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```
@@ -47,7 +47,7 @@ A green offline suite proves repository contracts. It does not prove current Gem
 
 ## Update local IDE installations
 
-When the local clients use `~/.local/bin/gemini-mcp-function`, deploy verified changes to that shared runtime. Run `.venv/bin/python scripts/update_local_mcp.py` from the tested checkout. If the branch predates the updater, build its wheel with `uv build --wheel` and pass the wheel's absolute path with `--wheel` to the updater in the deployment worktree. Use `git worktree list` to locate it. Reconnect active MCP sessions to load the updated tools.
+For an explicitly requested local runtime update, confirm the clients use the managed `gemini-web-mcp` installation. The updater switches the runtime shared by those clients. Run `.venv/bin/python scripts/update_local_mcp.py` from the tested checkout. If the branch predates the updater, build its wheel with `uv build --wheel` and pass the wheel's absolute path with `--wheel` to the updater in the deployment worktree. Use `git worktree list` to locate it. Reconnect active MCP sessions to load the updated tools.
 
 ## Current source before target topology
 
@@ -74,20 +74,11 @@ Do not rebuild these foundations. Treat the current broad/compact servers as com
 
 ## Business Tool Architecture
 
-One repository and Python distribution exposes two focused surfaces:
-
-| Surface | Console entrypoint | Scope |
-| --- | --- | --- |
-| Function | `gemini-mcp-function` | Six tools for Chat, Task, media, Research, status and results |
-| Account | `gemini-mcp-account` | Six tools for existing conversations, Notebooks and read-only Task metadata |
-
-These are independent MCP connections. The main command without `GEMINI_TOOLS` defaults to the function surface. Use `GEMINI_TOOLS=function-full` or `GEMINI_TOOLS=account-full` with `gemini-mcp-server` to expose either prior 17-tool catalog. Assist, compact and other explicit profiles retain their compatibility semantics. All surfaces reuse shared services and operation storage. The full account `gemini_cleanup` is limited to MCP-owned ledger entries.
-
-The default function tools are `gemini_ask`, `gemini_research`, `gemini_run_task`, `gemini_create_media`, `gemini_get_operation_status` and `gemini_get_operation_result`. Keep status and result separate so status is read-only while result recovery may trigger owned-chat cleanup.
+The wheel exposes `gemini-web-mcp` for model workflows and `gemini-web-cli` for account management. The default MCP catalog is `ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation` and `check-quota`. A separate six-tool account MCP can be started with `python -I -m src.surfaces.account`. For the two legacy 17-tool catalogs set `GEMINI_TOOLS=function-full` or `GEMINI_TOOLS=account-full` when launching `python -I -m src.server`. The full account `gemini_cleanup` handles MCP-owned ledger entries.
 
 `function-full` preserves the earlier request schemas, including `gemini_understand_image`, `gemini_understand`, `gemini_start_chat`, `gemini_send_message`, `gemini_list_sessions`, `gemini_reset_session`, `gemini_generate_image`, `gemini_edit_image`, `gemini_generate_video`, `gemini_generate_music`, `gemini_list_research_report_actions` and `gemini_create_from_research_report`.
 
-Use `gemini_ask` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Hydrogen. Explicit Neon/Carbon and legacy selections must match the current registry. Preserve observed sources and grounding evidence. Keep typed `inputs`, `notebook_ids` and session options mutually exclusive. Notebook IDs start background ordinary Chat (`execution_mode="chat"`). `gemini_run_task` explicitly starts background Task (`execution_mode="task"`) and accepts optional Notebook IDs. Choose Task for an explicitly requested Task or delegated execution that needs tracking or browser operation. Check action-specific app availability and verify changes by resource read-back. Task supports current discovered Hydrogen/Neon/Carbon according to the verified plan, with legacy Flash/Argon compatibility only when discovered. Saved settings in `account-full` have separate runtime evidence. Low/medium/high thinking maps to 1/4/2 in the body and model header. Standard/extended remain low/high aliases and Lite is locked. The five-tool assist compatibility schema retains `gemini_search` with its original arguments.
+Use `ask-gemini` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Hydrogen. Explicit Neon/Carbon and legacy selections must match the current registry. Preserve observed sources and grounding evidence. Keep typed `inputs`, `notebook_ids` and session options mutually exclusive. Notebook IDs start background ordinary Chat (`execution_mode="chat"`). `run-task` explicitly starts background Task (`execution_mode="task"`) and accepts optional Notebook IDs. Choose Task for an explicitly requested Task or delegated execution that needs tracking or browser operation. Check action-specific app availability and verify changes by resource read-back. Task supports current discovered Hydrogen/Neon/Carbon according to the verified plan, with legacy Flash/Argon compatibility only when discovered. Saved settings in `account-full` have separate runtime evidence. Low/medium/high thinking maps to 1/4/2 in the body and model header. Standard/extended remain low/high aliases and Lite is locked. The five-tool assist compatibility schema retains `gemini_search` with its original arguments.
 
 The default account tools are `gemini_history`, `gemini_manage_chat`, `gemini_delete_chat`, `gemini_notebooks`, `gemini_manage_notebook` and `gemini_tasks`.
 

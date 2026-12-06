@@ -2653,24 +2653,31 @@ def create_app() -> Starlette:
         prompt = f"Generate an image: {str(body['prompt']).strip()}"
         model, _ = _resolve_model_and_thinking(str(body.get("model") or "gemini-4-hydrogen"))
         base_url = str(request.base_url).rstrip("/")
+        chat = None
+        response = None
         try:
             client = await initialize_client()
             async with limiter.slot(model=model, serialized=True) as slot_id:
                 if not getattr(client, "_running", True):
                     client = await limiter.acquire_slot_client(slot_id)
                 chat = client.start_chat(model=model)
-                response = await client.generate_content(
-                    prompt=prompt,
-                    model=model,
-                    chat=chat,
-                    temporary=_temporary_chat_enabled(),
-                    timeout=_upstream_timeout(model=model),
-                )
+                hang_ctx = client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext()
+                with hang_ctx:
+                    response = await client.generate_content(
+                        prompt=prompt,
+                        model=model,
+                        chat=chat,
+                        temporary=_temporary_chat_enabled(),
+                        timeout=_upstream_timeout(model=model),
+                    )
         except Exception as err:
+            orphan_cid = _extract_chat_cid(getattr(chat, "metadata", None)) if chat is not None else None
+            if orphan_cid:
+                await _cleanup_chat_ids([orphan_cid], retry_delay=1.5)
             code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
             return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
         saved = await _save_generated_images(response, client, media_dir, base_url)
-        cid = extract_remote_chat_id(response)
+        cid = extract_remote_chat_id(response) or (_extract_chat_cid(getattr(chat, "metadata", None)) if chat is not None else None)
         if cid:
             await _cleanup_chat_ids([cid], retry_delay=1.5)
         if not saved:

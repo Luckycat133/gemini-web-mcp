@@ -23,6 +23,8 @@
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
 
+Maintenance 0.24.7 cleans expired operation metadata transactionally while retaining protected operations and account/chat guards.
+
 ## What It Does
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes.
@@ -63,7 +65,7 @@ Or install the development branch's copy with the cross-agent `skills` CLI:
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -72,7 +74,7 @@ This runtime skill teaches an agent how to operate the installed tools safely. R
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#codex/gemini-tools-polish-20261101" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```
@@ -89,10 +91,10 @@ repository-development skill remain [AGPL-3.0-only](LICENSE).
 One-command, credential-free proof (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101 gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
 ```
 
-This installs into an isolated environment, starts `gemini-mcp-function`, verifies its six-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. It forwards no Gemini Cookies and makes no Gemini request. Replace the branch after `@` with a reviewed commit SHA for an immutable install.
+This installs into an isolated environment, starts `gemini-web-mcp`, verifies its eight-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. It forwards no Gemini Cookies and makes no Gemini request. The source is pinned to a reviewed 0.24.6 commit SHA.
 
 Desktop MCP client configuration for automatic Cookie discovery from an authorized, signed-in Chrome profile. The `all` extra includes browser access, image verification, and Task browser dependencies:
 
@@ -103,8 +105,8 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
       "command": "uvx",
       "args": [
         "--from",
-        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@codex/gemini-tools-polish-20261101",
-        "gemini-mcp-function"
+        "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3",
+        "gemini-web-mcp"
       ]
     }
   }
@@ -114,35 +116,17 @@ Desktop MCP client configuration for automatic Cookie discovery from an authoriz
 For local development from source:
 
 ```bash
-git clone --branch codex/gemini-tools-polish-20261101 https://github.com/Luckycat133/gemini-web-mcp.git
+git clone https://github.com/Luckycat133/gemini-web-mcp.git
 cd gemini-web-mcp
+git checkout --detach b468b855373f057f0ce286cd8a1515fede3ddbc3
 python -m venv .venv
 . .venv/bin/activate
 pip install -e ".[all,dev]"
 ```
 
-Use the command for the surface you want to connect.
+Start the default eight-tool MCP with `gemini-web-mcp`. For account, history and Notebook management use `gemini-web-cli --help`. Clients that need account tools over MCP can start `python -I -m src.surfaces.account` as a separate connection. The [client examples](docs/client-examples.md) also cover the explicit assist, compact and full compatibility profiles.
 
-```bash
-gemini-mcp-function
-gemini-mcp-account
-```
-
-`gemini-mcp-server` without `GEMINI_TOOLS` also serves the function surface. To use either previous 17-tool catalog, run `GEMINI_TOOLS=function-full gemini-mcp-server` or `GEMINI_TOOLS=account-full gemini-mcp-server`. Configure these as separate client entries only when their tools are needed.
-
-Run the compact, low-token facade:
-
-```bash
-gemini-mcp-skill-server
-```
-
-The five-tool assistance server remains available for compatibility:
-
-```bash
-gemini-mcp-assist
-```
-
-`gemini_create_media` starts image generation, image editing, video and music in the background. Deep Research also defaults to background execution. Keep the returned `operation_id`. Use `gemini_get_operation_status` to observe progress and `gemini_get_operation_result` to recover verified files. Result recovery can trigger cleanup of the owned remote conversation, so it has a separate tool annotation. The compact server uses `session(action="operation_status" | "operation_result", session_id=operation_id)` and assist uses `gemini_research(action="status" | "result", operation_id=...)`.
+Use `generate-image`, `generate-video` and `generate-music` to start media jobs, `run-research` for a research report and `get-operation` to read progress or recover the result with its original operation handle.
 
 Image creation and editing accept ordered `image_paths`. A follow-up edit can pass `source_operation_id` and an optional `source_artifact_id` to use a verified saved image from an earlier job. The source is attached first in a new chat. The [2026-11-21 matrix](docs/live-model-matrix-2026-11-21.md) verified three models for both workflows, including visual fidelity and saved-artifact lineage; native same-chat editing remains unverified. [Image workflow examples](docs/tools.md#gemini_create_media)
 

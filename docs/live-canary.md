@@ -92,6 +92,12 @@ python scripts/run_live_canary.py \
   --repository-commit "$(git rev-parse HEAD)"
 ```
 
+For acceptance that should only write a local report, use the script directly
+with the controls above, rather than dispatching the issue-publishing workflow.
+The script does not create or update GitHub issues. Missing dedicated-account
+configuration is a `not_run` result, not live compatibility evidence; do not
+set the confirmation variables for a personal account just to pass the gate.
+
 Run the offline canary contracts with:
 
 ```bash

@@ -41,6 +41,23 @@ def _normalize_shell_continuations(text: str) -> str:
     )
 
 
+def test_client_launch_targets_exist_in_the_published_package() -> None:
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    for path in CLIENTS.glob("*"):
+        if path.suffix == ".toml":
+            servers = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
+        else:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            servers = payload.get("mcpServers") or payload["servers"]
+        for server in servers.values():
+            command, *args = server["args"][2:]
+            if command == "python":
+                assert args[:2] == ["-I", "-m"]
+                assert (PROJECT_ROOT / Path(*args[2].split("."))).with_suffix(".py").is_file()
+            else:
+                assert command in project["project"]["scripts"]
+
+
 def test_codex_configuration_parses_and_forwards_host_secrets() -> None:
     payload = tomllib.loads((CLIENTS / "codex.config.toml").read_text(encoding="utf-8"))
     assert set(payload["mcp_servers"]) == {"gemini"}
@@ -59,7 +76,7 @@ def test_codex_optional_account_configuration_loads_only_account_tools() -> None
     assert set(payload["mcp_servers"]) == {"gemini_account"}
     server = payload["mcp_servers"]["gemini_account"]
     assert server["command"] == "uvx"
-    assert server["args"] == ["--from", CANONICAL_GIT_SOURCE, "gemini-mcp-account"]
+    assert server["args"] == ["--from", CANONICAL_GIT_SOURCE, "python", "-I", "-m", "src.surfaces.account"]
     assert server["env"] == {"GEMINI_AUTO_REFRESH": "false"}
     assert server["env_vars"] == ["GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"]
 
@@ -146,7 +163,7 @@ def test_public_readme_badges_do_not_hardcode_volatile_test_counts() -> None:
 
 def test_client_document_explains_optional_account_and_offline_function_preflight() -> None:
     text = (PROJECT_ROOT / "docs" / "client-examples.md").read_text(encoding="utf-8")
-    assert "gemini-mcp-function" in text and "gemini-mcp-account" in text
+    assert "gemini-web-mcp" in text and "src.surfaces.account" in text
     assert "not enabled by the supplied default files" in text
-    assert "INVALID_ARGUMENT" in text and "gemini_ask" in text
+    assert "INVALID_ARGUMENT" in text and "ask-gemini" in text
     assert "MCP-owned ledger" in text and "never title matches" in text
