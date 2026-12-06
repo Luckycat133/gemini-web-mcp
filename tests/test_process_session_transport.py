@@ -276,10 +276,11 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert sg_calls[-1]["temporary"] is True
         assert len(sg_calls) == 1
 
-        # /health reports process_session_models
+        # /health reports process_session_models and process_session_cooldowns
         r_health = tc.get("/health")
         assert r_health.status_code == 200
         assert r_health.json()["process_session_models"] == ["hydrogen", "neon"]
+        assert r_health.json()["process_session_cooldowns"] == {}
 
         # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
         fail_next_ps = True
@@ -291,3 +292,79 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r4.status_code == 200
         assert r4.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
         assert len(sg_calls) == 2
+
+
+def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, tmp_path):
+    limiter = http_api._ConcurrencyLimiter(max_concurrent=2, max_queued=4, queue_timeout=2.0)
+    # 1st failure does not trip cooldown yet
+    assert limiter.note_process_session_failure("neon", threshold=2, cooldown_seconds=60.0) == 0.0
+    assert limiter.is_process_session_cooling_down("neon") is False
+    # 2nd consecutive failure opens per-model cooldown without affecting hydrogen
+    rem = limiter.note_process_session_failure("neon", threshold=2, cooldown_seconds=60.0)
+    assert rem > 0.0
+    assert limiter.is_process_session_cooling_down("neon") is True
+    assert limiter.is_process_session_cooling_down("hydrogen") is False
+    assert "neon" in limiter.process_session_cooldowns()
+    # Success resets streak and clears cooldown
+    limiter.note_process_session_success("neon")
+    assert limiter.is_process_session_cooling_down("neon") is False
+    assert limiter.process_session_cooldowns() == {}
+
+    # Canned refusal on processSession falls back to StreamGenerate after 1 attempt (not 2)
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    ps_attempts = 0
+    sg_attempts = 0
+
+    async def refusing_ps(**kwargs):
+        nonlocal ps_attempts
+        ps_attempts += 1
+        assert kwargs.get("first_content_timeout") == 45.0
+        yield ps.ProcessSessionChunk(
+            text="I seem to be encountering an error. Can I try something else for you?",
+            cid="c_refused_ps",
+            rid="r_ref",
+            rcid="rc_ref",
+            continuation_token="TOK_REF",
+            is_final=True,
+        )
+
+    class FakeClient:
+        _running = True
+        build_label = "boq_test_bl"
+
+        def start_chat(self, metadata=None, model=None):
+            return SimpleNamespace(metadata=list(metadata) if metadata else [], model=model)
+
+        async def generate_content_stream(self, **kwargs):
+            nonlocal sg_attempts
+            sg_attempts += 1
+            chat = kwargs["chat"]
+            chat.metadata = ["c_sg_after_refusal", "r_sg", "rc_sg"]
+            yield SimpleNamespace(text="TASK_FALLBACK_OK", thoughts="", metadata=list(chat.metadata), images=[])
+
+    fake_client = FakeClient()
+
+    async def fake_init():
+        return fake_client
+
+    async def fake_delete(_cid: str) -> bool:
+        return True
+
+    monkeypatch.setattr(http_api, "initialize_client", fake_init)
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "_stream_process_session", refusing_ps)
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_delete)
+    monkeypatch.setattr(http_api, "schedule_remote_chat_cleanup", lambda *a, **kw: None)
+
+    with TestClient(http_api.create_app()) as tc:
+        r = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "Hello neon"}],
+        })
+        assert r.status_code == 200
+        assert r.json()["content"][0]["text"] == "TASK_FALLBACK_OK"
+        assert ps_attempts == 1
+        assert sg_attempts == 1

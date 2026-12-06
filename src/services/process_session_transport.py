@@ -504,6 +504,7 @@ async def stream_process_session(
     temporary: bool = False,
     continuation: tuple[str, str] | None = None,
     timeout: float = 60.0,
+    first_content_timeout: float | None = None,
 ) -> AsyncIterator[ProcessSessionChunk]:
     """Stream one Gemini 4 turn via /v1/processSession without triggering Task mode."""
     from curl_cffi.requests import AsyncSession
@@ -762,13 +763,33 @@ async def stream_process_session(
             if r3.status_code != 200:
                 raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
-            deadline = time.monotonic() + timeout
+            now_mono = time.monotonic()
+            deadline = now_mono + timeout
+            first_deadline = (
+                min(deadline, now_mono + first_content_timeout)
+                if first_content_timeout is not None and first_content_timeout > 0
+                else deadline
+            )
             emitted_any_content = False
             while True:
-                remaining = deadline - time.monotonic()
+                active_deadline = deadline if emitted_any_content else first_deadline
+                remaining = active_deadline - time.monotonic()
                 if remaining <= 0:
-                    raise asyncio.TimeoutError("processSession response timed out")
-                item = await asyncio.wait_for(queue.get(), timeout=remaining)
+                    msg = (
+                        "processSession response timed out"
+                        if emitted_any_content
+                        else "processSession first-content timed out"
+                    )
+                    raise asyncio.TimeoutError(msg)
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except asyncio.TimeoutError as exc:
+                    msg = (
+                        "processSession response timed out"
+                        if emitted_any_content
+                        else "processSession first-content timed out"
+                    )
+                    raise asyncio.TimeoutError(msg) from exc
                 if item is None:
                     break
                 if isinstance(item, BaseException):
