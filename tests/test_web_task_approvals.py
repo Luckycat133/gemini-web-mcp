@@ -1116,3 +1116,50 @@ def test_server_lifespan_terminates_when_parent_process_exits(monkeypatch):
 
     asyncio.run(run_once())
     assert killed == [(client_wrapper.os.getpid(), signal.SIGTERM)]
+
+
+def test_web_watcher_idle_skips_repeat_completed_parent_scans_and_relaxes_cadence(tmp_path, monkeypatch):
+    from src import client_wrapper
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    items = [{"chat_id": f"c_done_{i}", "upstream_status": 3} for i in range(4)]
+    scanned_parents: list[str] = []
+
+    async def fake_page(_client, _limit, _token):
+        return {"items": items, "next_page_token": None}
+
+    async def fake_turns(_client, cid, limit=8):
+        scanned_parents.append(cid)
+        return []
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(SimpleNamespace(), store))
+    asyncio.run(watcher_inst.scan(SimpleNamespace(), store))
+    # Scan 1 inspects 3 recent completed parents; idle scan 2 skips re-reading those same completed chats.
+    assert scanned_parents == ["c_done_0", "c_done_1", "c_done_2"]
+    assert watcher_inst.last_scan_summary["active_tasks"] == 0
+
+    sleeps: list[float] = []
+
+    async def fake_init():
+        return SimpleNamespace()
+
+    async def fake_sleep(seconds: float):
+        sleeps.append(seconds)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
+    monkeypatch.setattr(approvals.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approvals.watch_web_task_approvals())
+    assert sleeps == [15.0]

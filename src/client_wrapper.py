@@ -534,7 +534,7 @@ async def server_lifespan(_server: Any):
                 await _drain_due_cleanup()
             except Exception as error:
                 logger.warning("Cleanup queue remains unverified error_type=%s", type(error).__name__)
-            await asyncio.sleep(15)
+            await asyncio.sleep(30)
 
     maintenance = asyncio.create_task(maintain())
     approval_watch = None

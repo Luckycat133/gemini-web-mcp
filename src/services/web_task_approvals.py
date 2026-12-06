@@ -41,6 +41,7 @@ _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
 _APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
 _DEFAULT_APPROVAL_POLL_SECONDS = 5.0
+_IDLE_APPROVAL_POLL_SECONDS = 15.0
 _WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
 _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
@@ -724,6 +725,7 @@ class WebTaskApprovalWatcher:
         self.owner: str | None = None
         self.page_token: str | None = None
         self.last_scan_summary: dict[str, Any] = {}
+        self._scanned_completed_cids: set[str] = set()
 
     async def _process_task_chat(
         self,
@@ -762,6 +764,7 @@ class WebTaskApprovalWatcher:
             return
         if owner != self.owner:
             self.owner, self.page_token = owner, None
+            self._scanned_completed_cids.clear()
         # Always scan Page 1 (most recently updated / active Tasks) first so active cards
         # never sit behind historical pages.
         page = await fetch_task_metadata_page(client, 20, None)
@@ -770,6 +773,7 @@ class WebTaskApprovalWatcher:
         items = list(page["items"])
         self.page_token = page.get("next_page_token")
         configured_chats = {chat_id for chat_id, _ in _delete_rules()}
+        active_tasks = sum(1 for task in items if task.get("upstream_status") in {2, TASK_STATUS_INPUT_REQUIRED})
 
         processed_cids: set[str] = set()
         approved: list[str] = []
@@ -804,11 +808,17 @@ class WebTaskApprovalWatcher:
                 if completed_parents_scanned >= _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT:
                     continue
                 completed_parents_scanned += 1
+                if active_tasks == 0 and parent_cid in self._scanned_completed_cids:
+                    continue
             parents_scanned += 1
             try:
                 turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
             except Exception:
                 continue
+            if status == 3:
+                self._scanned_completed_cids.add(parent_cid)
+                if len(self._scanned_completed_cids) > 128:
+                    self._scanned_completed_cids.clear()
             if current_account_key() != owner:
                 break
             for sub_cid in extract_subagent_task_ids(turns, parent_chat_id=parent_cid):
@@ -826,6 +836,7 @@ class WebTaskApprovalWatcher:
 
         self.last_scan_summary = {
             "enabled": True,
+            "active_tasks": active_tasks,
             "parents_scanned": parents_scanned,
             "subagents_discovered": subagents_discovered,
             "approved": approved,
@@ -861,6 +872,14 @@ async def watch_web_task_approvals() -> None:
             )
             consecutive_failures = 0
             consecutive_rate_limits = 0
+            summary = watcher.last_scan_summary
+            if (
+                isinstance(summary, dict)
+                and summary.get("active_tasks") == 0
+                and not summary.get("approved")
+                and not summary.get("errors")
+            ):
+                sleep_seconds = max(sleep_seconds, _IDLE_APPROVAL_POLL_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception as error:

@@ -41,6 +41,7 @@ from .client_wrapper import (
     delete_remote_chat,
     get_gemini_client,
     initialize_client,
+    list_pending_remote_chat_cleanup,
     recover_client_connection,
     schedule_remote_chat_cleanup,
 )
@@ -2231,16 +2232,21 @@ def create_app() -> Starlette:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Gemini Web client warmup failed: %s", exc)
 
+    async def _cleanup_if_due() -> None:
+        pending = list_pending_remote_chat_cleanup()
+        if any(item["delete_at"] <= time.time() for item in pending.values()):
+            await cleanup_due_remote_chats()
+
     async def _sweep_loop(interval: float) -> None:
         await asyncio.sleep(min(5.0, interval))
         with suppress(Exception):
-            await cleanup_due_remote_chats()
+            await _cleanup_if_due()
         while True:
             await asyncio.sleep(interval)
             with suppress(Exception):
                 await store.prune_expired()
             with suppress(Exception):
-                await cleanup_due_remote_chats()
+                await _cleanup_if_due()
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
