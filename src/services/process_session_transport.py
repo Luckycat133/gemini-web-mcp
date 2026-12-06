@@ -31,6 +31,9 @@ _DEFAULT_TIMEZONE = "Asia/Shanghai"
 _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
 _API_KEY_RE = re.compile(r'"d2zJAe":"(AIza[0-9A-Za-z_-]{30,45})"')
+_SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"([A-Za-z0-9_=-]{50,})"')
+_DEFAULT_PS_MODELS = frozenset({"hydrogen", "neon"})
+_SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _MODEL_IDS: dict[str, str] = {
     "hydrogen": "56fdd199312815e2",
@@ -39,6 +42,7 @@ _MODEL_IDS: dict[str, str] = {
 }
 
 _API_KEY_CACHE: dict[str, str] = {}
+_SHELL_CONFIG_CACHE: dict[str, tuple[str, str | None, float]] = {}
 _API_KEY_LOCK = asyncio.Lock()
 
 PS_CONTINUATION_PREFIX = "ps:"
@@ -46,6 +50,14 @@ PS_CONTINUATION_PREFIX = "ps:"
 
 def process_session_enabled() -> bool:
     return os.environ.get("GEMINI_API_PROCESS_SESSION", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def process_session_models() -> frozenset[str]:
+    raw = os.environ.get("GEMINI_API_PROCESS_SESSION_MODELS", "").strip()
+    if not raw:
+        return _DEFAULT_PS_MODELS
+    parsed = frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+    return parsed & frozenset(_MODEL_IDS)
 
 
 def is_process_session_metadata(metadata: tuple[str, ...] | list[str] | None) -> bool:
@@ -218,6 +230,11 @@ def compute_sapisidhash_header(
 
 def extract_process_session_api_key(html: str) -> str | None:
     match = _API_KEY_RE.search(html or "")
+    return match.group(1) if match else None
+
+
+def extract_process_session_server_token(html: str) -> str | None:
+    match = _SERVER_TOKEN_RE.search(html or "")
     return match.group(1) if match else None
 
 
@@ -438,14 +455,23 @@ def _resolve_model_id(client: Any, model: str) -> str:
     return _MODEL_IDS["hydrogen"]
 
 
-async def _ensure_api_key(cookies: Mapping[str, str], account_key: str) -> str:
-    cached = _API_KEY_CACHE.get(account_key)
-    if cached:
-        return cached
+async def _ensure_shell_config(
+    cookies: Mapping[str, str],
+    account_key: str,
+    *,
+    force_refresh: bool = False,
+) -> tuple[str, str | None]:
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _SHELL_CONFIG_CACHE.get(account_key)
+        if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
+            return cached[0], cached[1]
     async with _API_KEY_LOCK:
-        cached = _API_KEY_CACHE.get(account_key)
-        if cached:
-            return cached
+        now = time.monotonic()
+        if not force_refresh:
+            cached = _SHELL_CONFIG_CACHE.get(account_key)
+            if cached and (now - cached[2]) < _SHELL_CONFIG_TTL_SECONDS:
+                return cached[0], cached[1]
         from curl_cffi.requests import AsyncSession
 
         async with AsyncSession(cookies=dict(cookies), impersonate="chrome") as session:
@@ -455,8 +481,18 @@ async def _ensure_api_key(cookies: Mapping[str, str], account_key: str) -> str:
             api_key = extract_process_session_api_key(resp.text)
             if not api_key:
                 raise RuntimeError("Could not discover d2zJAe public API key from Gemini web shell.")
+            server_token = extract_process_session_server_token(resp.text)
             _API_KEY_CACHE[account_key] = api_key
-            return api_key
+            _SHELL_CONFIG_CACHE[account_key] = (api_key, server_token, time.monotonic())
+            return api_key, server_token
+
+
+async def _ensure_api_key(cookies: Mapping[str, str], account_key: str) -> str:
+    cached = _API_KEY_CACHE.get(account_key)
+    if cached:
+        return cached
+    api_key, _ = await _ensure_shell_config(cookies, account_key)
+    return api_key
 
 
 async def stream_process_session(
@@ -480,7 +516,7 @@ async def stream_process_session(
         if isinstance(raw_cookies, Mapping):
             cookies = {str(k): str(v) for k, v in raw_cookies.items()}
     account_key = current_account_key() or "default"
-    api_key = await _ensure_api_key(cookies, account_key)
+    api_key, server_token = await _ensure_shell_config(cookies, account_key)
     auth_header = compute_sapisidhash_header(cookies)
 
     model_id = _resolve_model_id(client, model)
@@ -500,10 +536,14 @@ async def stream_process_session(
     )
     ext5358_b64 = base64.b64encode(pb_str(1, req_uuid) + pb_varint(2, 1)).decode("ascii")
 
-    http_headers_param = "\r\n".join([
+    http_header_lines = [
         f"Authorization:{auth_header}",
         "X-Goog-AuthUser:0",
         f"X-Goog-Api-Key:{api_key}",
+    ]
+    if server_token:
+        http_header_lines.append(f"X-Server-Token:{server_token}")
+    http_header_lines.extend([
         f"x-goog-ext-525001261-bin:{ext525_b64}",
         "x-goog-ext-73010989-bin:CAA=",
         f"x-goog-ext-525005358-bin:{ext5358_b64}",
@@ -511,6 +551,7 @@ async def stream_process_session(
         "X-WebChannel-Content-Type:application/x-protobuf",
         "",
     ])
+    http_headers_param = "\r\n".join(http_header_lines)
     common_headers = {
         "Origin": GEMINI_ORIGIN,
         "Referer": f"{GEMINI_ORIGIN}/",
@@ -552,6 +593,7 @@ async def stream_process_session(
             timeout=min(20.0, timeout),
         )
         if r1.status_code != 200:
+            _SHELL_CONFIG_CACHE.pop(account_key, None)
             raise RuntimeError(f"processSession handshake failed (HTTP {r1.status_code})")
         gsessionid = str(r1.headers.get("x-http-session-id") or "")
         batches, _ = drain_webchannel_batches(r1.text)
@@ -592,91 +634,105 @@ async def stream_process_session(
         if r2.status_code != 200:
             raise RuntimeError(f"processSession init failed (HTTP {r2.status_code})")
 
+        reader_deadline = time.monotonic() + timeout + 10.0
+
         async def _reader() -> None:
             nonlocal last_seq, cid, r_id, rcid, cont_token, best_text, best_thoughts, identity_reported
-            buf = ""
             try:
-                async with session.stream(
-                    "GET",
-                    PROCESS_SESSION_URL,
-                    params={
-                        "VER": "8",
-                        "gsessionid": gsessionid,
-                        "SID": sid,
-                        "RID": "rpc",
-                        "AID": "0",
-                        "CI": "0",
-                        "TYPE": "xmlhttp",
-                        "zx": _rand_zx(),
-                        "t": "1",
-                    },
-                    headers=common_headers,
-                    timeout=timeout + 10.0,
-                ) as resp:
-                    if resp.status_code != 200:
-                        await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
+                # Google WebChannel VER=8 rotates idle GET long-poll connections every ~60s
+                # with a clean HTTP 200 EOF. Re-poll with AID=last_seq until explicit close,
+                # __sm__, continuation_token, or total deadline so long Neon/Carbon turns finish.
+                while True:
+                    remaining = reader_deadline - time.monotonic()
+                    if remaining <= 0:
+                        await queue.put(asyncio.TimeoutError("processSession GET stream timed out"))
                         return
-                    async for raw_chunk in resp.aiter_content():
-                        if not raw_chunk:
-                            continue
-                        buf += raw_chunk.decode("utf-8", errors="replace")
-                        parsed_batches, buf = drain_webchannel_batches(buf)
-                        for batch in parsed_batches:
-                            for item in batch:
-                                if not (isinstance(item, list) and len(item) >= 2):
-                                    continue
-                                if isinstance(item[0], int):
-                                    last_seq = item[0]
-                                payload = item[1]
-                                if payload == ["close"]:
-                                    await queue.put(None)
-                                    return
-                                if isinstance(payload, dict) and "__sm__" in payload:
-                                    status_blob = json.dumps(payload["__sm__"], ensure_ascii=False)
-                                    if '"error"' in status_blob:
-                                        await queue.put(RuntimeError(f"processSession upstream error: {status_blob[:240]}"))
-                                        return
-                                    await queue.put(None)
-                                    return
-                                if isinstance(payload, list) and payload and isinstance(payload[0], str) and len(payload[0]) > 8:
-                                    b64 = payload[0]
-                                    try:
-                                        raw_pb = base64.b64decode(b64 + "=" * (-len(b64) % 4))
-                                    except Exception:
+                    buf = ""
+                    saw_any_batch = False
+                    async with session.stream(
+                        "GET",
+                        PROCESS_SESSION_URL,
+                        params={
+                            "VER": "8",
+                            "gsessionid": gsessionid,
+                            "SID": sid,
+                            "RID": "rpc",
+                            "AID": str(last_seq),
+                            "CI": "0",
+                            "TYPE": "xmlhttp",
+                            "zx": _rand_zx(),
+                            "t": "1",
+                        },
+                        headers=common_headers,
+                        timeout=min(75.0, max(10.0, remaining)),
+                    ) as resp:
+                        if resp.status_code != 200:
+                            await queue.put(RuntimeError(f"processSession GET stream failed (HTTP {resp.status_code})"))
+                            return
+                        async for raw_chunk in resp.aiter_content():
+                            if not raw_chunk:
+                                continue
+                            buf += raw_chunk.decode("utf-8", errors="replace")
+                            parsed_batches, buf = drain_webchannel_batches(buf)
+                            for batch in parsed_batches:
+                                saw_any_batch = True
+                                for item in batch:
+                                    if not (isinstance(item, list) and len(item) >= 2):
                                         continue
-                                    frame = parse_process_session_frame(raw_pb)
-                                    if frame.cid:
-                                        cid = frame.cid
-                                    if frame.rid:
-                                        r_id = frame.rid
-                                    if frame.rcid:
-                                        rcid = frame.rcid
-                                    if frame.text:
-                                        best_text = frame.text
-                                    if frame.thoughts:
-                                        best_thoughts = frame.thoughts
-                                    if frame.continuation_token:
-                                        cont_token = frame.continuation_token
-                                    if cid and not identity_reported:
-                                        identity_reported = True
-                                        observe_upstream_identity(
-                                            ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
-                                        )
-                                    if frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token:
-                                        chunk = ProcessSessionChunk(
-                                            text=best_text,
-                                            thoughts=best_thoughts,
-                                            cid=cid,
-                                            rid=r_id,
-                                            rcid=rcid,
-                                            continuation_token=cont_token,
-                                            is_final=bool(frame.continuation_token),
-                                        )
-                                        await queue.put(chunk)
-                                    if frame.continuation_token:
+                                    if isinstance(item[0], int):
+                                        last_seq = max(last_seq, item[0])
+                                    payload = item[1]
+                                    if payload == ["close"]:
                                         await queue.put(None)
                                         return
-                await queue.put(None)
+                                    if isinstance(payload, dict) and "__sm__" in payload:
+                                        status_blob = json.dumps(payload["__sm__"], ensure_ascii=False)
+                                        if '"error"' in status_blob:
+                                            await queue.put(RuntimeError(f"processSession upstream error: {status_blob[:240]}"))
+                                            return
+                                        await queue.put(None)
+                                        return
+                                    if isinstance(payload, list) and payload and isinstance(payload[0], str) and len(payload[0]) > 8:
+                                        b64 = payload[0]
+                                        try:
+                                            raw_pb = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+                                        except Exception:
+                                            continue
+                                        frame = parse_process_session_frame(raw_pb)
+                                        if frame.cid:
+                                            cid = frame.cid
+                                        if frame.rid:
+                                            r_id = frame.rid
+                                        if frame.rcid:
+                                            rcid = frame.rcid
+                                        if frame.text:
+                                            best_text = frame.text
+                                        if frame.thoughts:
+                                            best_thoughts = frame.thoughts
+                                        if frame.continuation_token:
+                                            cont_token = frame.continuation_token
+                                        if cid and not identity_reported:
+                                            identity_reported = True
+                                            observe_upstream_identity(
+                                                ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
+                                            )
+                                        if frame.text or frame.thoughts or frame.is_final_candidate or frame.continuation_token:
+                                            chunk = ProcessSessionChunk(
+                                                text=best_text,
+                                                thoughts=best_thoughts,
+                                                cid=cid,
+                                                rid=r_id,
+                                                rcid=rcid,
+                                                continuation_token=cont_token,
+                                                is_final=bool(frame.continuation_token),
+                                            )
+                                            await queue.put(chunk)
+                                        if frame.continuation_token:
+                                            await queue.put(None)
+                                            return
+                    if not saw_any_batch:
+                        await queue.put(None)
+                        return
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -707,6 +763,7 @@ async def stream_process_session(
                 raise RuntimeError(f"processSession prompt send failed (HTTP {r3.status_code})")
 
             deadline = time.monotonic() + timeout
+            emitted_any_content = False
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -716,7 +773,11 @@ async def stream_process_session(
                     break
                 if isinstance(item, BaseException):
                     raise item
+                if item.text or item.thoughts:
+                    emitted_any_content = True
                 yield item
+            if not emitted_any_content:
+                raise RuntimeError("processSession stream completed without output")
         finally:
             if not reader_task.done():
                 reader_task.cancel()

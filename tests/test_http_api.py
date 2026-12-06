@@ -1407,7 +1407,8 @@ def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp
 def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldown():
     fake_client = SimpleNamespace(_running=True, build_label="boq_test")
     assert http_api._can_use_process_session(fake_client, "hydrogen", "high", [], None) is True
-    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is False
+    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is True
+    assert http_api._can_use_process_session(fake_client, "carbon", "high", [], None) is False
 
     async def _run():
         import pytest
@@ -1431,7 +1432,8 @@ def test_carbon_timeout_and_per_request_temporary_override(monkeypatch, tmp_path
     monkeypatch.delenv("GEMINI_API_UPSTREAM_TIMEOUT", raising=False)
     assert http_api._upstream_timeout("medium", model="carbon") == 90.0
     assert http_api._upstream_timeout("high", model="carbon") == 180.0
-    assert http_api._upstream_timeout("medium", model="neon") == 60.0
+    assert http_api._upstream_timeout("low", model="neon") == 60.0
+    assert http_api._upstream_timeout("medium", model="neon") == 90.0
     assert http_api._upstream_timeout("high", model="neon") == 120.0
     assert http_api._upstream_timeout("medium", model="hydrogen") == 45.0
 

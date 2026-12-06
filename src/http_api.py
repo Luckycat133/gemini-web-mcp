@@ -52,6 +52,7 @@ from .services.process_session_transport import (
     extract_process_session_continuation,
     is_process_session_metadata,
     process_session_enabled,
+    process_session_models,
     stream_process_session,
 )
 from .services.quota import fetch_initialized_quota_summary
@@ -364,10 +365,10 @@ def _can_use_process_session(
     file_paths: list[str],
     existing_meta: tuple[str, ...] | None,
 ) -> bool:
-    """Use /v1/processSession for eligible non-Task Hydrogen turns on real initialized clients."""
+    """Use /v1/processSession for eligible non-Task Gemini 4 Chat turns on real initialized clients."""
     if not process_session_enabled():
         return False
-    if model != "hydrogen" or thinking_level not in {"low", "medium", "high"} or file_paths:
+    if model not in process_session_models() or thinking_level not in {"low", "medium", "high"} or file_paths:
         return False
     if existing_meta is not None and not is_process_session_metadata(existing_meta):
         return False
@@ -477,8 +478,8 @@ def _upstream_timeout(thinking_level: str = "medium", model: str = "hydrogen") -
         if thinking_level == "high":
             return max(base, 120.0)
         if thinking_level == "medium":
-            return max(base, 60.0)
-        return base
+            return max(base, 90.0)
+        return max(base, 60.0)
     if thinking_level == "high":
         return max(base, 90.0)
     return base
@@ -771,12 +772,15 @@ class _ConcurrencyLimiter:
         reserved: bool = False,
         model: str | None = None,
         serialized: bool | None = None,
+        check_sg_cooldown: bool | None = None,
     ) -> AsyncIterator[int]:
         if not reserved:
             self.reserve()
-        # Google rejects concurrent in-flight StreamGenerate calls with error 1095,
-        # while /v1/processSession (Hydrogen) runs safely in parallel in the remaining slot.
+        # Google rejects concurrent in-flight Pro (neon/carbon) turns across BOTH
+        # StreamGenerate (code 1095) and /v1/processSession (backend error refusal),
+        # while Hydrogen /v1/processSession runs safely in parallel in the remaining slot.
         need_serial = serialized if serialized is not None else bool(model and model in _SERIALIZED_STREAM_MODELS)
+        need_sg_cooldown = need_serial if check_sg_cooldown is None else check_sg_cooldown
         heavy_acquired = False
         slot_id: int | None = None
         deadline = (time.monotonic() + self.queue_timeout) if self.queue_timeout > 0 else None
@@ -790,9 +794,10 @@ class _ConcurrencyLimiter:
                 else:
                     await self._heavy_model_sem.acquire()
                 heavy_acquired = True
-                cooldown_rem = self.stream_generate_cooldown_remaining()
-                if cooldown_rem > 0:
-                    raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
+                if need_sg_cooldown:
+                    cooldown_rem = self.stream_generate_cooldown_remaining()
+                    if cooldown_rem > 0:
+                        raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
             if deadline is not None:
                 slot_id = await asyncio.wait_for(
                     self._slot_queue.get(),
@@ -1634,7 +1639,9 @@ async def _execute_gemini_stream(
     temporary_chat: bool | None = None,
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
-    if model in _SERIALIZED_STREAM_MODELS:
+    if model in _SERIALIZED_STREAM_MODELS and not (
+        process_session_enabled() and model in process_session_models()
+    ):
         cooldown_rem = limiter.stream_generate_cooldown_remaining()
         if cooldown_rem > 0:
             raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
@@ -1797,7 +1804,8 @@ async def _execute_gemini_stream(
                             async with limiter.slot(
                                 reserved=use_reserved,
                                 model=model,
-                                serialized=not use_ps_hint,
+                                serialized=(not use_ps_hint) or (model in _SERIALIZED_STREAM_MODELS),
+                                check_sg_cooldown=not use_ps_hint,
                             ) as slot_id:
                                 if not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
@@ -1928,7 +1936,7 @@ async def _execute_gemini_stream(
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
-                                        if use_ps:
+                                        if use_ps and refusal_retries >= _MAX_REFUSAL_RETRIES:
                                             ps_disabled_for_request = True
                                         retry_requested = True
                                         retry_fresh = True
@@ -2170,6 +2178,7 @@ def create_app() -> Starlette:
             "service": "gemini-web-api",
             "version": __version__,
             "temporary_chat": _temporary_chat_enabled(),
+            "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
             "prompt_cache_ttl_seconds": int(store.idle_ttl_seconds),
             "sticky_sessions": store.active_count,
             "sticky_chats": store.chat_count,

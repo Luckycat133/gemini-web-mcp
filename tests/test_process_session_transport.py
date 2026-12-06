@@ -28,9 +28,22 @@ def test_sapisidhash_and_api_key_extraction():
     assert parts[2] == "SAPISID1PHASH"
     assert parts[4] == "SAPISID3PHASH"
 
-    html = '{"other":"123","d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg","x":1}'
+    html = '{"other":"123","d2zJAe":"AIzaSyAPW83vTESTKEY1234567890abcdefg","PI9WOb":"CAMS0gYV_TEST_SERVER_TOKEN_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ","x":1}'
     assert ps.extract_process_session_api_key(html) == "AIzaSyAPW83vTESTKEY1234567890abcdefg"
     assert ps.extract_process_session_api_key("<html></html>") is None
+    assert ps.extract_process_session_server_token(html) == "CAMS0gYV_TEST_SERVER_TOKEN_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    assert ps.extract_process_session_server_token("<html></html>") is None
+
+
+def test_process_session_models_default_and_override(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
+
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon,carbon,unknown")
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon"})
+
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
+    assert ps.process_session_models() == frozenset({"hydrogen"})
 
 
 def test_init_frame_temporary_and_continuation_encoding():
@@ -240,6 +253,18 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r2b.json()["content"][0]["text"] == "REMEMBERED_8842"
         assert ps_calls[-1]["temporary"] is True
 
+        # 2b. Neon -> ALSO routes via non-Task /v1/processSession with native temporary=True
+        r2n = tc.post("/v1/messages", json={
+            "model": "gemini-4-neon",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "Neon non-task chat"}],
+        })
+        assert r2n.status_code == 200
+        assert r2n.json()["content"][0]["text"] == "OK_T1"
+        assert r2n.headers["X-Gemini-Temporary-Chat"] == "1"
+        assert ps_calls[-1]["model"] == "neon"
+        assert ps_calls[-1]["temporary"] is True
+
         # 3. Carbon -> routes directly to StreamGenerate with native temporary=True
         r3 = tc.post("/v1/chat/completions", json={
             "model": "gemini-4-carbon",
@@ -250,6 +275,11 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r3.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
         assert sg_calls[-1]["temporary"] is True
         assert len(sg_calls) == 1
+
+        # /health reports process_session_models
+        r_health = tc.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["process_session_models"] == ["hydrogen", "neon"]
 
         # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
         fail_next_ps = True
