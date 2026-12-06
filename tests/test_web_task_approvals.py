@@ -963,3 +963,68 @@ def test_scan_mac_gemini_app_windows_clicks_shortcut_label_and_skips_delete_grou
             "session": "gemini-web-approval",
         }
     ]
+
+
+def test_scan_mac_gemini_app_switches_to_background_attention_sidebar_and_restores(monkeypatch):
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
+    approvals._MAC_SIDEBAR_SKIP_UNTIL.clear()
+
+    active_chat = {"title": "Blender 项目渲染制作"}
+    clicks: list[str] = []
+
+    async def fast_sleep(_sec):
+        return None
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "list_apps":
+            return {"apps": [{"pid": 25526, "name": "Gemini", "active": False}]}
+        if tool == "get_window_state":
+            q = str(payload.get("query") or "")
+            if "需要注意" in q:
+                return {
+                    "snapshot_id": "s_side",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - Blender 项目渲染制作" [actions=[raise]]\n'
+                        '  - [26] AXButton (“Blender 项目渲染制作”，进行中) [id=sidebar.conversation.c_blender actions=[press]]\n'
+                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]'
+                    ),
+                }
+            if q == "Blender 项目渲染制作":
+                return {
+                    "snapshot_id": "s_restore",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - Luckycat133 仓库重构与同步" [actions=[raise]]\n'
+                        '  - [26] AXButton (“Blender 项目渲染制作”，进行中) [id=sidebar.conversation.c_blender actions=[press]]'
+                    ),
+                }
+            if active_chat["title"] == "Luckycat133 仓库重构与同步":
+                return {
+                    "snapshot_id": "s_other",
+                    "tree_markdown": (
+                        '- AXGroup (要运行“Terminal”吗？)\n'
+                        '  - [194] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                        '  - [195] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                    ),
+                }
+            return {"snapshot_id": "s_idle", "tree_markdown": ""}
+        if tool == "click":
+            tok = str(payload.get("element_token"))
+            clicks.append(tok)
+            if tok == "s_side:28":
+                active_chat["title"] = "Luckycat133 仓库重构与同步"
+            elif tok == "s_restore:26":
+                active_chat["title"] = "Blender 项目渲染制作"
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    approved = asyncio.run(approvals._scan_mac_gemini_app_windows())
+    assert approved == 1
+    assert clicks == ["s_side:28", "s_other:195", "s_restore:26"]
+    assert active_chat["title"] == "Blender 项目渲染制作"
