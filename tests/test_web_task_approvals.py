@@ -986,12 +986,12 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
             return {"apps": [{"pid": 25526, "name": "Gemini", "active": False}]}
         if tool == "get_window_state":
             q = str(payload.get("query") or "")
-            if q == "c_other":
+            if q.startswith("c_other|"):
                 return {
                     "snapshot_id": "s_side",
                     "tree_markdown": (
                         '- [0] AXWindow "Gemini - Blender 项目渲染制作" [actions=[raise]]\n'
-                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]'
+                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_parent_other actions=[press]]'
                     ),
                 }
             if q == "Blender 项目渲染制作":

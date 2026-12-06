@@ -71,6 +71,7 @@ _AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"]+)"', re.M
 _AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
 )
+_MAC_NEEDS_ATTENTION_RE = re.compile(r"(?:需要注意|needs attention)", re.IGNORECASE)
 _MAC_DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
 _MAC_AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
     frozenset({"允许一次", "allow once"}),
@@ -581,7 +582,7 @@ async def _approve_mac_gemini_app_card(
                     "include_screenshot": False,
                     "timeout_ms": 10000,
                     "max_elements": 1500,
-                    "query": card.chat_id,
+                    "query": f"{card.chat_id}|需要注意|needs attention",
                     "session": _CUA_SESSION,
                 },
                 timeout=15.0,
@@ -589,23 +590,61 @@ async def _approve_mac_gemini_app_card(
             sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
             sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
             if isinstance(sb_snap, str) and isinstance(sb_tree, str):
-                matches = [r for r, cid, _ in _parse_sidebar_conversations(sb_tree) if cid == card.chat_id]
-                if matches:
-                    orig_title = _extract_window_conversation_title(sb_tree)
+                orig_title = _extract_window_conversation_title(sb_tree)
+                rows = _parse_sidebar_conversations(sb_tree)
+                # Prefer exact chat_id match; fall back to sidebar '需要注意' rows (subagent cards
+                # surface under their parent conversation in Mac Gemini.app's sidebar).
+                exact = [(r, cid) for r, cid, _ in rows if cid == card.chat_id]
+                attention = [
+                    (r, cid)
+                    for r, cid, lbl in rows
+                    if cid != card.chat_id
+                    and _MAC_NEEDS_ATTENTION_RE.search(lbl)
+                    and not (orig_title and orig_title in lbl)
+                ]
+                candidates = (exact + attention)[:3]
+                for idx, (row, cid) in enumerate(candidates):
+                    token = f"{sb_snap}:{row}"
+                    if idx > 0:
+                        ref = await _run_cua_tool(
+                            "get_window_state",
+                            {
+                                "pid": pid,
+                                "window_id": wid,
+                                "include_screenshot": False,
+                                "timeout_ms": 8000,
+                                "max_elements": 1500,
+                                "query": cid,
+                                "session": _CUA_SESSION,
+                            },
+                            timeout=12.0,
+                        )
+                        ref_snap = ref.get("snapshot_id") if isinstance(ref, dict) else None
+                        ref_tree = ref.get("tree_markdown") if isinstance(ref, dict) else None
+                        if not isinstance(ref_snap, str) or not isinstance(ref_tree, str):
+                            continue
+                        ref_rows = [r for r, c, _ in _parse_sidebar_conversations(ref_tree) if c == cid]
+                        if not ref_rows:
+                            continue
+                        token = f"{ref_snap}:{ref_rows[0]}"
                     nav = await _run_cua_tool(
                         "click",
                         {
                             "pid": pid,
                             "window_id": wid,
-                            "element_token": f"{sb_snap}:{matches[0]}",
+                            "element_token": token,
                             "delivery_mode": "background",
                             "session": _CUA_SESSION,
                         },
                     )
-                    if isinstance(nav, dict) and not nav.get("error") and not nav.get("refused"):
+                    if not isinstance(nav, dict) or nav.get("error") or nav.get("refused"):
+                        continue
+                    if switched_from is None:
                         switched_from = orig_title
-                        await asyncio.sleep(1.2)
-                        found = await _query_mac_approval_button(pid, wid)
+                    await asyncio.sleep(1.2)
+                    found = await _query_mac_approval_button(pid, wid)
+                    if found:
+                        break
 
         try:
             if not found:
