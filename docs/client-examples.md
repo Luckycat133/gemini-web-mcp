@@ -7,7 +7,7 @@ These examples install the source distribution through `uvx`, which creates an i
 With uv installed, run this command to start `gemini-web-mcp` from the development source, check its eight-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. [uv installation](https://docs.astral.sh/uv/)
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main python -I -m src.onboarding
 ```
 
 The command removes Gemini Cookie variables from the child process and makes no Gemini request. Check for `mode=offline`, `credentials_accessed=false`, `profile=function`, `enabled_tools=8`, and `text_tool=ask-gemini`.
@@ -21,7 +21,7 @@ For browser discovery, install the browser dependencies too. A full desktop entr
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3", "gemini-web-mcp"]
+  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-web-mcp"]
 }
 ```
 
@@ -59,7 +59,7 @@ For explicitly requested account management, configure a separate server entry. 
   "mcpServers": {
     "gemini-account": {
       "command": "uvx",
-      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3", "python", "-I", "-m", "src.surfaces.account"]
+      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "python", "-I", "-m", "src.surfaces.account"]
     }
   }
 }
@@ -76,7 +76,7 @@ The older `python -I -m src.surfaces.assist` and `python -I -m src.skill_server`
 Live examples require the flag as well as Cookie configuration. Text uses the function assistance tool:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 \
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
   python -I -m src.onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
@@ -86,7 +86,7 @@ The image example installs the image-verification extra, starts the function sur
 
 ```bash
 uvx \
-  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3' \
+  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
   python -I -m src.onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \

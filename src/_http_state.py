@@ -34,7 +34,10 @@ _DEFAULT_MAX_QUEUE = 8
 _DEFAULT_QUEUE_TIMEOUT_SECONDS = 120.0
 _SERIALIZED_STREAM_MODELS = frozenset({"neon", "carbon"})
 _SWEEP_INTERVAL_SECONDS = 30.0
+_CODE_1095_PACE_SECONDS = 4.0
 _CODE_1095_COOLDOWN_SECONDS = 20.0
+_PS_FAILURE_THRESHOLD = 2
+_PS_COOLDOWN_SECONDS = 120.0
 _CANNED_REFUSAL_REPLIES = frozenset({
     "由于程序代码的局限，我没法办到。",
     "由于程序代码的局限，我没法办到",
@@ -44,10 +47,15 @@ _CANNED_REFUSAL_REPLIES = frozenset({
 _CANNED_REFUSAL_RE = re.compile(
     r"\A(?:"
     r"由于程序代码的局限|"
+    r"我只是一个语言模型|"
+    r"我只会生成文本|"
     r"(?:很)?抱歉[，,]?\s*我(?:无法|不能|没法|帮不了)|"
     r"我(?:无法|不能|没法)(?:提供这方面的帮助|协助|帮助|满足|处理|完成|回答这个问题)|"
     r"出于安全(?:原因|考虑|政策)|"
     r"I(?:'m| am) sorry,?\s*(?:but\s+)?I (?:can['’]t|cannot) (?:help|assist|fulfill|comply|do that)|"
+    r"I(?:'m| am) having a hard time fulfilling your request|"
+    r"I seem to be encountering an error|"
+    r"I encountered an error doing what you asked|"
     r"I (?:can['’]t|cannot) (?:help|assist) with that|"
     r"Sorry,?\s*I (?:can['’]t|cannot) (?:help|assist|do that)"
     r")",
@@ -369,7 +377,11 @@ class _ConcurrencyLimiter:
         for slot_id in range(self.max_concurrent):
             self._slot_queue.put_nowait(slot_id)
         self._heavy_model_sem = asyncio.Semaphore(1)
+        self._reinit_lock = asyncio.Lock()
         self._sg_1095_cooldown_until = 0.0
+        self._sg_pace_until = 0.0
+        self._ps_failure_streak: dict[str, int] = {}
+        self._ps_cooldown_until: dict[str, float] = {}
         self._active = 0
         self._queued = 0
         self._rejected = 0
@@ -378,8 +390,54 @@ class _ConcurrencyLimiter:
         if cooldown_seconds > 0:
             self._sg_1095_cooldown_until = max(self._sg_1095_cooldown_until, time.monotonic() + cooldown_seconds)
 
+    def note_stream_generate_pace(self, seconds: float = _CODE_1095_PACE_SECONDS) -> None:
+        if seconds > 0:
+            self._sg_pace_until = max(self._sg_pace_until, time.monotonic() + seconds)
+
     def stream_generate_cooldown_remaining(self) -> float:
         return max(0.0, self._sg_1095_cooldown_until - time.monotonic())
+
+    def note_process_session_success(self, model: str) -> None:
+        self._ps_failure_streak.pop(model, None)
+        self._ps_cooldown_until.pop(model, None)
+
+    def note_process_session_failure(
+        self,
+        model: str,
+        *,
+        threshold: int = _PS_FAILURE_THRESHOLD,
+        cooldown_seconds: float = _PS_COOLDOWN_SECONDS,
+    ) -> float:
+        streak = self._ps_failure_streak.get(model, 0) + 1
+        if streak >= max(1, threshold) and cooldown_seconds > 0:
+            until = max(self._ps_cooldown_until.get(model, 0.0), time.monotonic() + cooldown_seconds)
+            self._ps_cooldown_until[model] = until
+            # Keep streak at threshold - 1 so if the post-cooldown half-open probe fails,
+            # cooldown re-engages immediately without burning two more attempts.
+            self._ps_failure_streak[model] = max(0, threshold - 1)
+            return max(0.0, until - time.monotonic())
+        self._ps_failure_streak[model] = streak
+        return 0.0
+
+    def is_process_session_cooling_down(self, model: str) -> bool:
+        until = self._ps_cooldown_until.get(model, 0.0)
+        if until <= 0.0:
+            return False
+        if time.monotonic() >= until:
+            self._ps_cooldown_until.pop(model, None)
+            return False
+        return True
+
+    def process_session_cooldowns(self) -> dict[str, int]:
+        now = time.monotonic()
+        active: dict[str, int] = {}
+        for model, until in list(self._ps_cooldown_until.items()):
+            rem = until - now
+            if rem > 0:
+                active[model] = int(rem + 0.99)
+            else:
+                self._ps_cooldown_until.pop(model, None)
+        return active
 
     def reserve(self) -> None:
         """Reserve a queue slot up front so overload rejects with 429/529 before streaming starts."""
@@ -393,11 +451,16 @@ class _ConcurrencyLimiter:
             self._queued -= 1
 
     async def acquire_slot_client(self, _slot_id: int, *, reset: bool = False) -> Any:
-        """Return the active GeminiClient; StreamGenerate is single-flight while processSession isolates its own HTTP session."""
-        if reset:
-            with suppress(Exception):
-                await _http_api_mod().recover_client_connection(refresh_browser_cookie=False)
-        return await _http_api_mod().initialize_client()
+        """Return the active GeminiClient; serialize re-initialization so concurrent slots never storm init()."""
+        async with self._reinit_lock:
+            if not reset:
+                current = _http_api_mod().get_gemini_client()
+                if current is not None and getattr(current, "_running", False):
+                    return current
+            if reset:
+                with suppress(Exception):
+                    await _http_api_mod().recover_client_connection(refresh_browser_cookie=False)
+            return await _http_api_mod().initialize_client()
 
     async def close(self) -> None:
         return None
@@ -409,12 +472,15 @@ class _ConcurrencyLimiter:
         reserved: bool = False,
         model: str | None = None,
         serialized: bool | None = None,
+        check_sg_cooldown: bool | None = None,
     ) -> AsyncIterator[int]:
         if not reserved:
             self.reserve()
-        # Google rejects concurrent in-flight StreamGenerate calls with error 1095,
-        # while /v1/processSession (Hydrogen) runs safely in parallel in the remaining slot.
+        # Google rejects concurrent in-flight Pro (neon/carbon) turns across BOTH
+        # StreamGenerate (code 1095) and /v1/processSession (backend error refusal),
+        # while Hydrogen /v1/processSession runs safely in parallel in the remaining slot.
         need_serial = serialized if serialized is not None else bool(model and model in _SERIALIZED_STREAM_MODELS)
+        need_sg_cooldown = need_serial if check_sg_cooldown is None else check_sg_cooldown
         heavy_acquired = False
         slot_id: int | None = None
         deadline = (time.monotonic() + self.queue_timeout) if self.queue_timeout > 0 else None
@@ -428,9 +494,19 @@ class _ConcurrencyLimiter:
                 else:
                     await self._heavy_model_sem.acquire()
                 heavy_acquired = True
-                cooldown_rem = self.stream_generate_cooldown_remaining()
-                if cooldown_rem > 0:
-                    raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
+                if need_sg_cooldown:
+                    cooldown_rem = self.stream_generate_cooldown_remaining()
+                    if cooldown_rem > 0:
+                        raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
+                    pace_rem = self._sg_pace_until - time.monotonic()
+                    if pace_rem > 0:
+                        if deadline is not None:
+                            rem_wait = deadline - time.monotonic()
+                            if rem_wait <= 0:
+                                raise asyncio.TimeoutError()
+                            await asyncio.sleep(min(pace_rem, rem_wait))
+                        else:
+                            await asyncio.sleep(pace_rem)
             if deadline is not None:
                 slot_id = await asyncio.wait_for(
                     self._slot_queue.get(),
@@ -501,7 +577,13 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
         return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     classified = classify_exception(err)
     if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
-        return 401, "authentication_error", classified.error.message, {}
+        msg = classified.error.message
+        if getattr(err, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED" or getattr(err, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED":
+            msg = (
+                "Gemini Web cookies expired and this background gateway cannot read Chrome directly "
+                "(macOS TCC/Keychain). Run 'gemini-web-cli refresh-cookies' or grant Full Disk Access to Python."
+            )
+        return 401, "authentication_error", msg, {}
     if classified.error and classified.error.code == DomainErrorCode.RATE_LIMITED:
         retry_after = getattr(err, "retry_after_seconds", None)
         wait = int(retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else 30

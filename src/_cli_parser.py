@@ -309,10 +309,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=18090)
     p_serve.add_argument("--log-level", default="info")
+    p_serve.add_argument(
+        "--api-key",
+        default=None,
+        help="Optional Bearer / x-api-key secret for gateway auth (or set GEMINI_GATEWAY_API_KEY).",
+    )
 
     # Task auto-approval sweep
     p_approve = sub.add_parser("approve-tasks", help="Scan and auto-approve pending Gemini Web confirmation cards.")
     p_approve.add_argument("--watch", action="store_true", help="Keep scanning continuously every 15 seconds.")
+
+    # Browser cookie cache refresh
+    sub.add_parser(
+        "refresh-cookies",
+        help="Read fresh browser cookies, verify Gemini auth, and update the shared session cache for background gateways.",
+    )
 
     return parser
 

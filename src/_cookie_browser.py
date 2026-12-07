@@ -359,6 +359,12 @@ class _CookieBrowserMixin:
                         except (FileNotFoundError, NotADirectoryError):
                             continue
                         except PermissionError:
+                            logger.warning(
+                                "Browser Cookie file access denied browser=%s profile=%s path=%s",
+                                browser,
+                                profile_name,
+                                path,
+                            )
                             reasons.add("BROWSER_COOKIE_ACCESS_DENIED")
                             continue
                         except Exception as e:

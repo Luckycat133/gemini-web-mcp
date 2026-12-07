@@ -7,17 +7,17 @@ Load this reference only when a normal workflow cannot continue.
 The Skill is instructions, not an MCP server installation. First run the credential-free preflight from a trusted source checkout or reviewed Git revision:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
 ```
 
-Connect `gemini-web-mcp` for Chat, Task, media and Research or `python -I -m src.surfaces.account` for existing conversation and resource management. In Codex, run only the command for the surface the task needs.
+Connect `gemini-mcp-function` for Chat, Task, media and Research or `gemini-mcp-account` for existing conversation and resource management. In Codex, run only the command for the surface the task needs.
 
 ```bash
-codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 gemini-web-mcp
-codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.surfaces.account
+codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-function
+codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-account
 ```
 
-Use `codex mcp list` to confirm the entry. To load the prior catalog for an advanced workflow, configure an independent `python -I -m src.server` entry with `GEMINI_TOOLS=function-full` or `account-full`. Assist, compact and other legacy profiles remain available.
+Use `codex mcp list` to confirm the entry. To load the prior catalog for an advanced workflow, configure an independent `gemini-mcp-server` entry with `GEMINI_TOOLS=function-full` or `account-full`. Assist, compact and other legacy profiles remain available.
 
 This setup does not authenticate a Gemini account. Keep Cookie values in the client host's secret environment; never put them in command arguments, committed files, or chat. An authentication error after the offline preflight means the connection works but live Gemini access still needs account setup.
 
@@ -29,12 +29,15 @@ This setup does not authenticate a Gemini account. Keep Cookie values in the cli
 
 ## Authentication Failure
 
-Return the stable error code and the required next action. Do not ask for Cookie values in ordinary prose or copy them into logs.
+When any `gemini-web-mcp` tool, `gemini-web-cli` call, or local HTTP gateway (`http://127.0.0.1:18090`) returns `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, `GEMINI_SESSION_REJECTED`, or `BROWSER_COOKIE_ACCESS_DENIED`, **rotate/refresh the browser session yourself before reporting a blocker**:
 
-If browser Cookie loading succeeds but client initialization reports an expired
-`__Secure-1PSIDTS`, refresh the already signed-in Gemini Chrome tab, fetch the
-browser Cookies again, and retry once. This recovered the 2026-09-26 live probe.
-If it still fails, report the authentication blocker without exposing values.
+```bash
+gemini-web-cli refresh-cookies
+```
+
+This reads the freshly rotated `__Secure-1PSIDTS` / `__Secure-1PSIDCC` from the signed-in browser (Chrome rotates them roughly every 2 hours), verifies authentication against Gemini Web, and updates the shared verified cache (`~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json`) so both interactive MCP/CLI calls and background `launchd` gateways recover automatically within seconds. Confirm `"ok": true` (and `curl -s http://127.0.0.1:18090/health` shows `"auth_status": "ready"` when using the local gateway), then retry the original request once and continue the user's task.
+
+Do not ask for Cookie values in ordinary prose or copy them into logs. If `gemini-web-cli refresh-cookies` itself fails because Chrome is signed out of Gemini or reports an expired `__Secure-1PSIDTS`, refresh the signed-in Gemini Chrome tab, re-run `gemini-web-cli refresh-cookies` once, and only then report the authentication blocker with its stable error code without exposing Cookie values.
 
 Authentication recovery is separate from user-facing task design. Resume the original workflow after the runtime is configured.
 

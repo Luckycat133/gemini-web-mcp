@@ -96,17 +96,32 @@ _STALE_BROWSER_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60.0
 _VERIFIED_BROWSER_SESSION_FILENAME = ".cli_browser_session.json"
 
 
+def _default_verified_browser_session_dir() -> Path:
+    return Path.home() / ".local" / "state" / "gemini-web-mcp" / "cookies"
+
+
 def _verified_browser_session_cache_path() -> Optional[Path]:
-    """Return shared verified-browser-session cache path when persistent cache dir is configured."""
+    """Return shared verified-browser-session cache path so CLI/MCP and gateway stay synced."""
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return None
     configured = os.environ.get("GEMINI_COOKIE_PATH", "").strip()
-    if not configured:
-        return None
-    cache_dir = Path(configured).expanduser()
+    cache_dir = Path(configured).expanduser() if configured else _default_verified_browser_session_dir()
     if cache_dir.name.startswith("gemini-web-worker-cookies-"):
         return None
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
+
+
+def _verified_browser_session_cache_signature() -> Optional[str]:
+    cache_path = _verified_browser_session_cache_path()
+    if cache_path is None:
+        return None
+    try:
+        raw = cache_path.read_bytes()
+    except OSError:
+        return None
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
@@ -301,4 +316,4 @@ def _explicitly_unauthenticated(client: Any) -> bool:
 
 
 
-__all__ = ['ClientAuthenticationRequired', 'ClientInitializationResetError', 'ClientRateLimited', '_ConfiguredBrowserProfile', '_VERIFIED_BROWSER_SESSION_FILENAME', '_VERIFIED_BROWSER_SESSION_TTL_SECONDS', '_configured_browser_profile', '_explicitly_unauthenticated', '_load_verified_browser_session_cache', '_save_verified_browser_session_cache', '_verified_browser_session_cache_path', 'browser_cookie_auto_load_enabled', 'get_configured_proxy', 'get_default_chat_retention_seconds', 'get_extra_cookies', 'invalidate_verified_browser_session_cache', 'isolated_worker_cookie_cache', 'logger', 'prepare_browser_cookie_cache', 'validate_config']
+__all__ = ['ClientAuthenticationRequired', 'ClientInitializationResetError', 'ClientRateLimited', '_ConfiguredBrowserProfile', '_VERIFIED_BROWSER_SESSION_FILENAME', '_VERIFIED_BROWSER_SESSION_TTL_SECONDS', '_configured_browser_profile', '_default_verified_browser_session_dir', '_explicitly_unauthenticated', '_load_verified_browser_session_cache', '_save_verified_browser_session_cache', '_verified_browser_session_cache_path', '_verified_browser_session_cache_signature', 'browser_cookie_auto_load_enabled', 'get_configured_proxy', 'get_default_chat_retention_seconds', 'get_extra_cookies', 'invalidate_verified_browser_session_cache', 'isolated_worker_cookie_cache', 'logger', 'prepare_browser_cookie_cache', 'validate_config']

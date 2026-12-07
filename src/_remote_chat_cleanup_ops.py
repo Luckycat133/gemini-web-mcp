@@ -135,7 +135,7 @@ class _RemoteChatCleanupOpsMixin:
             known_task = self._is_known_task(account, cid, source)
             if known_task:
                 task_present = await self._task_is_present(client, account, cid)
-            elif source.startswith("http_api:") or not source:
+            elif source.startswith("http_api:"):
                 try:
                     task_present = await self._task_is_present(client, account, cid)
                 except Exception:
@@ -176,7 +176,7 @@ class _RemoteChatCleanupOpsMixin:
                 absent, _details = await observe_chat_absence(
                     client, cid, expected_account=account, account_key_provider=self._account_key_provider,
                 )
-                if absent is False:
+                if absent is False and source.startswith("http_api:"):
                     result = await delete_with_readback(
                         client, cid, expected_account=account, account_key_provider=self._account_key_provider,
                     )

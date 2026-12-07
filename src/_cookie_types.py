@@ -101,6 +101,12 @@ def _bounded_macos_keychain_reader(browser_cookie3: object, timeout_seconds: flo
         except subprocess.TimeoutExpired as error:
             raise _BrowserCookieAccessTimeout from error
         if completed.returncode != 0:
+            logger.warning(
+                "macOS Keychain lookup failed for service=%s user=%s rc=%d (falling back to default key)",
+                osx_key_service,
+                osx_key_user,
+                completed.returncode,
+            )
             return default_password
         return completed.stdout.strip()
 

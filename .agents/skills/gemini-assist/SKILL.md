@@ -3,7 +3,7 @@ name: gemini-assist
 description: "Use this skill when the user wants a second opinion, critique, code or design review, current-web search that names its sources, image or screenshot understanding, file, URL, or mixed-input understanding, or Deep Research. Prefer this focused skill over the gemini-web-mcp compatibility skill for pure assistance and understanding workloads. Do not use it for pure image, video, or music generation, Gemini account administration, or repository development; route those requests to the creation, account, or development capability instead."
 license: MIT-0
 metadata:
-  version: "0.24.10"
+  version: "0.25.3"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -51,7 +51,7 @@ The following table describes the five-tool assist compatibility server; on the 
 The dedicated assistance entrypoint is `python -I -m src.surfaces.assist`; the MCP server name is `gemini_assist_mcp`.
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@b468b855373f057f0ce286cd8a1515fede3ddbc3 python -I -m src.surfaces.assist
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main python -I -m src.surfaces.assist
 ```
 
 The catalog is exactly five tools: `gemini_ask`, `gemini_search`, `gemini_understand_image`, `gemini_understand`, and `gemini_research`.
@@ -66,7 +66,7 @@ Authorized live recheck (2026-11-01): Argon/standard writing and Flash/standard 
 
 Flash-Lite is reserved for quota fallback, not everyday selection. The client requires fresh, account-bound basic Flash text-quota evidence, expires it after 60 seconds or a basic Flash success, and may select Lite for the next new query without replaying the original. Advanced-thinking, file, research, media, authentication and network failures do not establish basic Flash exhaustion. Lite uses fixed SDK default level 1 rather than a selectable level. Inspect requested/effective model, fallback reason and thinking selectability when reported; no manual quota check or level removal is needed. Installed-SDK offline and public MCP integration checks passed; a real exhausted-account run has not been verified. Existing `standard` and `extended` are compatibility parameters, not verified mappings to all current Web UI levels.
 
-Authenticated workflows use configured Gemini Web Cookies or automatic discovery from a logged-in browser. A successful text reply alone does not prove authentication: inspect the account and capability errors for uploads, Research, and generation.
+Authenticated workflows use configured Gemini Web Cookies or automatic discovery from a logged-in browser. A successful text reply alone does not prove authentication: inspect the account and capability errors for uploads, Research, and generation. On `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, or `BROWSER_COOKIE_ACCESS_DENIED`, run `gemini-web-cli refresh-cookies` in your shell to sync freshly rotated Chrome/Safari Cookies into the shared session cache, confirm `"ok": true`, and retry the failed call once before reporting an authentication blocker.
 
 ## Truthful Grounding
 

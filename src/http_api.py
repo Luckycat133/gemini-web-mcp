@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -22,6 +23,9 @@ from typing import Any
 import uuid
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
@@ -52,12 +56,19 @@ from .services.process_session_transport import (
     extract_process_session_continuation,
     is_process_session_metadata,
     process_session_enabled,
+    process_session_models,
     stream_process_session,
 )
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
-from .services.web_task_approvals import watch_web_task_approvals, web_task_approvals_enabled
+from .services.web_context_transport import delete_task_metadata
+from .services.web_task_approvals import (
+    mac_app_ax_backend_status,
+    register_active_request_probe,
+    watch_web_task_approvals,
+    web_task_approvals_enabled,
+)
 from .tools.utils import extract_remote_chat_id
 from ._http_state import (
     _StickyEntry,
@@ -124,7 +135,13 @@ _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
 _RETRY_COMPACT_PROMPT_MAX_BYTES = 130000
 _CODE_1095_BACKOFF_SECONDS = (2.0,)
+_CODE_1095_PACE_SECONDS = 4.0
 _CODE_1095_COOLDOWN_SECONDS = 20.0
+_PS_FAILURE_THRESHOLD = 2
+_PS_COOLDOWN_SECONDS = 120.0
+_PS_FIRST_CONTENT_TIMEOUT_HYDROGEN = 35.0
+_PS_FIRST_CONTENT_TIMEOUT_PRO = 45.0
+_DEFAULT_PS_MAX_PROMPT_BYTES = 160000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
 _MAX_REFUSAL_RETRIES = 2
@@ -137,10 +154,15 @@ _CANNED_REFUSAL_REPLIES = frozenset({
 _CANNED_REFUSAL_RE = re.compile(
     r"\A(?:"
     r"由于程序代码的局限|"
+    r"我只是一个语言模型|"
+    r"我只会生成文本|"
     r"(?:很)?抱歉[，,]?\s*我(?:无法|不能|没法|帮不了)|"
     r"我(?:无法|不能|没法)(?:提供这方面的帮助|协助|帮助|满足|处理|完成|回答这个问题)|"
     r"出于安全(?:原因|考虑|政策)|"
     r"I(?:'m| am) sorry,?\s*(?:but\s+)?I (?:can['’]t|cannot) (?:help|assist|fulfill|comply|do that)|"
+    r"I(?:'m| am) having a hard time fulfilling your request|"
+    r"I seem to be encountering an error|"
+    r"I encountered an error doing what you asked|"
     r"I (?:can['’]t|cannot) (?:help|assist) with that|"
     r"Sorry,?\s*I (?:can['’]t|cannot) (?:help|assist|do that)"
     r")",
@@ -182,6 +204,45 @@ _MODEL_BASE_ALIASES = {
 
 
 _stream_process_session = stream_process_session
+_delete_task_metadata = delete_task_metadata
+
+
+def _ps_max_prompt_bytes() -> int:
+    raw = os.environ.get("GEMINI_API_PS_MAX_PROMPT_BYTES", "").strip()
+    if not raw:
+        return _DEFAULT_PS_MAX_PROMPT_BYTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return _DEFAULT_PS_MAX_PROMPT_BYTES
+    return max(0, parsed)
+
+
+def _gateway_api_keys() -> tuple[str, ...]:
+    raw = os.environ.get("GEMINI_GATEWAY_API_KEY", "").strip()
+    if not raw:
+        return ()
+    return tuple(k.strip() for k in raw.split(",") if k.strip())
+
+
+def _cors_origins() -> list[str]:
+    raw = os.environ.get("GEMINI_API_CORS_ORIGINS", "*").strip()
+    if not raw or raw.lower() in {"0", "false", "no", "off", "none"}:
+        return []
+    if raw == "*":
+        return ["*"]
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def gateway_runtime_summary() -> dict[str, Any]:
+    """Return active non-secret gateway configuration for /health and CLI startup banner."""
+    return {
+        "temporary_chat": _temporary_chat_enabled(),
+        "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
+        "process_session_max_prompt_bytes": _ps_max_prompt_bytes(),
+        "auth_required": bool(_gateway_api_keys()),
+        "cors_origins": _cors_origins(),
+    }
 
 
 def _can_use_process_session(
@@ -190,11 +251,16 @@ def _can_use_process_session(
     thinking_level: str,
     file_paths: list[str],
     existing_meta: tuple[str, ...] | None,
+    *,
+    prompt_bytes: int = 0,
 ) -> bool:
-    """Use /v1/processSession for eligible non-Task Hydrogen turns on real initialized clients."""
+    """Use /v1/processSession for eligible non-Task Gemini 4 Chat turns on real initialized clients."""
     if not process_session_enabled():
         return False
-    if model != "hydrogen" or thinking_level not in {"low", "medium", "high"} or file_paths:
+    if model not in process_session_models() or thinking_level not in {"low", "medium", "high"} or file_paths:
+        return False
+    max_bytes = _ps_max_prompt_bytes()
+    if max_bytes > 0 and prompt_bytes > max_bytes:
         return False
     if existing_meta is not None and not is_process_session_metadata(existing_meta):
         return False
@@ -228,20 +294,30 @@ async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> Non
     if not targets:
         return
 
-    async def _delete_one(cid: str) -> None:
-        deleted = False
+    async def _get_live_client() -> Any:
         with suppress(Exception):
             cur = get_gemini_client()
             if cur is not None and not getattr(cur, "_running", True):
-                await initialize_client()
+                return await initialize_client()
+            return cur
+        return None
+
+    async def _delete_one(cid: str) -> None:
+        deleted = False
+        live_client = await _get_live_client()
+        # no_hang_scope() (slot 49=40) registers neon/carbon chats in the Tasks tab even when
+        # temporary=True; remove Task metadata before deleting the chat so nothing lingers in Tasks.
+        if live_client is not None and getattr(live_client, "client", None) is not None:
+            with suppress(Exception):
+                await _delete_task_metadata(live_client, cid)
         with suppress(Exception):
             deleted = bool(await delete_remote_chat(cid))
         if not deleted and retry_delay > 0:
             await asyncio.sleep(retry_delay)
-            with suppress(Exception):
-                cur = get_gemini_client()
-                if cur is not None and not getattr(cur, "_running", True):
-                    await initialize_client()
+            live_client = await _get_live_client()
+            if live_client is not None and getattr(live_client, "client", None) is not None:
+                with suppress(Exception):
+                    await _delete_task_metadata(live_client, cid)
             with suppress(Exception):
                 deleted = bool(await delete_remote_chat(cid))
         if not deleted:
@@ -294,8 +370,8 @@ def _upstream_timeout(thinking_level: str = "medium", model: str = "hydrogen") -
         if thinking_level == "high":
             return max(base, 120.0)
         if thinking_level == "medium":
-            return max(base, 60.0)
-        return base
+            return max(base, 90.0)
+        return max(base, 60.0)
     if thinking_level == "high":
         return max(base, 90.0)
     return base
@@ -402,7 +478,10 @@ async def _execute_gemini_stream(
     temporary_chat: bool | None = None,
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
-    if model in _SERIALIZED_STREAM_MODELS:
+    if model in _SERIALIZED_STREAM_MODELS and (
+        not (process_session_enabled() and model in process_session_models())
+        or limiter.is_process_session_cooling_down(model)
+    ):
         cooldown_rem = limiter.stream_generate_cooldown_remaining()
         if cooldown_rem > 0:
             raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
@@ -555,26 +634,40 @@ async def _execute_gemini_stream(
                         async with store.lock_for(prev_cid):
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
-                            use_ps_hint = not ps_disabled_for_request and _can_use_process_session(
-                                client,
-                                model,
-                                thinking_level,
-                                file_paths,
-                                existing_meta,
-                            )
-                            async with limiter.slot(
-                                reserved=use_reserved,
-                                model=model,
-                                serialized=not use_ps_hint,
-                            ) as slot_id:
-                                if not getattr(client, "_running", True):
-                                    client = await limiter.acquire_slot_client(slot_id)
-                                use_ps = not ps_disabled_for_request and _can_use_process_session(
+                            attempt_prompt_bytes = len(attempt_prompt.encode("utf-8"))
+                            ps_cooling = existing_meta is None and limiter.is_process_session_cooling_down(model)
+                            use_ps_hint = (
+                                not ps_disabled_for_request
+                                and not ps_cooling
+                                and _can_use_process_session(
                                     client,
                                     model,
                                     thinking_level,
                                     file_paths,
                                     existing_meta,
+                                    prompt_bytes=attempt_prompt_bytes,
+                                )
+                            )
+                            async with limiter.slot(
+                                reserved=use_reserved,
+                                model=model,
+                                serialized=(not use_ps_hint) or (model in _SERIALIZED_STREAM_MODELS),
+                                check_sg_cooldown=not use_ps_hint,
+                            ) as slot_id:
+                                if not getattr(client, "_running", True):
+                                    client = await limiter.acquire_slot_client(slot_id)
+                                ps_cooling_now = existing_meta is None and limiter.is_process_session_cooling_down(model)
+                                use_ps = (
+                                    not ps_disabled_for_request
+                                    and not ps_cooling_now
+                                    and _can_use_process_session(
+                                        client,
+                                        model,
+                                        thinking_level,
+                                        file_paths,
+                                        existing_meta,
+                                        prompt_bytes=attempt_prompt_bytes,
+                                    )
                                 )
                                 temporary_turn = bool(
                                     temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
@@ -598,6 +691,11 @@ async def _execute_gemini_stream(
                                     cleanup_ctx = observe_cleanup_frames(_on_observed_identity)
                                     with stream_ctx, cleanup_ctx:
                                         if use_ps:
+                                            first_timeout = (
+                                                _PS_FIRST_CONTENT_TIMEOUT_HYDROGEN
+                                                if model == "hydrogen"
+                                                else _PS_FIRST_CONTENT_TIMEOUT_PRO
+                                            )
                                             upstream_iter: AsyncIterator[Any] = _stream_process_session(
                                                 client=client,
                                                 prompt=attempt_prompt,
@@ -606,6 +704,9 @@ async def _execute_gemini_stream(
                                                 temporary=temporary_turn,
                                                 continuation=extract_process_session_continuation(existing_meta),
                                                 timeout=upstream_timeout,
+                                                first_content_timeout=min(upstream_timeout, first_timeout)
+                                                if upstream_timeout > 0
+                                                else first_timeout,
                                             )
                                         else:
                                             upstream_iter = client.generate_content_stream(
@@ -686,21 +787,29 @@ async def _execute_gemini_stream(
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
                                         refusal_retries += 1
+                                        ps_cd = 0.0
+                                        if use_ps:
+                                            ps_disabled_for_request = True
+                                            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                                                ps_cd = limiter.note_process_session_failure(model)
                                         logger.warning(
-                                            "Retrying Gemini Web request before emission reason=canned_refusal attempt=%d endpoint=%s model=%s transport=%s",
+                                            "Retrying Gemini Web request before emission reason=canned_refusal attempt=%d endpoint=%s model=%s transport=%s prompt_bytes=%d ps_cooldown=%.0fs detail=%r",
                                             refusal_retries,
                                             endpoint,
                                             model,
                                             "process_session" if use_ps else "stream_generate",
+                                            len(attempt_prompt.encode("utf-8")),
+                                            ps_cd,
+                                            candidate_visible[:100],
                                         )
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
                                         final_response = None
-                                        if use_ps:
-                                            ps_disabled_for_request = True
                                         retry_requested = True
                                         retry_fresh = True
                                     else:
+                                        if use_ps:
+                                            limiter.note_process_session_success(model)
                                         for ev in _flush_provisional():
                                             yield ev
                                         chat_meta = (
@@ -716,11 +825,19 @@ async def _execute_gemini_stream(
                                         and not downstream_emitted
                                         and not ps_disabled_for_request
                                     ):
+                                        ps_cd = (
+                                            0.0
+                                            if os.environ.get("PYTEST_CURRENT_TEST")
+                                            else limiter.note_process_session_failure(model)
+                                        )
                                         logger.warning(
-                                            "Falling back from processSession to StreamGenerate reason=%s endpoint=%s model=%s",
+                                            "Falling back from processSession to StreamGenerate reason=%s endpoint=%s model=%s prompt_bytes=%d ps_cooldown=%.0fs detail=%s",
                                             type(error).__name__,
                                             endpoint,
                                             model,
+                                            len(attempt_prompt.encode("utf-8")),
+                                            ps_cd,
+                                            str(error)[:120],
                                         )
                                         await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
@@ -770,6 +887,8 @@ async def _execute_gemini_stream(
                                             disable_ctx_file = True
                                             inline_budget = min(inline_budget, _RETRY_COMPACT_PROMPT_MAX_BYTES)
                                             preserve_sticky = existing_meta is not None and code_1095_retries == 1
+                                            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                                                limiter.note_stream_generate_pace()
                                         else:
                                             stability_retried = True
                                         logger.warning(
@@ -782,12 +901,13 @@ async def _execute_gemini_stream(
                                             model,
                                             err_text[:160],
                                         )
-                                        if not getattr(client, "_running", True):
-                                            client = await limiter.acquire_slot_client(slot_id, reset=False)
-                                        elif any(
-                                            t in err_text for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
-                                        ):
-                                            client = await limiter.acquire_slot_client(slot_id, reset=True)
+                                        if not is_code_1095:
+                                            if not getattr(client, "_running", True):
+                                                client = await limiter.acquire_slot_client(slot_id, reset=False)
+                                            elif any(
+                                                t in err_text for t in ("curl: (", "SSL_connect", "Connection closed", "Status: 0")
+                                            ):
+                                                client = await limiter.acquire_slot_client(slot_id, reset=True)
                                         if not preserve_sticky:
                                             await _discard_attempt_chat(active_chat, final_response)
                                         active_chat = None
@@ -796,7 +916,7 @@ async def _execute_gemini_stream(
                                         retry_fresh = not preserve_sticky
                                     else:
                                         err_text = str(error)
-                                        if not getattr(client, "_running", True):
+                                        if "code: 1095" not in err_text and not getattr(client, "_running", True):
                                             with suppress(Exception):
                                                 client = await limiter.acquire_slot_client(slot_id, reset=False)
                                         if prev_cid:
@@ -933,11 +1053,29 @@ def create_app() -> Starlette:
         return JSONResponse({"status": "ok"})
 
     async def health(_request: Request) -> JSONResponse:
+        from . import client_wrapper
+
+        cm = getattr(client_wrapper, "_client_manager", None)
+        client = getattr(cm, "_client", None)
+        auth_snap = cm.auth_status_snapshot() if cm is not None and hasattr(cm, "auth_status_snapshot") else {
+            "auth_status": "uninitialized",
+            "auth_reason": None,
+        }
+        summary = gateway_runtime_summary()
         return JSONResponse({
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
-            "temporary_chat": _temporary_chat_enabled(),
+            "client_initialized": bool(client is not None and getattr(client, "_running", False)),
+            "auth_status": auth_snap["auth_status"],
+            "auth_reason": auth_snap["auth_reason"],
+            "mac_app_ax_backend": mac_app_ax_backend_status(),
+            "temporary_chat": summary["temporary_chat"],
+            "process_session_models": summary["process_session_models"],
+            "process_session_max_prompt_bytes": summary["process_session_max_prompt_bytes"],
+            "process_session_cooldowns": limiter.process_session_cooldowns(),
+            "auth_required": summary["auth_required"],
+            "cors_origins": summary["cors_origins"],
             "prompt_cache_ttl_seconds": int(store.idle_ttl_seconds),
             "sticky_sessions": store.active_count,
             "sticky_chats": store.chat_count,
@@ -948,6 +1086,17 @@ def create_app() -> Starlette:
 
     async def list_models(_request: Request) -> JSONResponse:
         return JSONResponse({"object": "list", "data": list(_ADVERTISED_MODELS)})
+
+    async def get_model(request: Request) -> JSONResponse:
+        raw_id = str(request.path_params.get("model_id") or "").strip().lower()
+        canonical_base = _MODEL_BASE_ALIASES.get(raw_id)
+        for item in _ADVERTISED_MODELS:
+            if item["id"].lower() == raw_id or (canonical_base and item["id"].lower() == f"gemini-4-{canonical_base}"):
+                return JSONResponse(dict(item))
+        return JSONResponse(
+            {"error": {"type": "invalid_request_error", "message": f"Model '{raw_id}' not found", "code": "model_not_found"}},
+            status_code=404,
+        )
 
     async def quota(_request: Request) -> JSONResponse:
         res = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
@@ -1502,6 +1651,7 @@ def create_app() -> Starlette:
         warmup_task: asyncio.Task[None] | None = None
         sweep_task: asyncio.Task[None] | None = None
         approval_task: asyncio.Task[None] | None = None
+        register_active_request_probe(lambda: limiter.snapshot()["active"] > 0)
         if os.environ.get("GEMINI_API_SKIP_WARMUP") != "1":
             warmup_task = asyncio.create_task(_warmup_client())
             if web_task_approvals_enabled():
@@ -1512,6 +1662,7 @@ def create_app() -> Starlette:
         try:
             yield
         finally:
+            register_active_request_probe(None)
             for bg_task in (approval_task, sweep_task, warmup_task):
                 if bg_task is not None and not bg_task.done():
                     bg_task.cancel()
@@ -1520,11 +1671,61 @@ def create_app() -> Starlette:
             await limiter.close()
             await store.close()
 
+    class _GatewayAuthMiddleware(BaseHTTPMiddleware):
+        _PUBLIC_PATHS = frozenset({"/health", "/api/hello"})
+
+        async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+            if request.method == "OPTIONS" or request.url.path in self._PUBLIC_PATHS:
+                return await call_next(request)
+            keys = _gateway_api_keys()
+            if not keys:
+                return await call_next(request)
+            candidate = (request.headers.get("x-api-key") or "").strip()
+            if not candidate:
+                auth_header = (request.headers.get("authorization") or "").strip()
+                if auth_header.lower().startswith("bearer "):
+                    candidate = auth_header[7:].strip()
+            if not candidate or not any(hmac.compare_digest(candidate, expected) for expected in keys):
+                return JSONResponse(
+                    {
+                        "error": {
+                            "type": "authentication_error",
+                            "message": "Invalid or missing gateway API key",
+                        }
+                    },
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return await call_next(request)
+
+    middlewares: list[Middleware] = [Middleware(_GatewayAuthMiddleware)]
+    cors_origins = _cors_origins()
+    if cors_origins:
+        middlewares.insert(
+            0,
+            Middleware(
+                CORSMiddleware,
+                allow_origins=cors_origins,
+                allow_methods=["*"],
+                allow_headers=["*"],
+                expose_headers=[
+                    "X-Request-Id",
+                    "X-Gemini-Sticky-Session",
+                    "X-Gemini-Temporary-Chat",
+                    "X-Gemini-Chat-Id",
+                    "X-Gemini-Cache-TTL",
+                    "X-RateLimit-Limit-Requests",
+                    "X-RateLimit-Remaining-Requests",
+                ],
+            ),
+        )
+
     return Starlette(
         routes=[
             Route("/api/hello", hello, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/v1/models", list_models, methods=["GET"]),
+            Route("/v1/models/{model_id:path}", get_model, methods=["GET"]),
             Route("/v1/quota", quota, methods=["GET"]),
             Route("/v1/media/{filename}", get_media, methods=["GET"]),
             Route("/v1/messages/count_tokens", count_tokens, methods=["POST"]),
@@ -1532,5 +1733,6 @@ def create_app() -> Starlette:
             Route("/v1/chat/completions", openai_chat_completions, methods=["POST"]),
             Route("/v1/images/generations", openai_images_generations, methods=["POST"]),
         ],
+        middleware=middlewares,
         lifespan=lifespan,
     )

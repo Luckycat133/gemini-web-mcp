@@ -473,6 +473,43 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
     }
 
 
+async def _run_refresh_cookies() -> dict[str, Any]:
+    from .client_manager import (
+        _verified_browser_session_cache_path,
+        get_cookie_manager,
+        invalidate_verified_browser_session_cache,
+    )
+    from .client_wrapper import initialize_client, reset_client_async
+    from .services.deadlines import await_before_deadline
+
+    invalidate_verified_browser_session_cache()
+    await reset_client_async()
+    os.environ.pop("GEMINI_PSID", None)
+    os.environ.pop("GEMINI_PSIDTS", None)
+    client = await initialize_client()
+    cookie_info = get_cookie_manager().get_cookie()
+    source = str(getattr(cookie_info, "source", "") or "unknown")
+    cache_path = _verified_browser_session_cache_path()
+    try:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            await await_before_deadline(close_fn(), timeout=5.0)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "command": "refresh-cookies",
+        "tool": None,
+        "data": {
+            "source": source,
+            "cache_path": str(cache_path) if cache_path is not None else None,
+            "cache_exists": bool(cache_path is not None and cache_path.is_file()),
+        },
+        "text": None,
+        "error": None,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -480,9 +517,27 @@ def main(argv: list[str] | None = None) -> None:
     load_mcp_env_defaults()
     if args.command == "serve":
         import uvicorn
-        from .http_api import create_app
+        from . import __version__
+        from .http_api import create_app, gateway_runtime_summary
 
+        if args.api_key:
+            os.environ["GEMINI_GATEWAY_API_KEY"] = args.api_key
         init_startup_infrastructure()
+        summary = gateway_runtime_summary()
+        display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+        base_url = f"http://{display_host}:{args.port}"
+        ps_models = ", ".join(summary["process_session_models"]) or "stream_generate only"
+        print(
+            f"gemini-web-api v{__version__} listening on http://{args.host}:{args.port}\n"
+            f"  Anthropic base URL : {base_url}\n"
+            f"  OpenAI base URL    : {base_url}/v1\n"
+            f"  Health / Models    : {base_url}/health  |  {base_url}/v1/models\n"
+            f"  Temporary chat     : {'on' if summary['temporary_chat'] else 'off'}\n"
+            f"  Chat transport     : {ps_models}\n"
+            f"  Gateway auth       : {'required' if summary['auth_required'] else 'open (localhost)'}",
+            file=sys.stderr,
+            flush=True,
+        )
         uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level)
         return
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
@@ -492,6 +547,9 @@ def main(argv: list[str] | None = None) -> None:
             if args.command == "approve-tasks":
                 init_startup_infrastructure()
                 envelope = asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
+            elif args.command == "refresh-cookies":
+                init_startup_infrastructure()
+                envelope = asyncio.run(_run_refresh_cookies())
             elif args.command == "doctor":
                 payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
                 envelope = {

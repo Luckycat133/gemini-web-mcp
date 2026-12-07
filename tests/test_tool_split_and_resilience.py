@@ -613,3 +613,102 @@ def test_try_auto_refresh_auth_clears_stale_browser_psid_and_reloads(monkeypatch
     monkeypatch.setenv("GEMINI_PSID", "manual-psid")
     assert asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired"))) is False
     assert os.environ["GEMINI_PSID"] == "manual-psid"
+
+
+def test_stale_browser_cache_rejected_once_and_recovers_immediately_on_update(monkeypatch, tmp_path):
+    import os
+    from src import client_manager
+    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time() - 7200,
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-old"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("GEMINI_PSID", raising=False)
+    monkeypatch.delenv("GEMINI_PSIDTS", raising=False)
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+
+    cookie_mgr = CookieManager(auto_refresh=False)
+    monkeypatch.setattr(
+        cookie_mgr,
+        "discover_browser_cookies",
+        lambda **_kw: BrowserCookieDiscovery(reason="BROWSER_COOKIE_ACCESS_DENIED"),
+    )
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cookie_mgr)
+
+    mgr = client_manager.ClientManager()
+    # 1st attempt falls back to stale cache and records its signature
+    mgr.ensure_browser_cookie()
+    assert os.environ["GEMINI_PSID"] == "psid-1"
+    assert mgr._loaded_cache_sig is not None
+
+    # Simulate stale cache being rejected by Google -> must not reload the exact same dead snapshot
+    mgr._rejected_stale_cache_sig = mgr._loaded_cache_sig
+    os.environ.pop("GEMINI_PSID", None)
+    os.environ.pop("GEMINI_PSIDTS", None)
+    # Rewriting identical bytes (new mtime, same SHA-256) must STILL be rejected
+    cache_file.write_bytes(cache_file.read_bytes())
+    with pytest.raises(client_manager.ClientAuthenticationRequired) as exc_info:
+        mgr.ensure_browser_cookie()
+    assert exc_info.value.auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+    assert mgr.auth_status_snapshot() == {"auth_status": "expired", "auth_reason": "BROWSER_COOKIE_ACCESS_DENIED"}
+
+    # Once an authorized interactive CLI refreshes the cache file, recovery is immediate (ignores 10s backoff)
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time(),
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-fresh-new-value"},
+        }),
+        encoding="utf-8",
+    )
+    mgr.ensure_browser_cookie()
+    assert os.environ["GEMINI_PSIDTS"] == "ts-fresh-new-value"
+    assert mgr.browser_auth_reason is None
+
+
+def test_try_auto_refresh_auth_preserves_newer_disk_cache(monkeypatch, tmp_path):
+    from src import client_manager, client_wrapper
+    from src.cookie_manager import CookieManager
+    from src.services.resilience import try_auto_refresh_auth
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time(),
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-fresh-on-disk"},
+        }),
+        encoding="utf-8",
+    )
+    cm = CookieManager(auto_refresh=False)
+    cm.update_cookie("psid-1", "ts-old-in-memory", source="browser_chrome:Default", notify=False)
+    monkeypatch.setenv("GEMINI_PSID", "psid-1")
+    monkeypatch.setenv("GEMINI_PSIDTS", "ts-old-in-memory")
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+
+    invalidated = []
+    monkeypatch.setattr(client_manager, "invalidate_verified_browser_session_cache", lambda: invalidated.append(True))
+    fake_mgr = SimpleNamespace(browser_auth_reason=None, _browser_retry_at=0.0, _rejected_stale_cache_sig=None)
+    monkeypatch.setattr(client_wrapper, "_client_manager", fake_mgr)
+    monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "ensure_web_cookie", lambda: None)
+    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+
+    recovered = asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired")))
+    assert recovered is True
+    assert invalidated == []
+    assert cache_file.is_file()
+
+

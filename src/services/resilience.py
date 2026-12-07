@@ -102,17 +102,35 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         return False
     cache_path = None
     backup_bytes: bytes | None = None
+    cache_has_newer_cookies = False
+    failing_psidts = os.environ.get("GEMINI_PSIDTS", "")
     try:
-        from ..client_manager import _verified_browser_session_cache_path
+        from ..client_manager import (
+            _load_verified_browser_session_cache,
+            _verified_browser_session_cache_path,
+            _verified_browser_session_cache_signature,
+        )
 
         cache_path = _verified_browser_session_cache_path()
         if cache_path is not None and cache_path.is_file():
             backup_bytes = cache_path.read_bytes()
+        disk_cached = _load_verified_browser_session_cache()
+        if disk_cached is not None:
+            disk_cookies, _ = disk_cached
+            disk_psidts = disk_cookies.get("__Secure-1PSIDTS", "")
+            if disk_psidts and disk_psidts != failing_psidts:
+                cache_has_newer_cookies = True
     except Exception:
         backup_bytes = None
+        _verified_browser_session_cache_signature = None  # type: ignore[assignment]
     try:
-        invalidate_verified_browser_session_cache()
-        prepare_browser_cookie_cache(force=True)
+        if not cache_has_newer_cookies:
+            if callable(_verified_browser_session_cache_signature):
+                sig = _verified_browser_session_cache_signature()
+                if sig is not None and hasattr(_client_manager, "_rejected_stale_cache_sig"):
+                    _client_manager._rejected_stale_cache_sig = sig
+            invalidate_verified_browser_session_cache()
+        prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=cache_has_newer_cookies)
         await reset_client_async()
         os.environ.pop("GEMINI_PSID", None)
         os.environ.pop("GEMINI_PSIDTS", None)
@@ -126,6 +144,7 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         if (
             backup_bytes is not None
             and cache_path is not None
+            and not cache_path.is_file()
             and getattr(_client_manager, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
         ):
             try:

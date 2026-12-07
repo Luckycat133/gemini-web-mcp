@@ -1404,10 +1404,15 @@ def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp
         assert '"type": "rate_limit_error"' in r_sse.text
 
 
-def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldown():
+def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldown(monkeypatch):
     fake_client = SimpleNamespace(_running=True, build_label="boq_test")
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
     assert http_api._can_use_process_session(fake_client, "hydrogen", "high", [], None) is True
     assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is False
+    assert http_api._can_use_process_session(fake_client, "carbon", "high", [], None) is False
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
+    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is True
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
 
     async def _run():
         import pytest
@@ -1431,7 +1436,8 @@ def test_carbon_timeout_and_per_request_temporary_override(monkeypatch, tmp_path
     monkeypatch.delenv("GEMINI_API_UPSTREAM_TIMEOUT", raising=False)
     assert http_api._upstream_timeout("medium", model="carbon") == 90.0
     assert http_api._upstream_timeout("high", model="carbon") == 180.0
-    assert http_api._upstream_timeout("medium", model="neon") == 60.0
+    assert http_api._upstream_timeout("low", model="neon") == 60.0
+    assert http_api._upstream_timeout("medium", model="neon") == 90.0
     assert http_api._upstream_timeout("high", model="neon") == 120.0
     assert http_api._upstream_timeout("medium", model="hydrogen") == 45.0
 
@@ -1482,6 +1488,105 @@ def test_carbon_timeout_and_per_request_temporary_override(monkeypatch, tmp_path
         assert r_opt_out.status_code == 200
         assert r_opt_out.headers["X-Gemini-Temporary-Chat"] == "0"
         assert seen[-1] == {"model": "carbon", "temporary": False, "timeout": 90.0}
+
+
+def test_cleanup_chat_ids_also_deletes_task_metadata(monkeypatch):
+    """Immediate http_api cleanup calls delete_task_metadata before delete_remote_chat so Tasks tab stays clean."""
+    order: list[tuple[str, str]] = []
+    fake_client = SimpleNamespace(_running=True, client=object())
+
+    async def fake_del_task(client, cid):
+        assert client is fake_client
+        order.append(("task", cid))
+
+    async def fake_del_chat(cid):
+        order.append(("chat", cid))
+        return True
+
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "_delete_task_metadata", fake_del_task)
+    monkeypatch.setattr(http_api, "delete_remote_chat", fake_del_chat)
+
+    asyncio.run(http_api._cleanup_chat_ids(["c_neon_task_1"]))
+    assert order == [("task", "c_neon_task_1"), ("chat", "c_neon_task_1")]
+
+
+def test_canned_refusal_catches_observed_google_error_variants():
+    samples = [
+        "I'm having a hard time fulfilling your request. Can I help you with something else instead?",
+        "I seem to be encountering an error. Can I try something else for you?",
+        "I encountered an error doing what you asked. Could you try again?",
+        "我只是一个语言模型，无法提供这方面的帮助。",
+        "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。",
+    ]
+    for sample in samples:
+        assert http_api._is_retryable_canned_refusal(sample) is True, sample
+
+
+def test_process_session_prompt_bytes_cap(monkeypatch):
+    fake_client = SimpleNamespace(_running=True, build_label="boq_test_bl")
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
+    monkeypatch.setenv("GEMINI_API_PS_MAX_PROMPT_BYTES", "64000")
+
+    assert http_api._can_use_process_session(fake_client, "hydrogen", "medium", [], None, prompt_bytes=64000) is True
+    assert http_api._can_use_process_session(fake_client, "hydrogen", "medium", [], None, prompt_bytes=64001) is False
+
+    monkeypatch.setenv("GEMINI_API_PS_MAX_PROMPT_BYTES", "0")
+    assert http_api._can_use_process_session(fake_client, "hydrogen", "medium", [], None, prompt_bytes=250000) is True
+
+
+def test_gateway_cors_model_lookup_and_optional_api_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.delenv("GEMINI_GATEWAY_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_CORS_ORIGINS", raising=False)
+
+    with TestClient(http_api.create_app()) as tc:
+        # CORS preflight works out-of-the-box for browser-based UIs
+        preflight = tc.options(
+            "/v1/chat/completions",
+            headers={
+                "Origin": "https://chat.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == "*"
+
+        # Single-model retrieval resolves canonical IDs and short aliases, 404 on unknown
+        m_canon = tc.get("/v1/models/gemini-4-neon")
+        assert m_canon.status_code == 200
+        assert m_canon.json()["id"] == "gemini-4-neon"
+
+        m_alias = tc.get("/v1/models/carbon")
+        assert m_alias.status_code == 200
+        assert m_alias.json()["id"] == "gemini-4-carbon"
+
+        m_missing = tc.get("/v1/models/does-not-exist")
+        assert m_missing.status_code == 404
+        assert m_missing.json()["error"]["code"] == "model_not_found"
+
+        h = tc.get("/health").json()
+        assert h["auth_required"] is False
+        assert h["cors_origins"] == ["*"]
+        assert h["auth_status"] in {"ready", "expired", "uninitialized"}
+        assert "auth_reason" in h
+        assert h["mac_app_ax_backend"] in {"native", "cua-driver", "unavailable", "unsupported"}
+
+    # Optional GEMINI_GATEWAY_API_KEY enforces Bearer or x-api-key while keeping /health & OPTIONS open
+    monkeypatch.setenv("GEMINI_GATEWAY_API_KEY", "secret-key-1, secret-key-2")
+    with TestClient(http_api.create_app()) as tc:
+        assert tc.get("/health").status_code == 200
+        assert tc.get("/health").json()["auth_required"] is True
+        assert tc.get("/api/hello").status_code == 200
+        assert tc.get("/v1/models").status_code == 401
+        assert tc.get("/v1/models", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert tc.get("/v1/models", headers={"Authorization": "Bearer secret-key-1"}).status_code == 200
+        assert tc.get("/v1/models", headers={"x-api-key": "secret-key-2"}).status_code == 200
+
+
 
 
 

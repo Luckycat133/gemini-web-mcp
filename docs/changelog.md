@@ -6,11 +6,54 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-07
+
+### Fixed
+
+- Prevented the background Task approval watcher from resetting the shared `GeminiClient` during active HTTP gateway requests, on transient `WebContextUnavailable` hiccups, or in a loop under `BROWSER_COOKIE_ACCESS_DENIED`, preserving truthful `/health` `auth_status: "expired"` diagnostics.
+- Switched verified session cache tracking to SHA-256 content digests and updated `try_auto_refresh_auth()` to preserve newer on-disk `.cli_browser_session.json` cookies before invalidating.
+- Fixed `cua-driver` subprocess cancellation leaks and Mac App auth-fallback `TimeoutError` storms via non-overlapping AX locking, tighter probe timeouts, and a 60s outer deadline.
+- Added secret-free Chrome/Keychain denial diagnostics in `src/cookie_manager.py` and actionable HTTP `401` guidance in `src/http_api.py`.
+
+## [0.25.2] - 2026-12-07
+
 ### Added
 
-- Consolidate duplicated validation, account-fenced client initialization, probe readers, synchronous media cleanup settlement, and JSPB turn/timestamp parsers across `manage.py`, `skill_server.py`, and `rpc_parsers.py`.
-- Local Anthropic/OpenAI HTTP API gateway (`gemini-web-cli serve`), paid-tier no-hang payload slot scope, oversized prompt `message.txt` context spillover, and single pre-emission retry on timeout or canned refusal.
-- Share transaction-bound expiration for operation-owned artifact, input, manifest and image-source rows; require patched Pillow 13 in image and browser-control extras and include maintained refactor branches in CodeQL.
+- Built-in zero-dependency native macOS Accessibility (`AXUIElement` via stdlib `ctypes`) backend (`src/infrastructure/macos_ax.py`) for Mac `Gemini.app` local confirmation auto-approval (`GEMINI_MAC_APP_AX_BACKEND=auto|native|cua-driver`), removing any external `cua-driver` dependency for public macOS users.
+- `gemini-web-cli refresh-cookies` subcommand and side-effect-free `auth_status`, `auth_reason`, and `mac_app_ax_backend` fields in `/health`.
+
+### Fixed
+
+- Defaulted the shared verified browser session cache to `~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json` when `GEMINI_COOKIE_PATH` is unset so interactive CLI/MCP calls keep background gateways synced, and tracked rejected stale cache signatures (`mtime_ns`, `size`) to stop repeated `UNAUTHENTICATED` loops under macOS TCC denial while recovering immediately once the cache updates.
+
+## [0.25.1] - 2026-12-06
+
+### Added
+
+- HTTP gateway shareability in `src/http_api.py` and `src/cli.py`: default CORS (`GEMINI_API_CORS_ORIGINS=*`), `GET /v1/models/{model_id}`, optional `GEMINI_GATEWAY_API_KEY` / `--api-key` Bearer & `x-api-key` auth, enriched `/health` metadata (`client_initialized`, `process_session_max_prompt_bytes`, `auth_required`, `cors_origins`), `GEMINI_API_PS_MAX_PROMPT_BYTES` (default `160000`), and a `gemini-web-cli serve` startup summary banner.
+- Copy-pasteable Local Anthropic / OpenAI HTTP Gateway quickstart sections in `README.md` and `README.zh-CN.md`.
+
+### Changed
+
+- Narrowed default `/v1/processSession` Chat routing to `hydrogen` (empirically verified up to `150 KB`) while routing `neon` and `carbon` directly to `StreamGenerate` (`temporary=True` + `delete_task_metadata`) by default; `neon`/`carbon` remain opt-in via `GEMINI_API_PROCESS_SESSION_MODELS`.
+- Promoted canonical source-install references across `scripts/release_metadata.py`, `README.md`, `README.zh-CN.md`, `docs/`, `examples/clients/`, and `.agents/skills/` from `@codex/gemini-tools-polish-20261101` to stable `@main`.
+
+### Fixed
+
+- Expanded `_CANNED_REFUSAL_RE` in `src/http_api.py` to catch newly observed EN/ZH Google canned error replies before emission and ensured `/health` inspects client readiness without triggering cookie discovery side effects.
+
+## [0.25.0] - 2026-12-06
+
+### Added
+
+- Local Anthropic/OpenAI-compatible HTTP API gateway (`gemini-web-cli serve`) with native Gemini Web Temporary Chat enabled by default (`GEMINI_API_TEMPORARY_CHAT=1`, per-request `X-Gemini-Temporary: 0/1` override), 10-minute sliding prompt-cache sticky sessions (`600s` TTL, Anthropic/OpenAI cache token reporting), bounded concurrency + queue backpressure (`529 overloaded_error` / `429 rate_limit_error`), client `<tool_call>` XML bridge, media `/v1/media/{filename}` serving, SSE keepalives, and client warmup.
+- Native Gemini Web `/v1/processSession` (WebChannel `VER=8` + Protobuf) streaming transport with `SAPISIDHASH` auth + `X-Server-Token` (`PI9WOb`) extraction, non-Task `4 Hydrogen` and `4 Neon` Chat routing (`GEMINI_API_PROCESS_SESSION_MODELS`), WebChannel `AID` 60s long-poll reconnect, `first_content_timeout` stall watchdog (`35s`/`45s`), 1-try pre-emission fallback to `StreamGenerate` with per-model adaptive circuit-breaker (`120s` cooldown), multi-turn `field 72` continuation, and active remote cleanup.
+- Background Task confirmation auto-approval (`gemini-web-cli approve-tasks [--watch]` and inside `gemini-web-cli serve`), including recursive subagent Task discovery, on-demand background `Gemini.app` `AXPress` for macOS local-machine cards (plus auth-independent fallback when Web RPC cookies expire under `launchd` TCC denial), stdio watcher yielding to local `18090` gateway, and exponential rate-limit backoff.
+- macOS Safari cookie fallback discovery, `launchd` TCC verified-session cache preservation, direct `starlette`/`uvicorn` dependency contracts, parent-death stdio orphan auto-exit, and automated local release deploy/pruning in `scripts/update_local_mcp.py`.
+
+### Fixed
+
+- Hardened `StreamGenerate` `1095` resilience: bounded inline prompt compaction (`180 KB` / `130 KB` on retry) on Neon/Carbon, single-flight Pro/`StreamGenerate` serialization with parallel Hydrogen slot 2, serialized `_reinit_lock` preventing duplicate `client.init()` storms, `4s` in-lane pacing + `20s` `429` cooldown on persistent `1095`, model-aware timeouts, positional-safe `[cid, rid, rcid]` sticky metadata normalization, pre-emission retries on transient transport errors/refusals, and Task-aware `http_api:*` remote cleanup preserving single-dispatch MCP Task fencing.
 
 ## [0.24.10] - 2026-11-29
 
@@ -90,7 +133,7 @@ Lean 8-tool unprefixed MCP surface, live Gemini 4 + `medium` thinking defaults, 
 
 ### Changed
 
-- Simplified `gemini-mcp-function` to 8 unprefixed tools (`ask`, `understand`, `image`, `video`, `music`, `research`, `task`, `operation`), unifying image generation/editing into `image` and status/result polling into `operation`, while hiding internal media engine parameters from tool schemas.
+- Simplified `gemini-mcp-function` to 8 unprefixed tools (`ask`, `understand`, `image`, `video`, `music`, `research`, `task`, `operation`), unifying image generation/editing into `image` and status/result polling into `operation`, while hiding internal media engine selectors from Agent schemas.
 - Exposed only live Gemini 4 LLM options (`hydrogen`, `neon`, `carbon`, `auto`) with `medium` thinking default, simplified `understand` to accept plain string paths/URLs/text, and stripped autogenerated schema `"title"` keys (`src/adapters/mcp_sdk.py`).
 - Rewrote rate-limit reset guidance (`src/services/resilience.py`) and skills to be IDE-agnostic (no host-specific `/schedule` hardcoding).
 

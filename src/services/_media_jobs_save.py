@@ -109,7 +109,7 @@ class _LostMediaLease(RuntimeError):
 
 def _checkpoint(store: Any, operation_id: str, token: str, response: Any) -> None:
     record = store.get(operation_id) if hasattr(store, "get") else None
-    account_changed = record is not None and not operation_account_matches(record)
+    account_changed = record is not None and not _media_jobs_mod().operation_account_matches(record)
     cid = response_chat_id(response) or ""
     metadata: Any = getattr(response, "metadata", ())
     rid = metadata[1] if isinstance(metadata, (list, tuple)) and len(metadata) > 1 else ""
