@@ -6,6 +6,15 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-07
+
+### Fixed
+
+- Prevented the background Task approval watcher from resetting the shared `GeminiClient` during active HTTP gateway requests, on transient `WebContextUnavailable` hiccups, or in a loop under `BROWSER_COOKIE_ACCESS_DENIED`, preserving truthful `/health` `auth_status: "expired"` diagnostics.
+- Switched verified session cache tracking to SHA-256 content digests and updated `try_auto_refresh_auth()` to preserve newer on-disk `.cli_browser_session.json` cookies before invalidating.
+- Fixed `cua-driver` subprocess cancellation leaks and Mac App auth-fallback `TimeoutError` storms via non-overlapping AX locking, tighter probe timeouts, and a 60s outer deadline.
+- Added secret-free Chrome/Keychain denial diagnostics in `src/cookie_manager.py` and actionable HTTP `401` guidance in `src/http_api.py`.
+
 ## [0.25.2] - 2026-12-07
 
 ### Added

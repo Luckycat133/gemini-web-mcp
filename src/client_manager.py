@@ -106,15 +106,17 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     return cache_dir / _VERIFIED_BROWSER_SESSION_FILENAME
 
 
-def _verified_browser_session_cache_signature() -> Optional[tuple[int, int]]:
+def _verified_browser_session_cache_signature() -> Optional[str]:
     cache_path = _verified_browser_session_cache_path()
     if cache_path is None:
         return None
     try:
-        st = cache_path.stat()
+        raw = cache_path.read_bytes()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    import hashlib
+
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
@@ -323,8 +325,8 @@ class ClientManager:
         self._browser_retry_at = 0.0
         self._rate_limit_reset_timestamp = 0.0
         self.browser_auth_reason: str | None = None
-        self._loaded_cache_sig: tuple[int, int] | None = None
-        self._rejected_stale_cache_sig: tuple[int, int] | None = None
+        self._loaded_cache_sig: str | None = None
+        self._rejected_stale_cache_sig: str | None = None
 
     def auth_status_snapshot(self) -> dict[str, Any]:
         """Return side-effect-free auth readiness state for /health diagnostics."""

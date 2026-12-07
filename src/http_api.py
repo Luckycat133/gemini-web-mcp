@@ -65,6 +65,7 @@ from .services.streams import StreamTextAccumulator
 from .services.web_context_transport import delete_task_metadata
 from .services.web_task_approvals import (
     mac_app_ax_backend_status,
+    register_active_request_probe,
     watch_web_task_approvals,
     web_task_approvals_enabled,
 )
@@ -994,7 +995,13 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
         return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     classified = classify_exception(err)
     if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
-        return 401, "authentication_error", classified.error.message, {}
+        msg = classified.error.message
+        if getattr(err, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED" or getattr(err, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED":
+            msg = (
+                "Gemini Web cookies expired and this background gateway cannot read Chrome directly "
+                "(macOS TCC/Keychain). Run 'gemini-web-cli refresh-cookies' or grant Full Disk Access to Python."
+            )
+        return 401, "authentication_error", msg, {}
     if classified.error and classified.error.code == DomainErrorCode.RATE_LIMITED:
         retry_after = getattr(err, "retry_after_seconds", None)
         wait = int(retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else 30
@@ -2931,6 +2938,7 @@ def create_app() -> Starlette:
         warmup_task: asyncio.Task[None] | None = None
         sweep_task: asyncio.Task[None] | None = None
         approval_task: asyncio.Task[None] | None = None
+        register_active_request_probe(lambda: limiter.snapshot()["active"] > 0)
         if os.environ.get("GEMINI_API_SKIP_WARMUP") != "1":
             warmup_task = asyncio.create_task(_warmup_client())
             if web_task_approvals_enabled():
@@ -2941,6 +2949,7 @@ def create_app() -> Starlette:
         try:
             yield
         finally:
+            register_active_request_probe(None)
             for bg_task in (approval_task, sweep_task, warmup_task):
                 if bg_task is not None and not bg_task.done():
                     bg_task.cancel()

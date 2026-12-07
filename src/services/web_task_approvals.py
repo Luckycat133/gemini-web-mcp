@@ -1,6 +1,7 @@
 """Observe native approval cards on website Tasks without taking cleanup ownership."""
 
 import asyncio
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -48,6 +49,24 @@ _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
 _WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS = 300.0
 _YIELD_TO_LOCAL_GATEWAY: ContextVar[bool] = ContextVar("_YIELD_TO_LOCAL_GATEWAY", default=False)
+_ACTIVE_REQUEST_PROBE: Callable[[], bool] | None = None
+_MAC_APP_AX_BUSY = False
+
+
+def register_active_request_probe(probe: Callable[[], bool] | None) -> None:
+    """Register a callback indicating active HTTP gateway requests are in flight."""
+    global _ACTIVE_REQUEST_PROBE
+    _ACTIVE_REQUEST_PROBE = probe
+
+
+def _has_active_gateway_requests() -> bool:
+    probe = _ACTIVE_REQUEST_PROBE
+    if probe is None:
+        return False
+    try:
+        return bool(probe())
+    except Exception:
+        return False
 _LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上",
     re.IGNORECASE,
@@ -476,6 +495,14 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         proc.kill()
         await proc.wait()
         return None
+    except BaseException:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        raise
     if proc.returncode != 0:
         return None
     try:
@@ -554,19 +581,25 @@ async def _mac_gemini_app_is_frontmost(pid: int) -> bool:
     return True
 
 
-async def _query_mac_approval_button(pid: int, wid: int) -> tuple[str, str] | None:
+async def _query_mac_approval_button(
+    pid: int,
+    wid: int,
+    *,
+    timeout_ms: int = _MAC_AX_TIMEOUT_MS,
+    timeout: float = 25.0,
+) -> tuple[str, str] | None:
     state = await _run_cua_tool(
         "get_window_state",
         {
             "pid": pid,
             "window_id": wid,
             "include_screenshot": False,
-            "timeout_ms": _MAC_AX_TIMEOUT_MS,
+            "timeout_ms": timeout_ms,
             "max_elements": _MAC_AX_MAX_ELEMENTS,
             "query": _MAC_APPROVAL_QUERY,
             "session": _CUA_SESSION,
         },
-        timeout=25.0,
+        timeout=timeout,
     )
     snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
     tree = state.get("tree_markdown") if isinstance(state, dict) else None
@@ -752,9 +785,18 @@ async def _approve_mac_gemini_app_card(
 async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
     """When Web RPC auth is temporarily unavailable (e.g. launchd Chrome TCC denial),
     keep Mac Gemini.app local-machine approvals working directly via background AXPress."""
-    if not mac_app_approvals_enabled():
+    global _MAC_APP_AX_BUSY
+    if not mac_app_approvals_enabled() or _MAC_APP_AX_BUSY:
         return 0
-    listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
+    _MAC_APP_AX_BUSY = True
+    try:
+        return await _approve_mac_gemini_app_unauthenticated_fallback_impl()
+    finally:
+        _MAC_APP_AX_BUSY = False
+
+
+async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
+    listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION}, timeout=8.0)
     windows = listed.get("windows") if isinstance(listed, dict) else None
     if not isinstance(windows, list):
         return 0
@@ -772,13 +814,14 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
 
         switched_from: str | None = None
         try:
-            found = await _query_mac_approval_button(pid, wid)
+            found = await _query_mac_approval_button(pid, wid, timeout_ms=8000, timeout=12.0)
             if found:
                 target_token, target_label = found
                 clicked = await _run_cua_tool(
                     "click",
                     {"pid": pid, "window_id": wid, "element_token": target_token,
                      "delivery_mode": "background", "session": _CUA_SESSION},
+                    timeout=8.0,
                 )
                 if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
                     approved_count += 1
@@ -793,12 +836,12 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                         "pid": pid,
                         "window_id": wid,
                         "include_screenshot": False,
-                        "timeout_ms": 10000,
-                        "max_elements": 1500,
+                        "timeout_ms": 8000,
+                        "max_elements": 1200,
                         "query": "需要注意|needs attention",
                         "session": _CUA_SESSION,
                     },
-                    timeout=15.0,
+                    timeout=12.0,
                 )
                 sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
                 sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
@@ -809,7 +852,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                         for r, cid, lbl in _parse_sidebar_conversations(sb_tree)
                         if _MAC_NEEDS_ATTENTION_RE.search(lbl)
                         and not (orig_title and orig_title in lbl)
-                    ][:3]
+                    ][:2]
                     for idx, (row, cid) in enumerate(attention):
                         token = f"{sb_snap}:{row}"
                         if idx > 0:
@@ -819,12 +862,12 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                                     "pid": pid,
                                     "window_id": wid,
                                     "include_screenshot": False,
-                                    "timeout_ms": 8000,
-                                    "max_elements": 1500,
+                                    "timeout_ms": 6000,
+                                    "max_elements": 1200,
                                     "query": cid,
                                     "session": _CUA_SESSION,
                                 },
-                                timeout=12.0,
+                                timeout=10.0,
                             )
                             ref_snap = ref.get("snapshot_id") if isinstance(ref, dict) else None
                             ref_tree = ref.get("tree_markdown") if isinstance(ref, dict) else None
@@ -843,13 +886,14 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                                 "delivery_mode": "background",
                                 "session": _CUA_SESSION,
                             },
+                            timeout=8.0,
                         )
                         if not isinstance(nav, dict) or nav.get("error") or nav.get("refused"):
                             continue
                         if switched_from is None:
                             switched_from = orig_title
-                        await asyncio.sleep(1.2)
-                        found_sub = await _query_mac_approval_button(pid, wid)
+                        await asyncio.sleep(1.0)
+                        found_sub = await _query_mac_approval_button(pid, wid, timeout_ms=8000, timeout=12.0)
                         if not found_sub:
                             continue
                         sub_token, sub_label = found_sub
@@ -857,6 +901,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                             "click",
                             {"pid": pid, "window_id": wid, "element_token": sub_token,
                              "delivery_mode": "background", "session": _CUA_SESSION},
+                            timeout=8.0,
                         )
                         if isinstance(clicked, dict) and not clicked.get("error") and not clicked.get("refused"):
                             approved_count += 1
@@ -873,12 +918,12 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                         "pid": pid,
                         "window_id": wid,
                         "include_screenshot": False,
-                        "timeout_ms": 8000,
-                        "max_elements": 1500,
+                        "timeout_ms": 6000,
+                        "max_elements": 1200,
                         "query": switched_from,
                         "session": _CUA_SESSION,
                     },
-                    timeout=12.0,
+                    timeout=10.0,
                 )
                 res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
                 res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
@@ -894,6 +939,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
                                 "delivery_mode": "background",
                                 "session": _CUA_SESSION,
                             },
+                            timeout=8.0,
                         )
     return approved_count
 
@@ -1117,13 +1163,27 @@ async def watch_web_task_approvals() -> None:
             else:
                 consecutive_failures += 1
                 consecutive_rate_limits = 0
-                is_auth_or_context = (
+                is_auth_error = (
                     isinstance(error, ClientAuthenticationRequired)
-                    or type(error).__name__ in {"WebContextUnavailable", "AuthError"}
+                    or type(error).__name__ == "AuthError"
                 )
+                is_tcc_stale = (
+                    isinstance(error, ClientAuthenticationRequired)
+                    and getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                )
+                is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
+                active_busy = _has_active_gateway_requests()
+                # Never destroy the shared GeminiClient while live HTTP requests are in flight,
+                # on transient Task-metadata WebContextUnavailable hiccups, or repeatedly when
+                # macOS TCC blocks Chrome reads until the shared cache file updates on disk.
                 should_recover = (
-                    consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
-                    or isinstance(error, ClientAuthenticationRequired)
+                    not active_busy
+                    and not is_tcc_stale
+                    and (
+                        is_auth_error
+                        or (not is_context_hiccup and consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD)
+                        or (is_context_hiccup and consecutive_failures >= 5)
+                    )
                 )
                 logger.warning(
                     "Web Task approval scan unavailable error_type=%s failures=%d recover=%s",
@@ -1135,7 +1195,7 @@ async def watch_web_task_approvals() -> None:
                     try:
                         await await_before_deadline(
                             recover_client_connection(
-                                refresh_browser_cookie=is_auth_or_context or consecutive_failures >= 3,
+                                refresh_browser_cookie=is_auth_error,
                             ),
                             timeout=15,
                         )
@@ -1144,11 +1204,11 @@ async def watch_web_task_approvals() -> None:
                             "Web Task approval client recovery failed error_type=%s",
                             type(recover_error).__name__,
                         )
-                if is_auth_or_context and mac_app_approvals_enabled():
+                if is_auth_error and mac_app_approvals_enabled():
                     try:
                         await await_before_deadline(
                             _approve_mac_gemini_app_unauthenticated_fallback(),
-                            timeout=30,
+                            timeout=60,
                         )
                     except Exception as mac_error:
                         logger.warning(

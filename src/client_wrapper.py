@@ -208,11 +208,20 @@ async def recover_client_connection(*, refresh_browser_cookie: bool = False) -> 
         and browser_cookie_auto_load_enabled()
         and (not os.environ.get("GEMINI_PSID") or cookie_source.startswith(("browser_", "browser_worker")))
     ):
+        from .client_manager import _verified_browser_session_cache_signature
+
         os.environ.pop("GEMINI_PSID", None)
         os.environ.pop("GEMINI_PSIDTS", None)
         _prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=True)
-        _client_manager.browser_auth_reason = None
-        _client_manager._browser_retry_at = 0.0
+        current_sig = _verified_browser_session_cache_signature()
+        rejected_sig = getattr(_client_manager, "_rejected_stale_cache_sig", None)
+        if not (
+            _client_manager.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+            and rejected_sig is not None
+            and current_sig == rejected_sig
+        ):
+            _client_manager.browser_auth_reason = None
+            _client_manager._browser_retry_at = 0.0
 
 
 # ============ 会话管理接口 ============

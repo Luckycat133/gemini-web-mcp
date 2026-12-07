@@ -9,6 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-07
+
+### Fixed
+
+- Prevented the background Task approval watcher (`watch_web_task_approvals`) from calling `recover_client_connection()` / resetting the shared `GeminiClient` while live HTTP gateway requests are in flight, on transient `WebContextUnavailable` RPC hiccups, or repeatedly when macOS TCC blocks Chrome cookie reads (`BROWSER_COOKIE_ACCESS_DENIED`), eliminating mid-stream `"connection to Gemini was lost"` disruptions and truthful `/health` `auth_status: "expired"` reporting.
+- Switched verified browser session cache tracking to SHA-256 content hashes in `src/client_manager.py` and updated `try_auto_refresh_auth()` in `src/services/resilience.py` to check and preserve fresher on-disk `.cli_browser_session.json` cookies before invalidation instead of deleting and rewriting stale bytes.
+- Eliminated `cua-driver` orphan subprocess leaks on `asyncio.CancelledError`, added non-overlapping Mac AX scan serialization, tightened fallback probe timeouts (`8s`/`12s`, max 2 sidebar chats, `60s` outer deadline), and limited unauthenticated Mac App fallback to real auth failures (fixing repeated `TimeoutError` storms).
+- Added secret-free diagnostic warnings in `src/cookie_manager.py` for Chrome file permission vs macOS Keychain lookup failures and returned an actionable HTTP `401` recovery hint in `src/http_api.py` when `BROWSER_COOKIE_ACCESS_DENIED` occurs.
+
 ## [0.25.2] - 2026-12-07
 
 ### Added

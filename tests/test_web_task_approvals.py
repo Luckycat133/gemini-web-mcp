@@ -511,8 +511,10 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
 
     outcomes: list[object] = [
         TimeoutError("stale socket"),
-        WebContextUnavailable("first transient"),
-        WebContextUnavailable("second stale session"),
+        TimeoutError("second stale socket"),
+        WebContextUnavailable("transient metadata hiccup"),
+        WebContextUnavailable("second hiccup"),
+        WebContextUnavailable("persistent context failure"),
         ClientRateLimited(retry_after_seconds=12),
         "ok",
     ]
@@ -545,17 +547,20 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
 
-    # 1) Single transient TimeoutError backs off without resetting the shared client mid-stream;
-    # 2) First WebContextUnavailable triggers recovery (consecutive_failures==2) with refresh_cookie=True;
-    # 3) Second WebContextUnavailable also triggers recovery with refresh_cookie=True;
-    # 4) ClientRateLimited backs off without resetting the client;
-    # 5) Success resets backoff back to default 5.0s.
-    assert recover_calls == [True, True]
+    # 1) Single transient TimeoutError backs off without resetting the shared client;
+    # 2) Second consecutive TimeoutError triggers transport recovery (refresh_browser_cookie=False);
+    # 3-4) Transient WebContextUnavailable hiccups (failures 3-4) do not churn the shared client;
+    # 5) Persistent WebContextUnavailable (failures==5) triggers transport-only recovery;
+    # 6) ClientRateLimited backs off without resetting the client;
+    # 7) Success resets backoff back to default 5.0s.
+    assert recover_calls == [False, False]
     assert sleeps[0] == 5.0
     assert sleeps[1] == 10.0
     assert sleeps[2] == 20.0
-    assert sleeps[3] == 12.0
-    assert sleeps[4] == 5.0
+    assert sleeps[3] == 30.0
+    assert sleeps[4] == 30.0
+    assert sleeps[5] == 12.0
+    assert sleeps[6] == 5.0
 
 
 def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cookies(monkeypatch):
@@ -1225,4 +1230,58 @@ def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
     monkeypatch.setenv("GEMINI_MAC_APP_AX_BACKEND", "native")
     monkeypatch.setattr(approvals, "run_native_ax_tool", lambda _t, _p: None)
     assert asyncio.run(approvals._run_cua_tool("list_windows", {"app": "Gemini"})) is None
+
+
+def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_denied(monkeypatch):
+    from src import client_wrapper
+    from src.client_manager import ClientAuthenticationRequired
+
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    monkeypatch.setattr(approvals, "local_gateway_running", lambda: False)
+
+    recover_calls: list[bool] = []
+    mac_calls = 0
+
+    async def fake_recover(*, refresh_browser_cookie: bool = False):
+        recover_calls.append(refresh_browser_cookie)
+
+    async def fake_mac() -> int:
+        nonlocal mac_calls
+        mac_calls += 1
+        return 0
+
+    async def stop_after_one(_seconds: float):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
+    monkeypatch.setattr(approvals, "_approve_mac_gemini_app_unauthenticated_fallback", fake_mac)
+    monkeypatch.setattr(approvals.asyncio, "sleep", stop_after_one)
+
+    # Case 1: BROWSER_COOKIE_ACCESS_DENIED skips recover_client_connection (preserves auth_status) while running Mac fallback
+    async def fail_tcc():
+        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCESS_DENIED")
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fail_tcc)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(approvals.watch_web_task_approvals())
+    assert recover_calls == []
+    assert mac_calls == 1
+
+    # Case 2: Active gateway requests block recover_client_connection even on non-TCC auth errors
+    async def fail_other():
+        raise ClientAuthenticationRequired(auth_reason="GEMINI_SESSION_REJECTED")
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", fail_other)
+    approvals.register_active_request_probe(lambda: True)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(approvals.watch_web_task_approvals())
+    finally:
+        approvals.register_active_request_probe(None)
+    assert recover_calls == []
+    assert mac_calls == 2
+
 
