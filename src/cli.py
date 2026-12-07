@@ -693,6 +693,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_approve = sub.add_parser("approve-tasks", help="Scan and auto-approve pending Gemini Web confirmation cards.")
     p_approve.add_argument("--watch", action="store_true", help="Keep scanning continuously every 15 seconds.")
 
+    # Browser cookie cache refresh
+    sub.add_parser(
+        "refresh-cookies",
+        help="Read fresh browser cookies, verify Gemini auth, and update the shared session cache for background gateways.",
+    )
+
     return parser
 
 
@@ -748,6 +754,43 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
     }
 
 
+async def _run_refresh_cookies() -> dict[str, Any]:
+    from .client_manager import (
+        _verified_browser_session_cache_path,
+        get_cookie_manager,
+        invalidate_verified_browser_session_cache,
+    )
+    from .client_wrapper import initialize_client, reset_client_async
+    from .services.deadlines import await_before_deadline
+
+    invalidate_verified_browser_session_cache()
+    await reset_client_async()
+    os.environ.pop("GEMINI_PSID", None)
+    os.environ.pop("GEMINI_PSIDTS", None)
+    client = await initialize_client()
+    cookie_info = get_cookie_manager().get_cookie()
+    source = str(getattr(cookie_info, "source", "") or "unknown")
+    cache_path = _verified_browser_session_cache_path()
+    try:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            await await_before_deadline(close_fn(), timeout=5.0)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "command": "refresh-cookies",
+        "tool": None,
+        "data": {
+            "source": source,
+            "cache_path": str(cache_path) if cache_path is not None else None,
+            "cache_exists": bool(cache_path is not None and cache_path.is_file()),
+        },
+        "text": None,
+        "error": None,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -785,6 +828,9 @@ def main(argv: list[str] | None = None) -> None:
             if args.command == "approve-tasks":
                 init_startup_infrastructure()
                 envelope = asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
+            elif args.command == "refresh-cookies":
+                init_startup_infrastructure()
+                envelope = asyncio.run(_run_refresh_cookies())
             elif args.command == "doctor":
                 payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
                 envelope = {

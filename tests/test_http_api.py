@@ -1571,6 +1571,9 @@ def test_gateway_cors_model_lookup_and_optional_api_key(monkeypatch, tmp_path):
         h = tc.get("/health").json()
         assert h["auth_required"] is False
         assert h["cors_origins"] == ["*"]
+        assert h["auth_status"] in {"ready", "expired", "uninitialized"}
+        assert "auth_reason" in h
+        assert h["mac_app_ax_backend"] in {"native", "cua-driver", "unavailable", "unsupported"}
 
     # Optional GEMINI_GATEWAY_API_KEY enforces Bearer or x-api-key while keeping /health & OPTIONS open
     monkeypatch.setenv("GEMINI_GATEWAY_API_KEY", "secret-key-1, secret-key-2")

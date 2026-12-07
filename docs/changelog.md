@@ -6,6 +6,17 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-07
+
+### Added
+
+- Built-in zero-dependency native macOS Accessibility (`AXUIElement` via stdlib `ctypes`) backend (`src/infrastructure/macos_ax.py`) for Mac `Gemini.app` local confirmation auto-approval (`GEMINI_MAC_APP_AX_BACKEND=auto|native|cua-driver`), removing any external `cua-driver` dependency for public macOS users.
+- `gemini-web-cli refresh-cookies` subcommand and side-effect-free `auth_status`, `auth_reason`, and `mac_app_ax_backend` fields in `/health`.
+
+### Fixed
+
+- Defaulted the shared verified browser session cache to `~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json` when `GEMINI_COOKIE_PATH` is unset so interactive CLI/MCP calls keep background gateways synced, and tracked rejected stale cache signatures (`mtime_ns`, `size`) to stop repeated `UNAUTHENTICATED` loops under macOS TCC denial while recovering immediately once the cache updates.
+
 ## [0.25.1] - 2026-12-06
 
 ### Added

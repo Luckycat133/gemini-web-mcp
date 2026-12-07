@@ -20,6 +20,7 @@ from ..domain.results import classify_exception
 from ..domain.task_progress import TaskPendingApproval
 from ..domain.web_tasks import TASK_STATUS_INPUT_REQUIRED
 from ..infrastructure.account_identity import current_account_key
+from ..infrastructure.macos_ax import native_macos_ax_available, run_native_ax_tool
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
     native_confirmation_card,
@@ -425,6 +426,18 @@ async def _approve_web_task_dom_card(client: Any, store: OperationStore, owner: 
             )
 
 
+def mac_app_ax_backend_status() -> str:
+    """Return active macOS Accessibility backend label for /health diagnostics."""
+    if sys.platform != "darwin":
+        return "unsupported"
+    pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
+    if pref != "cua-driver" and native_macos_ax_available():
+        return "native"
+    if pref != "native" and _cua_driver_bin():
+        return "cua-driver"
+    return "unavailable"
+
+
 def _cua_driver_bin() -> str | None:
     found = shutil.which("cua-driver")
     if found:
@@ -434,6 +447,18 @@ def _cua_driver_bin() -> str | None:
 
 
 async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any] | None:
+    """Execute Mac Gemini.app Accessibility operation via built-in native macOS AX (or optional cua-driver)."""
+    pref = os.environ.get("GEMINI_MAC_APP_AX_BACKEND", "auto").strip().lower()
+    if sys.platform == "darwin" and pref != "cua-driver":
+        try:
+            native_res = await asyncio.wait_for(asyncio.to_thread(run_native_ax_tool, tool, payload), timeout=timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            native_res = None
+        if isinstance(native_res, dict):
+            return native_res
+        if pref == "native":
+            return None
+
     binary = _cua_driver_bin()
     if not binary:
         return None

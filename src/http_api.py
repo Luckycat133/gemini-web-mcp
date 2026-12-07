@@ -63,7 +63,11 @@ from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
 from .services.web_context_transport import delete_task_metadata
-from .services.web_task_approvals import watch_web_task_approvals, web_task_approvals_enabled
+from .services.web_task_approvals import (
+    mac_app_ax_backend_status,
+    watch_web_task_approvals,
+    web_task_approvals_enabled,
+)
 from .tools.utils import extract_remote_chat_id
 
 logger = logging.getLogger(__name__)
@@ -2338,13 +2342,21 @@ def create_app() -> Starlette:
     async def health(_request: Request) -> JSONResponse:
         from . import client_wrapper
 
-        client = getattr(getattr(client_wrapper, "_client_manager", None), "_client", None)
+        cm = getattr(client_wrapper, "_client_manager", None)
+        client = getattr(cm, "_client", None)
+        auth_snap = cm.auth_status_snapshot() if cm is not None and hasattr(cm, "auth_status_snapshot") else {
+            "auth_status": "uninitialized",
+            "auth_reason": None,
+        }
         summary = gateway_runtime_summary()
         return JSONResponse({
             "status": "ok",
             "service": "gemini-web-api",
             "version": __version__,
             "client_initialized": bool(client is not None and getattr(client, "_running", False)),
+            "auth_status": auth_snap["auth_status"],
+            "auth_reason": auth_snap["auth_reason"],
+            "mac_app_ax_backend": mac_app_ax_backend_status(),
             "temporary_chat": summary["temporary_chat"],
             "process_session_models": summary["process_session_models"],
             "process_session_max_prompt_bytes": summary["process_session_max_prompt_bytes"],

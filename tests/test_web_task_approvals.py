@@ -1201,3 +1201,28 @@ def test_watch_web_task_approvals_runs_mac_app_fallback_when_web_auth_expires(mo
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
     assert fallback_calls == 1
+
+
+def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    monkeypatch.delenv("GEMINI_MAC_APP_AX_BACKEND", raising=False)
+    monkeypatch.setattr(approvals, "_cua_driver_bin", lambda: None)
+
+    seen: list[tuple[str, dict[str, object]]] = []
+
+    def fake_native(tool: str, payload: dict[str, object]):
+        seen.append((tool, payload))
+        return {"ok": True, "backend": "native_macos_ax"}
+
+    monkeypatch.setattr(approvals, "run_native_ax_tool", fake_native)
+    monkeypatch.setattr(approvals, "native_macos_ax_available", lambda: True)
+
+    assert approvals.mac_app_ax_backend_status() == "native"
+    res = asyncio.run(approvals._run_cua_tool("list_windows", {"app": "Gemini"}))
+    assert res == {"ok": True, "backend": "native_macos_ax"}
+    assert seen == [("list_windows", {"app": "Gemini"})]
+
+    monkeypatch.setenv("GEMINI_MAC_APP_AX_BACKEND", "native")
+    monkeypatch.setattr(approvals, "run_native_ax_tool", lambda _t, _p: None)
+    assert asyncio.run(approvals._run_cua_tool("list_windows", {"app": "Gemini"})) is None
+

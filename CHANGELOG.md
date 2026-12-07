@@ -9,6 +9,19 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-07
+
+### Added
+
+- Built-in zero-dependency native macOS Accessibility (`AXUIElement` via stdlib `ctypes` against `CoreFoundation` + `ApplicationServices`) backend (`src/infrastructure/macos_ax.py`) for Mac `Gemini.app` local-machine confirmation card auto-approval: eliminates any external `cua-driver` requirement for public macOS releases while retaining background `AXPress` (no focus steal), sidebar conversation switching/restoration, delete-dialog protection, and automatic fallback to optional `cua-driver` (configurable via `GEMINI_MAC_APP_AX_BACKEND=auto|native|cua-driver`, surfaced as `mac_app_ax_backend` in `/health`).
+- One-command `gemini-web-cli refresh-cookies` subcommand to read fresh browser cookies from an authorized terminal, verify Gemini auth, and update the shared verified session cache for background `launchd` gateways.
+- Side-effect-free `auth_status` (`ready` / `expired` / `uninitialized`) and `auth_reason` fields in `/health`.
+
+### Fixed
+
+- Defaulted the shared verified browser session cache path (`_verified_browser_session_cache_path()`) to `~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json` when `GEMINI_COOKIE_PATH` is unset, so any interactive `gemini-web-mcp` / `gemini-web-cli` session automatically refreshes the shared session snapshot for background gateways.
+- Tracked rejected stale cache file signatures (`(mtime_ns, size)`) in `ClientManager` so a `launchd` gateway blocked by macOS Chrome TCC stops repeatedly reloading the same expired `.cli_browser_session.json` against Google `client.init()` while recovering immediately the instant the cache file is refreshed on disk.
+
 ## [0.25.1] - 2026-12-06
 
 ### Added
