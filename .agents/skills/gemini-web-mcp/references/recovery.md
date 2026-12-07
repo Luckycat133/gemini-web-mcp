@@ -29,12 +29,15 @@ This setup does not authenticate a Gemini account. Keep Cookie values in the cli
 
 ## Authentication Failure
 
-Return the stable error code and the required next action. Do not ask for Cookie values in ordinary prose or copy them into logs.
+When any `gemini-web-mcp` tool, `gemini-web-cli` call, or local HTTP gateway (`http://127.0.0.1:18090`) returns `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, `GEMINI_SESSION_REJECTED`, or `BROWSER_COOKIE_ACCESS_DENIED`, **rotate/refresh the browser session yourself before reporting a blocker**:
 
-If browser Cookie loading succeeds but client initialization reports an expired
-`__Secure-1PSIDTS`, refresh the already signed-in Gemini Chrome tab, fetch the
-browser Cookies again, and retry once. This recovered the 2026-09-26 live probe.
-If it still fails, report the authentication blocker without exposing values.
+```bash
+gemini-web-cli refresh-cookies
+```
+
+This reads the freshly rotated `__Secure-1PSIDTS` / `__Secure-1PSIDCC` from the signed-in browser (Chrome rotates them roughly every 2 hours), verifies authentication against Gemini Web, and updates the shared verified cache (`~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json`) so both interactive MCP/CLI calls and background `launchd` gateways recover automatically within seconds. Confirm `"ok": true` (and `curl -s http://127.0.0.1:18090/health` shows `"auth_status": "ready"` when using the local gateway), then retry the original request once and continue the user's task.
+
+Do not ask for Cookie values in ordinary prose or copy them into logs. If `gemini-web-cli refresh-cookies` itself fails because Chrome is signed out of Gemini or reports an expired `__Secure-1PSIDTS`, refresh the signed-in Gemini Chrome tab, re-run `gemini-web-cli refresh-cookies` once, and only then report the authentication blocker with its stable error code without exposing Cookie values.
 
 Authentication recovery is separate from user-facing task design. Resume the original workflow after the runtime is configured.
 

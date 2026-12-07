@@ -56,6 +56,7 @@ Use this Skill to complete the user's task with Gemini, not to tour the Gemini t
 | Check or fetch async results (`run-research`, `run-task`, `generate-image`, `generate-video`, `generate-music`) | `get-operation` (`operation_id`, `status_only` or `wait_seconds` `0..300`) | verified status, artifact, or report without duplicate work |
 | Inspect 5-hour & weekly compute quotas, remaining credits & reset times | `check-quota` | verified 5h/weekly remaining credits, % used, and reset timestamps |
 | Account history, Notebooks, Skills, Schedules, Cleanup | `gemini-web-cli` (zero MCP context tax) | requested data or verified read-back |
+| Recover from `401` / `AUTH_REQUIRED` / `AUTH_EXPIRED` / `UNAUTHENTICATED` | `gemini-web-cli refresh-cookies` (shell) | `"ok": true` + refreshed shared cache, then immediately retry original call once |
 
 ## Models, Thinking & Prompting
 
@@ -72,6 +73,7 @@ When generating media, pass that file or URI to the next relevant tool rather th
 
 `generate-image`, `generate-video`, `generate-music`, `run-research`, and `run-task` return an `operation_id` immediately by default. Use positive `wait_seconds` for progress while observing or recover via `get-operation(operation_id=...)` with the same handle. Cancellation is not available. Task confirmation cards auto-approve by default across MCP and Web UI Tasks (`GEMINI_TASK_AUTO_APPROVE=false` opts out). See [operations.md](references/operations.md) and [workflows.md](references/workflows.md).
 
+- **Autonomous Auth / Cookie Rotation (Do NOT stall and ask the user first)**: Chrome rotates `__Secure-1PSIDTS` / `__Secure-1PSIDCC` roughly every 2 hours, and background `launchd` gateways on macOS cannot read Chrome directly under TCC (`BROWSER_COOKIE_ACCESS_DENIED`). Whenever any `gemini-web-mcp` tool, `gemini-web-cli` command, or local gateway (`http://127.0.0.1:18090`) fails with `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, `GEMINI_SESSION_REJECTED`, or `BROWSER_COOKIE_ACCESS_DENIED`, **immediately run `gemini-web-cli refresh-cookies` in your shell** (your interactive agent shell has Chrome access), confirm `"ok": true` (updates `~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json` so both MCP/CLI and the background gateway self-heal immediately), and **retry the failed call once** to continue the task. Only escalate to the user if `gemini-web-cli refresh-cookies` itself fails (e.g., Chrome is signed out of Google). Never print or ask for raw Cookie values.
 - Transient transport blips and expired browser Cookies auto-recover before failing.
 - Read unified tool results from their text block. Optional typed evidence is in `_meta.domain_result`. Keep exact operation and artifact IDs, paths, and confirmation fields from the reply.
 - `ask-gemini` waits for ordinary chat, mixed input, and session replies without a generation deadline. Notebook-backed Chat and other durable generators return a handle immediately by default. `wait_seconds` only controls how long a tool call observes that same operation.

@@ -66,7 +66,7 @@ Authorized live recheck (2026-11-01): Argon/standard writing and Flash/standard 
 
 Flash-Lite is reserved for quota fallback, not everyday selection. The client requires fresh, account-bound basic Flash text-quota evidence, expires it after 60 seconds or a basic Flash success, and may select Lite for the next new query without replaying the original. Advanced-thinking, file, research, media, authentication and network failures do not establish basic Flash exhaustion. Lite uses fixed SDK default level 1 rather than a selectable level. Inspect requested/effective model, fallback reason and thinking selectability when reported; no manual quota check or level removal is needed. Installed-SDK offline and public MCP integration checks passed; a real exhausted-account run has not been verified. Existing `standard` and `extended` are compatibility parameters, not verified mappings to all current Web UI levels.
 
-Authenticated workflows use configured Gemini Web Cookies or automatic discovery from a logged-in browser. A successful text reply alone does not prove authentication: inspect the account and capability errors for uploads, Research, and generation.
+Authenticated workflows use configured Gemini Web Cookies or automatic discovery from a logged-in browser. A successful text reply alone does not prove authentication: inspect the account and capability errors for uploads, Research, and generation. On `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, or `BROWSER_COOKIE_ACCESS_DENIED`, run `gemini-web-cli refresh-cookies` in your shell to sync freshly rotated Chrome/Safari Cookies into the shared session cache, confirm `"ok": true`, and retry the failed call once before reporting an authentication blocker.
 
 ## Truthful Grounding
 
