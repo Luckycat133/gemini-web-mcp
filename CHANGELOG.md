@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.5] - 2026-12-08
+
+### Changed
+
+- Routed all Task confirmation cards (including `local_machine` cards) through the faster, zero-GUI Web RPC approval path (`_approve_web_task_browser`, falling back to Web DOM only when no RPC option exists) by default, and paused Mac `Gemini.app` UI Accessibility auto-approvals (`GEMINI_TASK_MAC_APP_APPROVALS` now defaults to `false`, opt-in only) to eliminate 40s+ AX tree timeouts, cross-chat misclicks, and focus interference.
+- Dispatched multiple concurrently pending Task approval cards in parallel (bounded concurrency of 4) in `WebTaskApprovalWatcher.scan()`, lowered per-card RPC dispatch wait to `12s`, treated `upstream_status` transitions to running/completed (`2`/`3`) as verified continuation, and exposed `mac_app_approvals_enabled` on `/health`.
+
 ## [0.25.4] - 2026-12-08
 
 ### Fixed

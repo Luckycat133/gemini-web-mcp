@@ -1285,3 +1285,129 @@ def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_de
     assert mac_calls == 2
 
 
+def test_local_machine_card_approves_via_web_rpc_by_default_when_mac_ax_paused(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    assert approvals.mac_app_approvals_enabled() is False
+
+    native = [
+        None,
+        "Run run_script?",
+        "Allow Gemini to run run_script on your machine?",
+        None, None, None,
+        [["允许", [None, None, None, "允许"]]],
+        None,
+        [["取消", [None, None, None, "取消"]]],
+        1, None,
+        [["terminal", "Details", "{}"]],
+    ]
+    candidate = ["rc_web1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/9"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_web_local",
+        "response_id": "r_web1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    running_turn = {
+        "chat_id": "c_web_local",
+        "response_id": "r_web1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+    assert card.summary.state == "auto_approval_available"
+
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        return pending_turn if turn_reads <= 2 else running_turn
+
+    cua_called = False
+
+    async def fail_cua(*_a, **_kw):
+        nonlocal cua_called
+        cua_called = True
+        raise AssertionError("Mac AX must stay paused by default")
+
+    async def fake_page(_client, _limit, _token):
+        return {"items": [{"chat_id": "c_web_local", "upstream_status": 5}], "next_page_token": None}
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fail_cua)
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
+        start_chat=lambda metadata=None: metadata,
+        task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    assert cua_called is False
+    assert client.generate_content.await_count == 1
+    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
+    assert watcher_inst.last_scan_summary["approved"] == ["c_web_local"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
+
+def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+
+    async def fake_page(_client, _limit, _token):
+        return {
+            "items": [
+                {"chat_id": "c_p1", "upstream_status": 5},
+                {"chat_id": "c_p2", "upstream_status": 5},
+                {"chat_id": "c_p3", "upstream_status": 5},
+            ],
+            "next_page_token": None,
+        }
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def fake_process(self, _client, _store, _owner, chat_id, _configured):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.03)
+        in_flight -= 1
+        return "approved"
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "_process_task_chat", fake_process)
+
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(SimpleNamespace(), OperationStore(tmp_path / "operations.sqlite3")))
+
+    assert max_in_flight == 3
+    assert watcher_inst.last_scan_summary["approved"] == ["c_p1", "c_p2", "c_p3"]
+
+
+

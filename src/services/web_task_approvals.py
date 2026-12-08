@@ -41,7 +41,7 @@ _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
-_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
+_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 12.0
 _DEFAULT_APPROVAL_POLL_SECONDS = 5.0
 _IDLE_APPROVAL_POLL_SECONDS = 15.0
 _WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
@@ -137,7 +137,7 @@ def web_task_approvals_enabled() -> bool:
 def mac_app_approvals_enabled() -> bool:
     return (
         sys.platform == "darwin"
-        and os.environ.get("GEMINI_TASK_MAC_APP_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
+        and os.environ.get("GEMINI_TASK_MAC_APP_APPROVALS", "false").strip().lower() in {"true", "1", "yes", "on"}
     )
 
 
@@ -251,7 +251,13 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     local_machine = _is_local_machine_card(native)
     auto_enabled = web_task_approvals_enabled()
     if local_machine:
-        notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
+        if mac_app_approvals_enabled():
+            notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
+        else:
+            state_label = "auto_approval_available" if auto_enabled else "native_review_required"
+            notice = TaskPendingApproval(
+                "local_machine", "Auto-approve local machine confirmation card", state_label, url
+            )
     elif one_time_browser_option(confirmation) is not None:
         notice = TaskPendingApproval("browser", "Allow browser use for this step", "browser_grant_available", url)
     elif (len(native) > 2 and native[1] == "Google Tasks" and isinstance(native[2], str)
@@ -308,10 +314,16 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         if current_account_key() != owner:
             return
         observed = await fetch_task_progress_turn(client, chat_id)
-        verified = (current_account_key() == owner and isinstance(observed, dict)
-                    and observed.get("chat_id") == chat_id and observed.get("latest_verified") is True
-                    and isinstance(observed.get("response_id"), str)
-                    and observed.get("response_id") != card.response_id)
+        verified = (
+            current_account_key() == owner
+            and isinstance(observed, dict)
+            and observed.get("chat_id") == chat_id
+            and observed.get("latest_verified") is True
+            and (
+                (isinstance(observed.get("response_id"), str) and observed.get("response_id") != card.response_id)
+                or observed.get("upstream_status") in {2, 3}
+            )
+        )
     finally:
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
@@ -999,7 +1011,7 @@ class WebTaskApprovalWatcher:
             card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
-            if card.local_machine:
+            if card.local_machine and mac_app_approvals_enabled():
                 approved = await _approve_mac_gemini_app_card(client, store, owner, card)
                 return "approved" if approved else "skipped"
             if card.summary.kind == "google_tasks_delete" and configured_chats:
@@ -1041,18 +1053,39 @@ class WebTaskApprovalWatcher:
         parents_scanned = 0
         completed_parents_scanned = 0
 
+        pending_top_cids: list[str] = []
         for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
             chat_id = task["chat_id"]
             if task.get("upstream_status") != TASK_STATUS_INPUT_REQUIRED:
                 continue
+            if chat_id in processed_cids:
+                continue
             processed_cids.add(chat_id)
-            outcome = await self._process_task_chat(client, store, owner, chat_id, configured_chats)
+            pending_top_cids.append(chat_id)
+
+        if len(pending_top_cids) == 1:
+            cid = pending_top_cids[0]
+            outcome = await self._process_task_chat(client, store, owner, cid, configured_chats)
             if outcome == "approved":
-                approved.append(chat_id)
+                approved.append(cid)
             elif outcome == "error":
-                errors.append(chat_id)
+                errors.append(cid)
+        elif len(pending_top_cids) > 1:
+            sem = asyncio.Semaphore(4)
+
+            async def _run_one(cid: str) -> tuple[str, str]:
+                async with sem:
+                    if not web_task_approvals_enabled() or current_account_key() != owner:
+                        return cid, "skipped"
+                    return cid, await self._process_task_chat(client, store, owner, cid, configured_chats)
+
+            for cid, outcome in await asyncio.gather(*(_run_one(c) for c in pending_top_cids)):
+                if outcome == "approved":
+                    approved.append(cid)
+                elif outcome == "error":
+                    errors.append(cid)
 
         for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:

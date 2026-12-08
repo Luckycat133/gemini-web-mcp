@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.5] - 2026-12-08
+
+### Changed
+
+- Routed all Task confirmation cards (including `local_machine` cards) through Web RPC by default and made Mac `Gemini.app` UI AX auto-approvals opt-in (`GEMINI_TASK_MAC_APP_APPROVALS=false` by default) to avoid slow AX tree scans and cross-chat misclicks.
+- Added bounded concurrent approval dispatch across multiple pending Tasks (`Semaphore(4)`), `12s` RPC dispatch cap, `upstream_status` `2`/`3` continuation verification, and `/health` `mac_app_approvals_enabled`.
+
 ## [0.25.4] - 2026-12-08
 
 ### Fixed

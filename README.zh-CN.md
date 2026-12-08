@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (v0.25.4)</h1>
+<h1 align="center">Gemini Web MCP Server (v0.25.5)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -34,7 +34,7 @@
 
 ## ✨ 主要功能
 
-稳定版本发布在 `main` 分支（当前 `v0.25.4`），日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+稳定版本发布在 `main` 分支（当前 `v0.25.5`），日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
 统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen` 优先纯 Chat `/v1/processSession` 通道并自动 `StreamGenerate` 兜底、`Neon`/`Carbon` 支持直走稳定 `StreamGenerate` 或环境变量可选 Chat、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
@@ -96,7 +96,7 @@
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
 - 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库运行时 Skill 版本为 `0.25.4`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库运行时 Skill 版本为 `0.25.5`。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -150,7 +150,7 @@ claude
 uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
 ```
 
-这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.4`）或已审核的 commit SHA。
+这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.5`）或已审核的 commit SHA。
 
 ### 1. 使用已有 Chrome 会话
 

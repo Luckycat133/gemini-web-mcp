@@ -64,6 +64,7 @@ from .services.resilience import try_auto_refresh_auth
 from .services.streams import StreamTextAccumulator
 from .services.web_context_transport import delete_task_metadata
 from .services.web_task_approvals import (
+    mac_app_approvals_enabled,
     mac_app_ax_backend_status,
     register_active_request_probe,
     watch_web_task_approvals,
@@ -2363,6 +2364,7 @@ def create_app() -> Starlette:
             "client_initialized": bool(client is not None and getattr(client, "_running", False)),
             "auth_status": auth_snap["auth_status"],
             "auth_reason": auth_snap["auth_reason"],
+            "mac_app_approvals_enabled": mac_app_approvals_enabled(),
             "mac_app_ax_backend": mac_app_ax_backend_status(),
             "temporary_chat": summary["temporary_chat"],
             "process_session_models": summary["process_session_models"],
