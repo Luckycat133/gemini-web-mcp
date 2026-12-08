@@ -694,6 +694,7 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
     monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
     monkeypatch.delenv(_RULE_ENV, raising=False)
 
     native = [

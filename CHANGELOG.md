@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.6] - 2026-12-08
+
+### Fixed
+
+- Fixed cross-platform Linux test ordering in `tests/test_web_task_approvals.py` (`test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app`) by setting `sys.platform = "darwin"` before asserting `local_app_required` when `GEMINI_TASK_MAC_APP_APPROVALS=true`.
+
 ## [0.25.5] - 2026-12-08
 
 ### Changed

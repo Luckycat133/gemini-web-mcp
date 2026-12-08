@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.6] - 2026-12-08
+
+### Fixed
+
+- Fixed Linux CI test ordering in `tests/test_web_task_approvals.py` so `sys.platform = "darwin"` is patched before evaluating `pending_web_task_card()` with `GEMINI_TASK_MAC_APP_APPROVALS=true`.
+
 ## [0.25.5] - 2026-12-08
 
 ### Changed
