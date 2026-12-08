@@ -712,3 +712,93 @@ def test_try_auto_refresh_auth_preserves_newer_disk_cache(monkeypatch, tmp_path)
     assert cache_file.is_file()
 
 
+def test_restore_browser_authentication_self_heals_from_updated_disk_cache_without_restart(monkeypatch, tmp_path):
+    from gemini_webapi.constants import AccountStatus
+    from src import client_manager
+    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time() - 7200,
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-old"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GEMINI_PSID", "psid-1")
+    monkeypatch.setenv("GEMINI_PSIDTS", "ts-old")
+    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+
+    discover_calls = 0
+    cookie_mgr = CookieManager(auto_refresh=False)
+    cookie_mgr.update_cookie("psid-1", "ts-old", source="browser_chrome:Default", notify=False)
+
+    def denied_discover(**_kw):
+        nonlocal discover_calls
+        discover_calls += 1
+        return BrowserCookieDiscovery(reason="BROWSER_COOKIE_ACCESS_DENIED")
+
+    monkeypatch.setattr(cookie_mgr, "discover_browser_cookies", denied_discover)
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cookie_mgr)
+
+    init_calls = 0
+
+    class FakeClient:
+        def __init__(self):
+            self._running = False
+            self._cookies = {}
+            self.cookies = {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-old"}
+            self.account_status = AccountStatus.UNAUTHENTICATED
+
+        async def init(self, **_kw):
+            nonlocal init_calls
+            init_calls += 1
+            self._running = True
+            if self.cookies.get("__Secure-1PSIDTS") == "ts-fresh":
+                self.account_status = None
+            else:
+                self.account_status = AccountStatus.UNAUTHENTICATED
+
+        async def close(self):
+            self._running = False
+
+    mgr = client_manager.ClientManager()
+    mgr._client = FakeClient()
+    mgr._loaded_cache_sig = client_manager._verified_browser_session_cache_signature()
+
+    # 1st attempt: client.init() sees UNAUTHENTICATED -> Chrome TCC denied -> records rejected hash
+    with pytest.raises(client_manager.ClientAuthenticationRequired) as e1:
+        asyncio.run(mgr.initialize())
+    assert e1.value.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+    assert init_calls == 1
+    assert discover_calls == 1
+
+    # 2nd attempt while disk cache unchanged: short-circuits without calling client.init() or Chrome!
+    with pytest.raises(client_manager.ClientAuthenticationRequired) as e2:
+        asyncio.run(mgr.initialize())
+    assert e2.value.browser_auth_reason == "BROWSER_COOKIE_ACCESS_DENIED"
+    assert init_calls == 1
+    assert discover_calls == 1
+
+    # Interactive `gemini-web-cli refresh-cookies` updates disk cache -> gateway self-heals immediately!
+    cache_file.write_text(
+        json.dumps({
+            "verified_at": time.time(),
+            "source": "browser_chrome:Default",
+            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-fresh"},
+        }),
+        encoding="utf-8",
+    )
+    healed = asyncio.run(mgr.initialize())
+    assert healed.account_status != AccountStatus.UNAUTHENTICATED
+    assert healed.cookies["__Secure-1PSIDTS"] == "ts-fresh"
+    assert cookie_mgr.get_cookie().psidts == "ts-fresh"
+    assert mgr.auth_status_snapshot() == {"auth_status": "ready", "auth_reason": None}
+    assert discover_calls == 1  # Never needed Chrome TCC!
+
+
+

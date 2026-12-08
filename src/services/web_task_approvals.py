@@ -1169,7 +1169,10 @@ async def watch_web_task_approvals() -> None:
                 )
                 is_tcc_stale = (
                     isinstance(error, ClientAuthenticationRequired)
-                    and getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                    and (
+                        getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                        or getattr(error, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                    )
                 )
                 is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                 active_busy = _has_active_gateway_requests()
@@ -1204,19 +1207,31 @@ async def watch_web_task_approvals() -> None:
                             "Web Task approval client recovery failed error_type=%s",
                             type(recover_error).__name__,
                         )
+                mac_approved = 0
                 if is_auth_error and mac_app_approvals_enabled():
                     try:
-                        await await_before_deadline(
-                            _approve_mac_gemini_app_unauthenticated_fallback(),
-                            timeout=60,
+                        mac_approved = int(
+                            await await_before_deadline(
+                                _approve_mac_gemini_app_unauthenticated_fallback(),
+                                timeout=60,
+                            )
+                            or 0
                         )
                     except Exception as mac_error:
                         logger.warning(
                             "Mac Gemini.app auth-fallback approval failed error_type=%s",
                             type(mac_error).__name__,
                         )
-                sleep_seconds = min(
-                    sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
-                    _WATCHER_MAX_BACKOFF_SECONDS,
-                )
+                if mac_approved > 0:
+                    sleep_seconds = _approval_poll_seconds()
+                elif is_auth_error and mac_app_approvals_enabled():
+                    sleep_seconds = min(
+                        sleep_seconds * (2 ** min(consecutive_failures - 1, 1)),
+                        10.0,
+                    )
+                else:
+                    sleep_seconds = min(
+                        sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
+                        _WATCHER_MAX_BACKOFF_SECONDS,
+                    )
         await asyncio.sleep(sleep_seconds)

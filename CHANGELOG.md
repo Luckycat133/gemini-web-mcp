@@ -9,6 +9,14 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.4] - 2026-12-08
+
+### Fixed
+
+- Enabled instant zero-restart gateway self-healing in `_restore_browser_authentication()` (`src/client_manager.py`): when macOS `launchd` TCC blocks Chrome cookie reads (`BROWSER_COOKIE_ACCESS_DENIED`), short-circuit unchanged stale cache hashes (zero repeated Chrome/Google probes) and immediately reload fresher on-disk `.cli_browser_session.json` cookies written by `gemini-web-cli refresh-cookies` or any interactive CLI/MCP call.
+- Kept Mac `Gemini.app` auth-fallback approval polling responsive (`5s` when actively approving cards, `10s` max idle backoff instead of `30s`) in `src/services/web_task_approvals.py`, and silenced benign macOS Keychain `rc=44` (`errSecItemNotFound`) warnings for uninstalled browsers in `src/cookie_manager.py`.
+- Updated `gemini-web-mcp` and `gemini-assist` Skills to instruct agents to autonomously run `gemini-web-cli refresh-cookies` and retry once on `401` / `AUTH_REQUIRED` / `UNAUTHENTICATED` / `BROWSER_COOKIE_ACCESS_DENIED`.
+
 ## [0.25.3] - 2026-12-07
 
 ### Fixed

@@ -1,6 +1,6 @@
 # Client installation and verified onboarding
 
-These examples install the stable `main` branch through `uvx`, which creates an isolated tool environment. For an immutable install, replace `@main` with a release tag (such as `@v0.25.3`) or a reviewed commit SHA. The legacy 0.2.2 release uses different server entrypoints and account schemas.
+These examples install the stable `main` branch through `uvx`, which creates an isolated tool environment. For an immutable install, replace `@main` with a release tag (such as `@v0.25.4`) or a reviewed commit SHA. The legacy 0.2.2 release uses different server entrypoints and account schemas.
 
 ## One-command offline proof
 

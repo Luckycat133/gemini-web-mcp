@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.4] - 2026-12-08
+
+### Fixed
+
+- Enabled instant zero-restart gateway self-healing in `_restore_browser_authentication()` (`src/client_manager.py`) by short-circuiting unchanged stale cache hashes and immediately reloading fresher on-disk `.cli_browser_session.json` cookies written by `gemini-web-cli refresh-cookies`.
+- Tightened Mac `Gemini.app` auth-fallback polling cadence (`5s` active / `10s` max) in `src/services/web_task_approvals.py`, silenced uninstalled-browser Keychain `rc=44` warnings in `src/cookie_manager.py`, and added autonomous `gemini-web-cli refresh-cookies` recovery guidance to the public Skills.
+
 ## [0.25.3] - 2026-12-07
 
 ### Fixed
