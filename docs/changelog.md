@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.7] - 2026-12-08
+
+### Fixed
+
+- Restored Mac `Gemini.app` local-machine approval by default on macOS (`GEMINI_TASK_MAC_APP_APPROVALS=true`), keeping cloud/web cards on concurrent Web RPC.
+- Combined Mac AX button + sidebar lookup into a single walk with active-tab matching (preventing cross-chat misclicks), released still-pending unverified Mac AX claims for up to 5 bounded retries instead of permanent lockout, serialized Mac AX window access, and fixed off-Space `list_windows` fallback to `cua-driver`.
+
 ## [0.25.6] - 2026-12-08
 
 ### Fixed

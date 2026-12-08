@@ -19,7 +19,7 @@ uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onb
 `INVALID_ARGUMENT`。预检会移除 `GEMINI_PSID`、`GEMINI_PSIDTS` 和
 `GEMINI_PSIDCC`，并输出 `mode=offline`、`credentials_accessed=false`；它不会访问 Gemini。
 
-预检应输出 `profile=function`、`enabled_tools=6` 和 `text_tool=gemini_ask`。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.6`）或已审核的 commit SHA。
+预检应输出 `profile=function`、`enabled_tools=6` 和 `text_tool=gemini_ask`。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.7`）或已审核的 commit SHA。
 
 ## 2. 配置实时账号
 

@@ -1286,13 +1286,13 @@ def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_de
     assert mac_calls == 2
 
 
-def test_local_machine_card_approves_via_web_rpc_by_default_when_mac_ax_paused(tmp_path, monkeypatch):
+def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
-    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "false")
     monkeypatch.delenv(_RULE_ENV, raising=False)
 
     assert approvals.mac_app_approvals_enabled() is False
@@ -1409,6 +1409,207 @@ def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkey
 
     assert max_in_flight == 3
     assert watcher_inst.last_scan_summary["approved"] == ["c_p1", "c_p2", "c_p3"]
+
+
+def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cross_chat_misclick(
+    tmp_path, monkeypatch
+):
+    from src.infrastructure.account_identity import current_account_key
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    approvals._MAC_UNVERIFIED_RETRIES.clear()
+
+    assert approvals.mac_app_approvals_enabled() is True
+
+    native = [None] * 12
+    native[1] = "Run blender_execute_python?"
+    native[2] = "Allow Gemini to run blender_execute_python on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_tabA", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/10"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_chat_A",
+        "response_id": "r_tabA1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_chat_A",
+        "response_id": "r_tabA2",
+        "candidate": ["rc_tabA2", ["done"]],
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+
+    active_tab = {"chat": "c_chat_B"}
+    state_calls: list[str] = []
+    clicks: list[str] = []
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        return pending_turn if turn_reads == 1 else continued_turn
+
+    async def fast_sleep(_sec):
+        return None
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "list_apps":
+            return {"apps": [{"pid": 25526, "name": "Gemini", "active": False}]}
+        if tool == "get_window_state":
+            q = str(payload.get("query") or "")
+            state_calls.append(q)
+            if active_tab["chat"] == "c_chat_B":
+                # Chat B is open and ALSO has an Allow button on screen; watcher must NOT click B's button!
+                return {
+                    "snapshot_id": "s_comb",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - 任务B" [actions=[raise]]\n'
+                        '  - [10] AXButton (“任务B”，需要注意) [id=sidebar.conversation.c_chat_B actions=[press]]\n'
+                        '  - [11] AXButton (“任务A”，需要注意) [id=sidebar.conversation.c_chat_A actions=[press]]\n'
+                        '  - [90] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                        '  - [91] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                    ),
+                }
+            if q == "任务B":
+                return {
+                    "snapshot_id": "s_rest",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                        '  - [10] AXButton (“任务B”，进行中) [id=sidebar.conversation.c_chat_B actions=[press]]'
+                    ),
+                }
+            return {
+                "snapshot_id": "s_chatA",
+                "tree_markdown": (
+                    '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                    '  - [50] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                    '  - [51] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                ),
+            }
+        if tool == "click":
+            tok = str(payload.get("element_token"))
+            clicks.append(tok)
+            if tok == "s_comb:11":
+                active_tab["chat"] = "c_chat_A"
+            elif tok == "s_rest:10":
+                active_tab["chat"] = "c_chat_B"
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    owner = current_account_key()
+    assert owner
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is True
+    # Must NEVER click chat B's button (s_comb:91); must switch directly using s_comb:11 in 1 walk, click s_chatA:51, restore s_rest:10.
+    assert "s_comb:91" not in clicks
+    assert clicks == ["s_comb:11", "s_chatA:51", "s_rest:10"]
+    assert len(state_calls) == 3  # combined walk + post-switch button walk + restore walk (no redundant sidebar walk!)
+
+
+def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp_path, monkeypatch):
+    from src.infrastructure.account_identity import current_account_key
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    approvals._MAC_UNVERIFIED_RETRIES.clear()
+
+    native = [None] * 12
+    native[1] = "Run run_script?"
+    native[2] = "Allow Gemini to run run_script on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_retry1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/11"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_retry_mac",
+        "response_id": "r_retry1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    running_turn = {
+        "chat_id": "c_retry_mac",
+        "response_id": "r_retry1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+
+    attempt = {"n": 0}
+    clicks = 0
+
+    async def fake_turn(_client, _cid):
+        # Attempt 1: click fails to advance (still pending_turn). Attempt 2: transitions to status=2 (running).
+        return pending_turn if attempt["n"] == 1 else (pending_turn if clicks < 2 else running_turn)
+
+    async def fast_sleep(_sec):
+        return None
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        nonlocal clicks
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "get_window_state":
+            return {
+                "snapshot_id": f"s_{attempt['n']}",
+                "tree_markdown": (
+                    '- [0] AXWindow "Gemini - 重试任务" [actions=[raise]]\n'
+                    '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                    '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                ),
+            }
+        if tool == "click":
+            clicks += 1
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    owner = current_account_key()
+    assert owner
+    store = OperationStore(tmp_path / "operations.sqlite3")
+
+    # 1st attempt: unverified & still same card -> releases SQLite claim instead of permanent lockout!
+    attempt["n"] = 1
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is False
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == []
+
+    # Immediately blocked during cooldown
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is False
+    assert clicks == 1
+
+    # Expire cooldown -> 2nd attempt succeeds and records continuation_observed!
+    identity = (card.chat_id, card.response_id, card.candidate_id)
+    approvals._MAC_UNVERIFIED_RETRIES[identity] = (1, 0.0)
+    attempt["n"] = 2
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is True
+    assert clicks == 2
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
 
 
 

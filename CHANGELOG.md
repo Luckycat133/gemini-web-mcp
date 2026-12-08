@@ -9,6 +9,16 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.7] - 2026-12-08
+
+### Fixed
+
+- Restored Mac `Gemini.app` local-machine approval as the default on macOS (`GEMINI_TASK_MAC_APP_APPROVALS` defaults back to `true`, opt-out via `false`) because macOS local-machine tool cards require Mac-side approval in `Gemini.app`, while keeping cloud/web cards on the fast concurrent Web RPC path.
+- Eliminated the 3 main Mac `Gemini.app` approval failure modes in `src/services/web_task_approvals.py`:
+  - Combined window-title, sidebar-row, and approval-button lookup into a single AX walk (`_MAC_COMBINED_QUERY`) and verified active-tab identity before clicking so multi-task windows never misclick another chat's `Allow` button.
+  - Released SQLite approval claims for bounded retry (up to 5 attempts with `8s` cooldown) when an AX click returns unverified and the exact same pending card is still active, eliminating permanent `dispatch_unverified` lockouts; also recognized `upstream_status` transitions to running/completed (`2`/`3`) as verified continuation and serialized concurrent Mac AX clicks via an event-loop lock.
+  - Fixed `_run_cua_tool("list_windows")` falling through to `cua-driver` when native `AXWindows` returns an empty list for off-Space `Gemini.app` windows, and raised `_WATCHER_SCAN_TIMEOUT_SECONDS` to `120s`.
+
 ## [0.25.6] - 2026-12-08
 
 ### Fixed
