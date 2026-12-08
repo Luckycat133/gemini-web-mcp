@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.9] - 2026-12-08
+
+### Performance
+
+- Decoupled Web RPC Task approvals from Mac `Gemini.app` UI AX approvals in `watch_web_task_approvals()` (`src/services/web_task_approvals.py`): background Mac AX cards now execute asynchronously (deduplicated and lock-serialized) so Web/cloud confirmation cards approve immediately in 2–4 seconds instead of waiting behind 15–25s Mac AX walks.
+- Parallelized subagent parent turn fetches and subagent card dispatch (`Semaphore(4)`), reduced Web RPC dispatch wait to `6s`, sped up watcher polling (`2s` active burst / `3s` active / `8s` idle), shortened Mac AX post-click verification waits (`0.6s`/`1.8s`), and skipped redundant background tab-restore AX walks by default (`GEMINI_MAC_APP_RESTORE_TAB=false`, opt-in via `true`).
+
 ## [0.25.8] - 2026-12-08
 
 ### Fixed

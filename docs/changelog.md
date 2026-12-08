@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.9] - 2026-12-08
+
+### Performance
+
+- Decoupled Web RPC approvals from Mac `Gemini.app` AX approvals in the background watcher so Web cards never block on Mac AX scans; parallelized subagent parent turn fetches (`Semaphore(4)`); tightened polling (`2s` burst / `3s` active / `8s` idle) and RPC dispatch cap (`6s`); skipped redundant background tab-restore AX walks by default (`GEMINI_MAC_APP_RESTORE_TAB=false`).
+
 ## [0.25.8] - 2026-12-08
 
 ### Fixed
