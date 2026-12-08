@@ -1611,5 +1611,101 @@ def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
 
 
+def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_hydrogen(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from src.infrastructure.rpc_parsers import parse_task_progress_turn
+    from src.services.model_policy import current_model_policy
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    # 1. Verify RPC parser extracts turn[2][4] model_id verbatim.
+    raw_turn = [
+        ["c_neon1", "r_neon1"],
+        ["c_neon1", "r_prev", "rc_prev"],
+        [["继续"], 2, None, 1, "797f3d0293f288ad", None, 40],
+        [[["rc_neon1", ["ok"]]]],
+    ]
+    parsed = parse_task_progress_turn([raw_turn])
+    assert parsed.ok and parsed.value is not None
+    assert parsed.value["model_id"] == "797f3d0293f288ad"
+
+    # 2. Verify _approve_web_task_browser passes the exact neon/auto AvailableModel (never "hydrogen").
+    neon_model = SimpleNamespace(
+        model_id="797f3d0293f288ad", model_name="gemini-neon", display_name="更深入的分析", aliases=()
+    )
+    auto_model = SimpleNamespace(
+        model_id="1d44b34bcaa1c04d", model_name="gemini-自动", display_name="自动", aliases=("auto",)
+    )
+
+    for cid, mid, expected_model, expected_purpose in (
+        ("c_neon_keep", "797f3d0293f288ad", neon_model, "task"),
+        ("c_auto_keep", "1d44b34bcaa1c04d", auto_model, "unspecified"),
+    ):
+        native = [None] * 12
+        native[1] = "GitHub MCP Server"
+        native[2] = "要允许 Gemini 使用“**Create branch**”吗？"
+        native[6] = [["始终允许", [None, None, None, "始终允许"]]]
+        native[7] = [["允许一次", [None, None, None, "允许一次"]]]
+        native[8] = [["不允许", [None, None, None, "不允许"]]]
+        candidate = [f"rc_{cid}", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+        candidate[12][34] = [[["http://googleusercontent.com/action_card_content/42"], {"154": native}]]
+        pending_turn = {
+            "chat_id": cid,
+            "response_id": f"r_{cid}_1",
+            "candidate": candidate,
+            "latest_verified": True,
+            "upstream_status": 5,
+            "model_id": mid,
+        }
+        continued_turn = {
+            "chat_id": cid,
+            "response_id": f"r_{cid}_2",
+            "candidate": [f"rc_{cid}_2", ["done"]],
+            "latest_verified": True,
+            "upstream_status": 2,
+            "model_id": mid,
+        }
+        reads = 0
+
+        async def fake_turn(_client, _chat_id, p=pending_turn, c=continued_turn):
+            nonlocal reads
+            reads += 1
+            return p if reads <= 2 else c
+
+        seen: list[tuple[object, str]] = []
+
+        async def fake_generate(*, prompt, model, chat, timeout=0):
+            seen.append((model, current_model_policy().purpose))
+            return SimpleNamespace(text="ok")
+
+        async def fake_page(_client, _limit, _token, chat_id=cid):
+            return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
+
+        async def fake_turns(_client, _cid, limit=8):
+            return []
+
+        monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+        monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+        monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+        client = SimpleNamespace(
+            _model_registry={
+                "797f3d0293f288ad": neon_model,
+                "1d44b34bcaa1c04d": auto_model,
+            },
+            generate_content=fake_generate,
+            start_chat=lambda metadata=None: metadata,
+            task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+        )
+        store = OperationStore(tmp_path / f"ops_{cid}.sqlite3")
+        watcher_inst = approvals.WebTaskApprovalWatcher()
+        asyncio.run(watcher_inst.scan(client, store))
+
+        assert seen == [(expected_model, expected_purpose)]
+        assert watcher_inst.last_scan_summary["approved"] == [cid]
+
+
 
 

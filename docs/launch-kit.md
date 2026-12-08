@@ -28,7 +28,7 @@ Install the runtime skill for agents that operate the server:
 clawhub install gemini-web-mcp
 ```
 
-The Python package and Skills on `main` use `0.25.7`. Check the ClawHub listing for the version it distributes. To install directly from GitHub:
+The Python package and Skills on `main` use `0.25.8`. Check the ClawHub listing for the version it distributes. To install directly from GitHub:
 
 ```bash
 npx --yes skills@1.5.21 add \

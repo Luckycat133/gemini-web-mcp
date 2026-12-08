@@ -810,7 +810,11 @@ def _task_progress_turn(turn: Any) -> dict[str, Any] | None:
         ids.append(candidate[0])
     if len(set(ids)) != len(ids):
         return None
-    return {'chat_id': metadata[0], 'response_id': metadata[1], 'candidates': candidates}
+    result: dict[str, Any] = {'chat_id': metadata[0], 'response_id': metadata[1], 'candidates': candidates}
+    turn_meta = turn[2]
+    if isinstance(turn_meta, list) and len(turn_meta) > 4 and isinstance(turn_meta[4], str) and turn_meta[4].strip():
+        result['model_id'] = turn_meta[4].strip()
+    return result
 
 
 def parse_task_progress_turn(body: Any, **_: Any) -> RPCParseResult:

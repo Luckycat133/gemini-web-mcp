@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.8] - 2026-12-08
+
+### Fixed
+
+- Stopped Web RPC Task approvals (`_approve_web_task_browser`) from overwriting a conversation's selected model (e.g. `neon`, `carbon`, or `auto`) with hardcoded `"hydrogen"`: extracted the conversation's exact `model_id` from `turn[2][4]` in `src/infrastructure/rpc_parsers.py`, forwarded it through `fetch_task_progress_turn` (`src/services/web_context_transport.py`), and resolved the matching `AvailableModel` from `client._model_registry` in `src/services/web_task_approvals.py` before dispatching approval replies.
+
 ## [0.25.7] - 2026-12-08
 
 ### Fixed

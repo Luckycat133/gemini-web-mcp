@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.8] - 2026-12-08
+
+### Fixed
+
+- Extracted each conversation's exact `model_id` from `hNvQHb` `turn[2][4]` and preserved it in `_approve_web_task_browser()` so Web RPC approvals never downgrade `neon`, `carbon`, or `auto` conversations to `hydrogen`.
+
 ## [0.25.7] - 2026-12-08
 
 ### Fixed

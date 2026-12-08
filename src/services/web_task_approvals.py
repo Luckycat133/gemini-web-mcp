@@ -33,7 +33,7 @@ from ..infrastructure.task_confirmation import (
 from ..infrastructure.task_approval_browser import run_task_approval_browser
 from ..infrastructure.task_setup import parse_app_setup_card
 from .deadlines import await_before_deadline
-from .model_policy import model_policy_scope
+from .model_policy import model_policy_family, model_policy_scope
 from .task_inputs import task_auto_approve_enabled
 from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_page, fetch_task_progress_turn
 
@@ -180,6 +180,7 @@ class PendingWebTaskCard:
     summary: TaskPendingApproval
     delete_title: str | None = None
     local_machine: bool = False
+    model_id: str | None = None
 
 
 def _delete_rules() -> frozenset[tuple[str, str]]:
@@ -293,7 +294,26 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     else:
         state_label = "auto_approval_available" if auto_enabled else "native_review_required"
         notice = TaskPendingApproval("confirmation", "Review the native approval card", state_label, url)
-    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine)
+    raw_model_id = payload.get("model_id")
+    model_id = raw_model_id.strip() if isinstance(raw_model_id, str) and raw_model_id.strip() else None
+    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine, model_id)
+
+
+def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str]:
+    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to hydrogen."""
+    if model_id:
+        registry = getattr(client, "_model_registry", None)
+        if isinstance(registry, dict):
+            matched = registry.get(model_id)
+            if matched is None:
+                for entry in registry.values():
+                    if getattr(entry, "model_id", None) == model_id:
+                        matched = entry
+                        break
+            if matched is not None:
+                family = model_policy_family(matched)
+                return matched, ("unspecified" if family == "auto" else "task")
+    return "hydrogen", "task"
 
 
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
@@ -313,16 +333,28 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         return
     reply = next(item for item in card.confirmation["input_card"]["replies"]
                  if item["input_option_id"] == option["input_option_id"])
+    effective_model_id = card.model_id
+    if effective_model_id is None:
+        try:
+            recent_turns = await fetch_recent_task_turns(client, chat_id, limit=4)
+            for turn in recent_turns:
+                mid = turn.get("model_id") if isinstance(turn, dict) else None
+                if isinstance(mid, str) and mid.strip():
+                    effective_model_id = mid.strip()
+                    break
+        except Exception:
+            pass
+    approval_model, policy_purpose = _resolve_approval_model(client, effective_model_id)
     verified = False
     try:
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
-              mutation_scope(owner=owner), model_policy_scope("task", allow_fallback=False)):
+              mutation_scope(owner=owner), model_policy_scope(policy_purpose, allow_fallback=False)):
             if current_account_key() != owner:
                 return
             try:
                 await await_before_deadline(
                     client.generate_content(
-                        prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
+                        prompt=option["prompt"], model=approval_model, chat=client.start_chat(metadata=list(identity)), timeout=0,
                     ),
                     timeout=_APPROVAL_DISPATCH_TIMEOUT_SECONDS,
                 )
@@ -345,10 +377,11 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
         logger.info(
-            "Web Task auto-approved chat_id=%s response_id=%s option=%s verified=%s",
+            "Web Task auto-approved chat_id=%s response_id=%s option=%s model=%s verified=%s",
             chat_id,
             card.response_id,
             option["prompt"],
+            getattr(approval_model, "model_name", approval_model),
             verified,
         )
 
