@@ -42,7 +42,7 @@ OPTIONAL_IMPORTS = {
 
 EXPECTED_REQUIREMENTS = {
     "anyio": "anyio>=4.9,<5",
-    "curl-cffi": "curl-cffi>=0.16.2,<0.17",
+    "curl-cffi": "curl-cffi>=0.16.2,<0.18",
     "gemini-webapi": "gemini-webapi>=2.1.1,<3",
     "httpx2": "httpx2>=2.10.0,<3",
     "jsonschema": "jsonschema>=4.0.0,<5",
@@ -57,12 +57,12 @@ EXPECTED_REQUIREMENTS = {
 
 EXPECTED_OPTIONAL_REQUIREMENTS = {
     ("browser", "browser-cookie3"): "browser-cookie3>=0.19.0,<1",
-    ("image", "pillow"): "pillow>=13.0.0,<14",
+    ("image", "pillow"): "pillow>=10.0.0,<14",
     ("all", "browser-cookie3"): "browser-cookie3>=0.19.0,<1",
-    ("all", "pillow"): "pillow>=13.0.0,<14",
+    ("all", "pillow"): "pillow>=10.0.0,<14",
     ("all", "aiortc"): "aiortc>=1.15.0,<2",
     ("browser-control", "aiortc"): "aiortc>=1.15.0,<2",
-    ("browser-control", "pillow"): "pillow>=13.0.0,<14",
+    ("browser-control", "pillow"): "pillow>=10.0.0,<14",
 }
 
 
