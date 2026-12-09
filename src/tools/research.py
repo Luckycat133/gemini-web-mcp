@@ -4,19 +4,15 @@ Deep Research MCP 工具
 """
 
 import asyncio
-import html
-import json
 import logging
-import os
 import re
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, Literal
-from urllib.parse import unquote, urlsplit, urlunsplit
+from typing import Any
 
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
-from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
+from ..adapters import attach_domain_result, domain_text
 from ..client_wrapper import (
     cleanup_due_remote_chats,
     finalize_remote_chat_cleanup,
@@ -27,9 +23,6 @@ from ..client_wrapper import (
 )
 from ..constants import resolve_model_name
 from ..domain import (
-    ArtifactKind,
-    ArtifactResultData,
-    ArtifactState,
     CleanupObservation,
     CleanupState,
     DomainErrorCode,
@@ -42,12 +35,6 @@ from ..domain import (
 from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.account_identity import operation_account_matches
-from ..services import (
-    artifact_exception_result,
-    artifact_from_local_path,
-    artifact_result,
-    artifact_save_failure_result,
-)
 from ..services.model_policy import model_policy_scope
 from ..services.research import (
     RESEARCH_DEFERRED_CLEANUP_SECONDS,
@@ -66,8 +53,7 @@ from ..services.research import (
     resolve_deep_research_transport_model as _resolve_deep_research_transport_model,
     run_deep_research_start_phase as _run_deep_research_start_phase,
 )
-from ..services.research_reports import resolve_research_report
-from .annotations import MUTATES_LOCAL, MUTATES_REMOTE, READS_PRIVATE_REMOTE
+from .annotations import MUTATES_REMOTE
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +67,38 @@ _MD_TITLE_HEADING_RE = re.compile(r"^#\s+(.+)$")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-from ._research_tool_render import *  # noqa: F401,F403
-from ._research_tool_reports import _register_research_report_tools
-from ._research_tool_wait import *  # noqa: F401,F403
+from ._research_tool_render import (  # noqa: E402
+    RESEARCH_REPORT_ACTIONS as RESEARCH_REPORT_ACTIONS,
+    _research_report_actions_payload as _research_report_actions_payload,
+    _format_research_report_actions as _format_research_report_actions,
+    _research_artifact_kind as _research_artifact_kind,
+    _create_research_report_artifact as _create_research_report_artifact,
+    _render_research_artifact as _render_research_artifact,
+    _format_research_report_artifact as _format_research_report_artifact,
+    _render_report_webpage as _render_report_webpage,
+    _render_infographic as _render_infographic,
+    _render_quiz as _render_quiz,
+    _render_flashcards as _render_flashcards,
+    _render_audio_overview as _render_audio_overview,
+    _render_custom_app_spec as _render_custom_app_spec,
+    _markdown_sections as _markdown_sections,
+    _iter_source_links as _iter_source_links,
+    _plain_excerpt as _plain_excerpt,
+    _title_from_markdown as _title_from_markdown,
+    _safe_filename as _safe_filename,
+)
+from ._research_tool_reports import _register_research_report_tools  # noqa: E402
+from ._research_tool_wait import (  # noqa: E402
+    _save_and_present_research as _save_and_present_research,
+    _wait_for_deep_research_by_chat as _wait_for_deep_research_by_chat,
+    _is_research_start_message as _is_research_start_message,
+    _is_research_completion_message as _is_research_completion_message,
+    _request_completed_research_report as _request_completed_research_report,
+    _fetch_deep_research_immersive_report as _fetch_deep_research_immersive_report,
+    _walk_nested_json as _walk_nested_json,
+    _extract_sources_from_node as _extract_sources_from_node,
+    _format_deep_research_result as _format_deep_research_result,
+)
 
 
 def register_research_tools(mcp: MCPServer):

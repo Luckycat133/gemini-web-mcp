@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 from ..adapters import domain_text, exception_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..infrastructure.rpc_contracts import RawRPCData as _RawRPCData, get_contract
-from ..infrastructure.rpc_parsers import (
-    extract_rpc_bodies as extract_registered_rpc_bodies,
-    parse_conversation_metadata as parse_registered_conversation_metadata,
-    parse_remy_goal_entry as parse_registered_remy_goal,
-)
+from ..infrastructure.rpc_contracts import get_contract
 from ..services.history import (
     chat_to_dict,
     clamp_int,
-    conversation_history_payload as registered_conversation_history_payload,
     delete_chat_result,
     export_chat_result,
     format_chat_export_markdown,
@@ -33,7 +27,6 @@ from .manage_formatters import (
     format_scan_history_markdown as _format_scan_history_markdown,
     summarize_scan_sources as _summarize_scan_sources,
 )
-from .manage_notebooks import _fetch_native_notebooks, _fetch_notebook_chats
 from .manage_types import (
     CONVERSATION_HISTORY_FILTERS,
     HistoryAction,
@@ -53,7 +46,16 @@ from .manage_types import (
 )
 
 
-from ._manage_conversations_crawl import *  # noqa: F401,F403
+from ._manage_conversations_crawl import (
+    _crawl_paginated_rpc_source as _crawl_paginated_rpc_source,
+    _fetch_conversation_metadata_source as _fetch_conversation_metadata_source,
+    _collect_notebook_chat_sources as _collect_notebook_chat_sources,
+    _fetch_conversation_metadata_sources as _fetch_conversation_metadata_sources,
+    _merge_conversation_source_items as _merge_conversation_source_items,
+    _fetch_remy_goal_conversation_refs as _fetch_remy_goal_conversation_refs,
+    _conversation_metadata_payload as _conversation_metadata_payload,
+    _fetch_recent_conversation_metadata as _fetch_recent_conversation_metadata,
+)
 
 
 def _register_history_scan_tools(

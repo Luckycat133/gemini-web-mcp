@@ -449,5 +449,5 @@ TOOL_MANIFEST: list[dict[str, Any]] = [
     }
 ]
 
-from ._manifest_entries import TOOL_MANIFEST_EXTRA
+from ._manifest_entries import TOOL_MANIFEST_EXTRA  # noqa: E402
 TOOL_MANIFEST = [*TOOL_MANIFEST, *TOOL_MANIFEST_EXTRA]
