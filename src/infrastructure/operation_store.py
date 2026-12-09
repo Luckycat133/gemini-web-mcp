@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import os
-import hashlib
-import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 from .operation_schema import SCHEMA_VERSION as SCHEMA_VERSION, initialize_schema, read_schema_ready
-from .account_identity import account_key_scope, account_matches, current_account_key, omni_video_api_key, omni_video_owner
-from ..constants import NATIVE_MEDIA_BROWSER_BACKEND, OMNI_VIDEO_API_BACKEND
-from ..domain.artifacts import Artifact
+from .account_identity import current_account_key, omni_video_api_key, omni_video_owner
+from ..constants import OMNI_VIDEO_API_BACKEND
 from ._operation_store_approvals import _OperationStoreApprovalsMixin
 from ._operation_store_recovery import _OperationStoreRecoveryMixin
-from ._operation_store_types import *  # noqa: F401,F403
+from ._operation_store_types import (
+    OperationRecord as OperationRecord,
+    RETENTION_SECONDS as RETENTION_SECONDS,
+    _MEDIA_TERMINAL as _MEDIA_TERMINAL,
+    _UNVERIFIED_WEB_MEDIA as _UNVERIFIED_WEB_MEDIA,
+    _account_parameters as _account_parameters,
+    _record_from_row as _record_from_row,
+    default_operation_db_path as default_operation_db_path,
+)
 from ._operation_store_workers import _OperationStoreWorkersMixin
 
 
