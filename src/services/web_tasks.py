@@ -34,8 +34,6 @@ from ..domain import (
 from ..domain.web_tasks import (
     DEFAULT_TASK_GET_CHARS,
     DEFAULT_TASK_LIST_LIMIT,
-    MAX_TASK_DESCRIPTION_PREVIEW,
-    MAX_TASK_GET_CHARS,
     MAX_TASK_TITLE_LENGTH,
     STATUS_ACCOUNT_MISMATCH,
     STATUS_ACCOUNT_REQUIRED,
@@ -54,7 +52,7 @@ from ..domain.web_tasks import (
     WebTaskMetadataUpdateData,
     WebTaskPage,
     WebTaskSummary,
-    truncate_text,
+    truncate_text,  # noqa: F401
 )
 from ..infrastructure.account_identity import current_account_key
 from .deadlines import await_before_deadline
@@ -76,7 +74,7 @@ class WebTaskDependencies:
     update_metadata: Callable[[Any, str, TaskMetadataField, str | bool], Awaitable[None]] | None = None
 
 
-from ._web_tasks_helpers import _WebTaskHelpersMixin
+from ._web_tasks_helpers import _WebTaskHelpersMixin  # noqa: E402
 
 
 class WebTaskService(_WebTaskHelpersMixin):

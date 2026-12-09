@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from ..domain import (
@@ -25,28 +25,21 @@ from ..domain.task_schedules import (
     DEFAULT_SCHEDULE_LIST_LIMIT,
     KIND_REMY_TASK,
     MAX_SCHEDULE_GET_CHARS,
-    MAX_SCHEDULE_ID_LENGTH,
-    MAX_SCHEDULE_LIST_LIMIT,
-    MAX_SCHEDULE_LIST_OFFSET,
     STATUS_ACCOUNT_MISMATCH,
     STATUS_ACCOUNT_REQUIRED,
     STATUS_ABSENT,
     STATUS_INVALID_REQUEST,
-    STATUS_NO_OP,
-    STATUS_READ_ERROR,
-    STATUS_UNVERIFIED,
     STATUS_VERIFIED,
     STATUS_WRONG_IDENTITY,
-    TASK_SCHEDULE_STATUS_ACTIVE,
     TaskSchedule,
     TaskScheduleGetData,
-    TaskScheduleMutationData,
+    TaskScheduleMutationData,  # noqa: F401
     TaskSchedulePage,
     TaskScheduleSummary,
-    TaskScheduleTransportError,
-    build_update_spec,
+    TaskScheduleTransportError,  # noqa: F401
+    build_update_spec,  # noqa: F401
     truncate_text,
-    validate_create_spec,
+    validate_create_spec,  # noqa: F401
 )
 from ..infrastructure.account_identity import current_account_key
 from .deadlines import await_before_deadline
@@ -58,9 +51,9 @@ _logger = logging.getLogger(__name__)
 CLIENT_INITIALIZER_DEADLINE = 30.0
 
 
-from ._task_schedules_helpers import _TaskScheduleHelpersMixin, _is_exact_status
-from ._task_schedules_mutations import _TaskScheduleMutationsMixin
-from ._task_schedules_status import _TaskScheduleStatusMixin
+from ._task_schedules_helpers import _TaskScheduleHelpersMixin  # noqa: E402
+from ._task_schedules_mutations import _TaskScheduleMutationsMixin  # noqa: E402
+from ._task_schedules_status import _TaskScheduleStatusMixin  # noqa: E402
 
 
 @dataclass(frozen=True)
