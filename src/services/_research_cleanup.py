@@ -14,37 +14,21 @@ and chat-cleanup scheduling.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
-import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
-from types import SimpleNamespace
+from dataclasses import dataclass
 from typing import Any
 
-from ..constants import (
-    gemini_4_model_family, is_research_refusal_reply, resolve_model_name,
-)
 from ..domain import (
     CleanupObservation,
     CleanupState,
-    DomainErrorCode,
     DomainResult,
-    DomainWarning,
     LongOperationData,
     OperationState,
-    new_operation_id,
-    result_from_exception,
 )
 from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.response_fields import has_ready_research_report
-from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .cleanup_scope import observe_cleanup_frames
-from .deadlines import await_before_deadline, consume_finished_task as consume_finished_task
-from .model_policy import model_policy_scope
+from ..infrastructure.operation_store import OperationStore
+from .deadlines import consume_finished_task as consume_finished_task
 
 logger = logging.getLogger(__name__)
 

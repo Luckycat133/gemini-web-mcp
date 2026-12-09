@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import replace
 import fcntl
 import logging
@@ -15,30 +15,19 @@ from typing import Any
 
 from ..constants import (
     is_generation_failure_reply, is_image_tool_unavailable_reply, is_music_notation_reply,
-    is_music_text_blueprint_reply, is_music_tool_unavailable_reply, resolve_media_request,
+    is_music_text_blueprint_reply, is_music_tool_unavailable_reply,
 )
-from ..client_manager import ClientAuthenticationRequired
-from ..domain import ArtifactKind, ArtifactState, result_from_exception
+from ..domain import ArtifactKind, ArtifactState
 from ..domain.results import classify_exception
-from ..infrastructure.account_identity import current_account_key, operation_account_matches
+from ..infrastructure.account_identity import operation_account_matches
 from ..infrastructure.rpc_contracts import (
-    VideoTransportChanged, WebWorkflowTransportChanged, read_completed_empty_media_turn, read_completed_music_failure_turn,
+    read_completed_music_failure_turn,
 )
-from ..tools.utils import validate_image_paths
 from .artifacts import is_response_queued, observed_backend_from_response, response_chat_id
 from .client_timeouts import client_readback_scope
-from .deadlines import await_before_deadline
-from .media_generation import (
-    VideoModeUnavailable, compose_media_prompt, generate_media_response,
-    music_option_arguments, music_options_error,
-)
-from .media_inputs import MediaSourceUnavailable, source_image_upload
-from .media_cleanup import reconcile_owned_media_cleanup
-from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
 from .model_policy import model_selection_from_response
-from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
-from .native_media_generation import NativeMediaGenerationError, native_media_enabled, read_native_media_response
-from .web_context_transport import fetch_workflow_turn
+from .music_recovery import MusicErrorCardObserved, music_response_identity
+from .native_media_generation import NativeMediaGenerationError
 
 MEDIA_READBACK_TIMEOUT_SECONDS = 60.0
 MEDIA_READBACK_MAX_ATTEMPTS = 3
