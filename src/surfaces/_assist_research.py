@@ -2,87 +2,51 @@
 
 import logging
 
-import re
 
-from pathlib import Path
 
-from typing import Annotated, Any, Literal, Optional
+from typing import Literal
 
-from urllib.parse import urlsplit
 
-from pydantic import Field
 
-from .. import __version__
 
 from ..adapters import (
-    Context,
-    MCPServer,
     TextContent,
     append_artifact_block,
-    attach_domain_result,
-    domain_error_boundary,
     domain_failure_text,
     domain_text,
-    make_progress_callback,
-    report_tool_progress,
 )
 
 from ..client_wrapper import (
-    cleanup_due_remote_chats,
-    create_session,
-    finalize_remote_chat_cleanup_from_response,
-    finalize_remote_chat_cleanup,
     get_gemini_client,
-    init_startup_infrastructure,
     initialize_client,
-    lookup_session,
-    schedule_remote_chat_cleanup,
-    schedule_remote_chat_cleanup_from_response,
-    send_session_message,
-    send_session_message_stream,
-    server_lifespan,
 )
 
-from ..constants import normalize_model_alias, resolve_model_name
 
-from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
+from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState
 
-from ..services.search import response_evidence
 
 from ..services import (
-    DEFAULT_MAX_RESULTS,
-    MAX_UNDERSTAND_INPUTS,
-    ChatOperationData,
-    ChatRequest,
-    ChatService,
-    ChatServiceDependencies,
-    GroundingState,
     ResearchRequest,
-    ResearchService,
-    ResearchServiceDependencies,
-    SearchOperationData,
-    SearchRequest,
-    SearchService,
-    SessionMessageRequest,
-    StartSessionRequest,
-    UnderstandImageRequest,
-    UnderstandInput,
-    UnderstandInputKind,
-    UnderstandOperationData,
-    UnderstandRequest,
-    UnderstandService,
-    observed_backend_from_response,
 )
 
-from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
 
-from ..tools.utils import parse_response
 
 logger = logging.getLogger(__name__)
 
 SERVER_NAME = "gemini_assist_mcp"
 
-from ._assist_runtime import *  # noqa: F401,F403
+from ._assist_runtime import (  # noqa: E402
+    _IMAGE_EXTS as _IMAGE_EXTS,
+    _TRAILING_FOLLOW_UPS as _TRAILING_FOLLOW_UPS,
+    _build_chat_service as _build_chat_service,
+    _build_research_service as _build_research_service,
+    _chat_service as _chat_service,
+    _invalid_argument as _invalid_argument,
+    _research_service as _research_service,
+    _search_service as _search_service,
+    _understand_service as _understand_service,
+    mcp as mcp,
+)
 
 def _assist_mod():
     from . import assist
@@ -133,7 +97,6 @@ async def _handle_research_report_action(
         artifact_result,
         artifact_save_failure_result,
     )
-    from ..services.research_reports import resolve_research_report
     from ..tools.research import (
         _create_research_report_artifact,
         _fetch_deep_research_immersive_report,

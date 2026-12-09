@@ -1,73 +1,58 @@
 """Lean assist MCP tool registration."""
 
-import logging
-import re
-from pathlib import Path
-from typing import Annotated, Any, Literal, Optional
-from urllib.parse import urlsplit
+from typing import Annotated, Literal
 
 from pydantic import Field
 
-from .. import __version__
 from ..adapters import (
     Context,
     MCPServer,
     TextContent,
-    append_artifact_block,
-    attach_domain_result,
     domain_error_boundary,
     domain_failure_text,
     domain_text,
     make_progress_callback,
     report_tool_progress,
 )
-from ..client_wrapper import (
-    cleanup_due_remote_chats,
-    create_session,
-    finalize_remote_chat_cleanup_from_response,
-    finalize_remote_chat_cleanup,
-    get_gemini_client,
-    init_startup_infrastructure,
-    initialize_client,
-    lookup_session,
-    schedule_remote_chat_cleanup,
-    schedule_remote_chat_cleanup_from_response,
-    send_session_message,
-    send_session_message_stream,
-    server_lifespan,
-)
-from ..constants import normalize_model_alias, resolve_model_name
-from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
-from ..services.search import response_evidence
 from ..services import (
-    DEFAULT_MAX_RESULTS,
     MAX_UNDERSTAND_INPUTS,
-    ChatOperationData,
-    ChatRequest,
-    ChatService,
-    ChatServiceDependencies,
-    GroundingState,
     ResearchRequest,
-    ResearchService,
-    ResearchServiceDependencies,
-    SearchOperationData,
-    SearchRequest,
-    SearchService,
-    SessionMessageRequest,
-    StartSessionRequest,
-    UnderstandImageRequest,
     UnderstandInput,
     UnderstandInputKind,
-    UnderstandOperationData,
     UnderstandRequest,
-    UnderstandService,
-    observed_backend_from_response,
 )
 from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
-from ..tools.utils import parse_response
-from ._assist_runtime import *  # noqa: F401,F403
-from ._assist_ask import *  # noqa: F401,F403
-from ._assist_research import *  # noqa: F401,F403
+from ._assist_runtime import (
+    SERVER_NAME as SERVER_NAME,
+    _IMAGE_EXTS as _IMAGE_EXTS,
+    _TRAILING_FOLLOW_UPS as _TRAILING_FOLLOW_UPS,
+    _build_chat_service as _build_chat_service,
+    _build_research_service as _build_research_service,
+    _chat_service as _chat_service,
+    _invalid_argument as _invalid_argument,
+    _research_service as _research_service,
+    _search_service as _search_service,
+    _understand_service as _understand_service,
+    logger as logger,
+    mcp as mcp,
+)
+from ._assist_ask import (
+    _compose_ask_message as _compose_ask_message,
+    _render_ask_response as _render_ask_response,
+    _ask_text as _ask_text,
+    _render_search_result as _render_search_result,
+    _render_understand_result as _render_understand_result,
+    _render_understand_response as _render_understand_response,
+    _ask_notebook as _ask_notebook,
+    _reject_ask as _reject_ask,
+    _ask_session as _ask_session,
+    _normalize_understand_inputs as _normalize_understand_inputs,
+)
+from ._assist_research import (
+    _render_research_start as _render_research_start,
+    _start_research as _start_research,
+    _handle_research_report_action as _handle_research_report_action,
+)
 
 _LEAN_MODEL = Literal["hydrogen", "neon", "carbon", "auto"]
 _LEAN_THINKING = Literal["low", "medium", "high"]
