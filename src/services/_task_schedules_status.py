@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from ..domain import (
@@ -14,12 +13,8 @@ from ..domain import (
 )
 from ..domain.task_schedules import (
     DEFAULT_SCHEDULE_GET_CHARS,
-    DEFAULT_SCHEDULE_LIST_LIMIT,
     KIND_REMY_TASK,
     MAX_SCHEDULE_GET_CHARS,
-    MAX_SCHEDULE_ID_LENGTH,
-    MAX_SCHEDULE_LIST_LIMIT,
-    MAX_SCHEDULE_LIST_OFFSET,
     STATUS_ACCOUNT_MISMATCH,
     STATUS_ACCOUNT_REQUIRED,
     STATUS_ABSENT,
@@ -29,18 +24,8 @@ from ..domain.task_schedules import (
     STATUS_UNVERIFIED,
     STATUS_VERIFIED,
     STATUS_WRONG_IDENTITY,
-    TASK_SCHEDULE_STATUS_ACTIVE,
-    TaskSchedule,
-    TaskScheduleGetData,
     TaskScheduleMutationData,
-    TaskSchedulePage,
-    TaskScheduleSummary,
-    TaskScheduleTransportError,
-    build_update_spec,
-    truncate_text,
-    validate_create_spec,
 )
-from ..infrastructure.account_identity import current_account_key
 from .deadlines import await_before_deadline
 
 _logger = logging.getLogger(__name__)
@@ -50,7 +35,7 @@ _logger = logging.getLogger(__name__)
 CLIENT_INITIALIZER_DEADLINE = 30.0
 
 
-from ._task_schedules_helpers import _is_exact_status
+from ._task_schedules_helpers import _is_exact_status  # noqa: E402
 
 _PATCH_KEYS = frozenset({
     "title", "instructions", "timezone", "frequency",
