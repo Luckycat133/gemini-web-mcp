@@ -2,9 +2,7 @@
 Cookie 管理模块 - 自动刷新、监控和浏览器Cookie获取
 """
 
-import asyncio
 from contextlib import contextmanager
-import json
 import logging
 import math
 import os
@@ -14,13 +12,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
-from urllib.parse import urlsplit
+from typing import Dict, Iterator, Optional
 
 from curl_cffi.requests import Cookies
 
-from .sdk_auth_logging import suppress_sdk_auth_logs
 
 logger = logging.getLogger(__name__)
 _BROWSER_COOKIE_ACCESS_LOCK = threading.Lock()
