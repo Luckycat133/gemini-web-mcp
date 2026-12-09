@@ -2,14 +2,10 @@
 客户端管理器 - 负责 Gemini 客户端的初始化、生命周期管理和配置验证
 """
 
-import asyncio
-import inspect
 import json
-import math
 import os
 import socket
 import tempfile
-import threading
 import logging
 import time
 from collections.abc import Iterator
@@ -18,19 +14,17 @@ from pathlib import Path
 from typing import Optional, Any, Dict, TypedDict
 from urllib.parse import urlparse
 
-from .sdk_auth_logging import suppress_sdk_auth_logs
 
 logger = logging.getLogger("src.client_manager")
 
 try:
-    from .cookie_manager import gemini_cookie_jar, get_cookie_manager
+    from .cookie_manager import gemini_cookie_jar, get_cookie_manager  # noqa: F401
     COOKIE_MANAGER_AVAILABLE = True
 except ImportError:
     COOKIE_MANAGER_AVAILABLE = False
     logger.warning("cookie_manager 模块不可用")
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS  # noqa: E402  (follows optional try/except import)
-from .domain.results import classify_exception  # noqa: E402
 
 
 def _client_mgr_mod():

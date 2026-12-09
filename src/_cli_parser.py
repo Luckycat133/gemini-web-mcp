@@ -3,23 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
-from contextlib import redirect_stdout, suppress
 import json
-import os
-from pathlib import Path
-import sys
-import time
 from typing import Any
 
-from mcp import Client
-from mcp_types import CallToolResult
 
 from . import __version__
-from .client_wrapper import init_startup_infrastructure, reset_client_async
-from .onboarding import domain_result_from_call
-from .services.doctor import doctor_payload
-from .surfaces.account import build_server
 
 
 
