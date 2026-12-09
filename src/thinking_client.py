@@ -3,45 +3,62 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import os
-import re
-from typing import Any, AsyncGenerator, Callable, Iterator
+from typing import Any, AsyncGenerator
 
-import orjson
 from gemini_webapi import GeminiClient
 from gemini_webapi.client import ChatSession
-from gemini_webapi.constants import Endpoint, GRPC, Model, MODEL_HEADER_KEY
+from gemini_webapi.constants import Model
 from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
 from gemini_webapi.types import AvailableModel, ModelOutput
 
 from .services.cleanup_scope import observe_upstream_identity
 
 from .constants import (
-    gemini_4_model_family, is_auto_model_name, is_generation_failure_reply,
-    resolve_learning_mode_config,
-    resolve_thinking_level_id,
-    resolve_thinking_mode_id,
-    supported_learning_modes,
+    gemini_4_model_family, is_generation_failure_reply,
 )
 from .domain.results import classify_exception
-from .infrastructure.rpc_contracts import (
-    VideoTransportChanged, WebWorkflowTransportChanged, apply_image_companion_options,
-    apply_image_generation_transport, apply_music_companion_options, apply_music_generation_transport,
-    apply_notebook_attachments, apply_task_generation_transport, apply_video_generation_transport,
-)
-from .infrastructure.rpc_parsers import CandidateSourceEvidence, parse_candidate_attribution_sources
-from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
 from .services.model_policy import (
     ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
-    membership_restriction, model_policy_family,
+    membership_restriction,
 )
 from ._thinking_models import _ThinkingModelsMixin
-from ._thinking_options import *  # noqa: F401,F403
+from ._thinking_options import (
+    WebRequestOptions as WebRequestOptions,
+    _FLASH_COMPAT_NAMES as _FLASH_COMPAT_NAMES,
+    _MediaReadback as _MediaReadback,
+    _ObservedChatSession as _ObservedChatSession,
+    _apply_no_hang_slots as _apply_no_hang_slots,
+    _candidate_evidence as _candidate_evidence,
+    _encode_learning_goa as _encode_learning_goa,
+    _encode_learning_x9b as _encode_learning_x9b,
+    _initializing_client as _initializing_client,
+    _media_readback as _media_readback,
+    _media_readback_scope as _media_readback_scope,
+    _mutation_dispatch_owner as _mutation_dispatch_owner,
+    _no_hang_enabled as _no_hang_enabled,
+    _notebook_context as _notebook_context,
+    _policy_family as _policy_family,
+    _scoped_generation_timeout as _scoped_generation_timeout,
+    _strict_session_recovery as _strict_session_recovery,
+    _task_action_choice as _task_action_choice,
+    _task_conversation as _task_conversation,
+    _task_generation as _task_generation,
+    _task_model_supported as _task_model_supported,
+    _uncapped_generation as _uncapped_generation,
+    _video_aspect_ratio as _video_aspect_ratio,
+    _video_duration_seconds as _video_duration_seconds,
+    _video_generation as _video_generation,
+    _web_request as _web_request,
+    gem_mutation_scope as gem_mutation_scope,
+    inject_thinking_level as inject_thinking_level,
+    inject_web_request_options as inject_web_request_options,
+    mutation_scope as mutation_scope,
+    strict_session_recovery_scope as strict_session_recovery_scope,
+)
 from ._thinking_scopes import _ThinkingScopesMixin
 
 

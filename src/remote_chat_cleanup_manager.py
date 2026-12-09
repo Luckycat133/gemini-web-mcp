@@ -3,12 +3,11 @@
 """
 
 import asyncio
-import inspect
 import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 from pathlib import Path
 
@@ -38,14 +37,14 @@ def default_cleanup_guard(cid: str, *, account_key: str | None = None) -> bool:
     return session_cleanup_protected(cid, account_key=account_key) or OperationStore().is_cleanup_protected(cid)
 
 
-from ._remote_chat_cleanup_ops import CleanupTask
+from ._remote_chat_cleanup_ops import CleanupTask  # noqa: E402
 
 
 def extract_remote_chat_id(obj: Any) -> str | None:
     return response_chat_id(obj)
 
 
-from ._remote_chat_cleanup_ops import _RemoteChatCleanupOpsMixin
+from ._remote_chat_cleanup_ops import _RemoteChatCleanupOpsMixin  # noqa: E402
 
 
 class RemoteChatCleanupManager(_RemoteChatCleanupOpsMixin):
