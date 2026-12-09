@@ -1,70 +1,24 @@
 """Deep Research polling, immersive report fetch, and result formatting helpers."""
 
 import asyncio
-import html
 import json
 import logging
-import os
 import re
-from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from ..adapters.mcp_sdk import MCPServer, TextContent
+from ..adapters.mcp_sdk import TextContent
 
-from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
-from ..client_wrapper import (
-    cleanup_due_remote_chats,
-    finalize_remote_chat_cleanup,
-    get_gemini_client,
-    initialize_client,
-    schedule_remote_chat_cleanup,
-    schedule_remote_chat_cleanup_from_response,
-)
-from ..constants import resolve_model_name
+from ..adapters import append_artifact_block, attach_domain_result, domain_text
 from ..domain import (
-    ArtifactKind,
-    ArtifactResultData,
-    ArtifactState,
-    CleanupObservation,
-    CleanupState,
     DomainErrorCode,
     DomainResult,
-    DomainWarning,
-    LongOperationData,
     OperationState,
-    new_operation_id,
 )
 from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import OperationStore
-from ..infrastructure.account_identity import operation_account_matches
-from ..services import (
-    artifact_exception_result,
-    artifact_from_local_path,
-    artifact_result,
-    artifact_save_failure_result,
-)
 from ..services.model_policy import model_policy_scope
-from ..services.research import (
-    RESEARCH_DEFERRED_CLEANUP_SECONDS,
-    ResearchRequest,
-    format_research_query as _format_research_query,
-    has_native_research_api as _has_native_research_api,
-    _failure_from_exception as _research_failure_from_exception,
-    operation_state_from_upstream as _operation_state_from_upstream,
-    research_domain_result as _research_domain_result,
-    research_operation_data as _research_operation_data,
-    make_research_cleanup_checkpoints,
-    research_chat_id as _research_chat_id,
-    research_timed_out_result as _research_timed_out_result,
-    research_start_outcome_unknown as _research_start_outcome_unknown,
-    research_unknown_result as _research_unknown_result,
-    resolve_deep_research_transport_model as _resolve_deep_research_transport_model,
-    run_deep_research_start_phase as _run_deep_research_start_phase,
-)
-from ..services.research_reports import resolve_research_report
-from .annotations import MUTATES_LOCAL, MUTATES_REMOTE, READS_PRIVATE_REMOTE
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +34,7 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 
-from ._research_tool_render import _title_from_markdown
+from ._research_tool_render import _title_from_markdown  # noqa: E402
 
 
 def _research_tool_mod():

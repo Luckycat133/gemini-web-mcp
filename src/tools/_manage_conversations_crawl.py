@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..adapters import domain_text, exception_text
-from ..adapters.mcp_sdk import MCPServer, TextContent
 from ..infrastructure.rpc_contracts import RawRPCData as _RawRPCData, get_contract
 from ..infrastructure.rpc_parsers import (
     extract_rpc_bodies as extract_registered_rpc_bodies,
@@ -13,43 +11,13 @@ from ..infrastructure.rpc_parsers import (
     parse_remy_goal_entry as parse_registered_remy_goal,
 )
 from ..services.history import (
-    chat_to_dict,
     clamp_int,
     conversation_history_payload as registered_conversation_history_payload,
-    delete_chat_result,
-    export_chat_result,
-    format_chat_export_markdown,
-    list_chats_result,
-    paginate_items,
-    read_chat_result,
-    search_chats_result,
-)
-from .annotations import DESTRUCTIVE_REMOTE, READS_PRIVATE_REMOTE
-from .manage_formatters import (
-    format_chat_list_markdown,
-    format_chat_read_markdown,
-    format_chat_search_markdown,
-    format_delete_chat_outcome,
-    format_scan_history_markdown as _format_scan_history_markdown,
-    summarize_scan_sources as _summarize_scan_sources,
 )
 from .manage_notebooks import _fetch_native_notebooks, _fetch_notebook_chats
 from .manage_types import (
     CONVERSATION_HISTORY_FILTERS,
-    HistoryAction,
-    HistoryResponseFormat,
-    ResponseFormat,
-    ToolFunctionsMap,
-    _active_account_key,
-    _auth_failure_response,
-    _conditional_tool_decorator,
-    _json_or_markdown,
-    _logged_manage_error,
     _manage_sym,
-    _prepare_fenced_manage_client,
-    _prepare_manage_client,
-    _text_response,
-    logger,
 )
 
 
