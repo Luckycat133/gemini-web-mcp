@@ -14,46 +14,83 @@ and chat-cleanup scheduling.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
-from ..constants import (
-    gemini_4_model_family, is_research_refusal_reply, resolve_model_name,
-)
 from ..domain import (
-    CleanupObservation,
-    CleanupState,
     DomainErrorCode,
     DomainResult,
     DomainWarning,
     LongOperationData,
     OperationState,
     new_operation_id,
-    result_from_exception,
 )
 from ..infrastructure.account_identity import operation_account_matches
 from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .cleanup_scope import observe_cleanup_frames
-from .deadlines import await_before_deadline, consume_finished_task as consume_finished_task
+from ..infrastructure.rpc_contracts import execute_contract, get_contract  # noqa: F401
+from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope  # noqa: F401
+from .deadlines import consume_finished_task as consume_finished_task
 from .model_policy import model_policy_scope
 
 logger = logging.getLogger(__name__)
 
 
 
-from ._research_cleanup import *  # noqa: F403
-from ._research_helpers import *  # noqa: F403
-from ._research_errors import *  # noqa: F403
-from ._research_start import *  # noqa: F403
+from ._research_cleanup import (  # noqa: E402
+    _SafeResearchLogger as _SafeResearchLogger,
+    _safe_failure_logger as _safe_failure_logger,
+    RESEARCH_CLEANUP_SOURCE as RESEARCH_CLEANUP_SOURCE,
+    RESEARCH_DEFERRED_CLEANUP_SECONDS as RESEARCH_DEFERRED_CLEANUP_SECONDS,
+    ResearchCleanupPreconditionError as ResearchCleanupPreconditionError,
+    _NativeResearchOutcomeUnknown as _NativeResearchOutcomeUnknown,
+    _ResearchPlanRejection as _ResearchPlanRejection,
+    _ResearchPlanRejectedError as _ResearchPlanRejectedError,
+    research_cleanup_checkpoint as research_cleanup_checkpoint,
+    research_late_cleanup_checkpoint as research_late_cleanup_checkpoint,
+    ResearchCleanupCheckpoints as ResearchCleanupCheckpoints,
+    make_research_cleanup_checkpoints as make_research_cleanup_checkpoints,
+    ResearchServiceDependencies as ResearchServiceDependencies,
+    ResearchRequest as ResearchRequest,
+    DeepResearchStart as DeepResearchStart,
+    nonempty_identifier as nonempty_identifier,
+    research_chat_id as research_chat_id,
+)
+from ._research_helpers import (  # noqa: E402
+    research_thinking_scope as research_thinking_scope,
+    has_native_research_api as has_native_research_api,
+    research_start_outcome_unknown as research_start_outcome_unknown,
+    research_unknown_result as research_unknown_result,
+    research_domain_result as research_domain_result,
+    research_timed_out_result as research_timed_out_result,
+    read_existing_research_plan as read_existing_research_plan,
+    create_deep_research_plan as create_deep_research_plan,
+    start_fresh_research_chat as start_fresh_research_chat,
+    start_deep_research_with_recovery as start_deep_research_with_recovery,
+)
+from ._research_errors import (  # noqa: E402
+    is_capability_probe_false_negative as is_capability_probe_false_negative,
+    is_default_deep_research_transport as is_default_deep_research_transport,
+    resolve_deep_research_transport_model as resolve_deep_research_transport_model,
+    format_research_query as format_research_query,
+    null_scope as null_scope,
+    _input_rejected as _input_rejected,
+    _capability_unavailable as _capability_unavailable,
+    _failure_from_exception as _failure_from_exception,
+    _safe_research_failure_reason as _safe_research_failure_reason,
+    research_operation_data as research_operation_data,
+    upstream_state as upstream_state,
+    operation_state_from_upstream as operation_state_from_upstream,
+)
+from ._research_start import (  # noqa: E402
+    native_research_enabled as native_research_enabled,
+    _native_research_model_label as _native_research_model_label,
+    _run_native_research_start as _run_native_research_start,
+    run_deep_research_start_phase as run_deep_research_start_phase,
+)
 
 class ResearchService:
     """Start Deep Research asynchronously and return a typed operation handle.
@@ -376,5 +413,3 @@ class ResearchService:
         if not operation_account_matches(record):
             raise ResearchCleanupPreconditionError("Operation account changed during initialization")
         return client
-
-
