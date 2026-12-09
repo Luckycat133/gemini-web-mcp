@@ -15,7 +15,6 @@ from typing import Any
 from mcp import Client
 from mcp_types import CallToolResult
 
-from . import __version__
 from .client_wrapper import init_startup_infrastructure, reset_client_async
 from .onboarding import domain_result_from_call
 from .services.doctor import doctor_payload
@@ -417,7 +416,7 @@ def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     raise ValueError(f"Unsupported command: {cmd}")
 
 
-from ._cli_parser import _build_parser
+from ._cli_parser import _build_parser  # noqa: E402
 
 
 

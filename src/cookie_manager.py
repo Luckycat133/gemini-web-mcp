@@ -2,30 +2,37 @@
 Cookie 管理模块 - 自动刷新、监控和浏览器Cookie获取
 """
 
-import asyncio
-from contextlib import contextmanager
-import json
 import logging
-import math
 import os
-import subprocess
-import sys
+import sys  # noqa: F401
 import threading
 import time
-from dataclasses import dataclass, field
-from enum import Enum
-from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional, Tuple
-from urllib.parse import urlsplit
+from pathlib import Path  # noqa: F401
+from typing import Any, Callable, Dict, Optional, Tuple
 
-from curl_cffi.requests import Cookies
 
-from .sdk_auth_logging import suppress_sdk_auth_logs
 
 logger = logging.getLogger(__name__)
-from ._cookie_browser import _CookieBrowserMixin
-from ._cookie_probe import _CookieProbeMixin
-from ._cookie_types import *  # noqa: F401,F403
+from ._cookie_browser import _CookieBrowserMixin  # noqa: E402
+from ._cookie_probe import _CookieProbeMixin  # noqa: E402
+from ._cookie_types import (  # noqa: E402
+    BrowserCookieDiscovery as BrowserCookieDiscovery,
+    CookieData as CookieData,
+    CookieStatus as CookieStatus,
+    _BROWSER_COOKIE_ACCESS_LOCK as _BROWSER_COOKIE_ACCESS_LOCK,
+    _BrowserCookieAccessTimeout as _BrowserCookieAccessTimeout,
+    _GEMINI_HOST as _GEMINI_HOST,
+    _GEMINI_HOST_COOKIES as _GEMINI_HOST_COOKIES,
+    _GEMINI_SECURE_SESSION_COOKIE as _GEMINI_SECURE_SESSION_COOKIE,
+    _GEMINI_SESSION_COOKIE as _GEMINI_SESSION_COOKIE,
+    _GOOGLE_ACCOUNTS_COOKIE as _GOOGLE_ACCOUNTS_COOKIE,
+    _GOOGLE_ACCOUNTS_HOST as _GOOGLE_ACCOUNTS_HOST,
+    _GOOGLE_CHALLENGE_COOKIE as _GOOGLE_CHALLENGE_COOKIE,
+    _SUPPORTED_BROWSERS as _SUPPORTED_BROWSERS,
+    _bounded_macos_keychain_reader as _bounded_macos_keychain_reader,
+    _browser_cookie_timeout_seconds as _browser_cookie_timeout_seconds,
+    gemini_cookie_jar as gemini_cookie_jar,
+)
 
 
 class CookieManager(_CookieBrowserMixin, _CookieProbeMixin):

@@ -2,19 +2,15 @@
 
 import asyncio
 import inspect
-import json
 import math
 import os
-import socket
-import tempfile
+import socket  # noqa: F401
+import tempfile  # noqa: F401
 import threading
 import logging
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
-from pathlib import Path
-from typing import Optional, Any, Dict, TypedDict
-from urllib.parse import urlparse
+from contextlib import suppress
+from typing import Optional, Any
 
 from .sdk_auth_logging import suppress_sdk_auth_logs
 
@@ -27,9 +23,31 @@ except ImportError:
     COOKIE_MANAGER_AVAILABLE = False
     logger.warning("cookie_manager 模块不可用")
 
-from .constants import DEFAULT_CHAT_RETENTION_SECONDS  # noqa: E402  (follows optional try/except import)
 from .domain.results import classify_exception  # noqa: E402
-from ._client_cache import *  # noqa: F401,F403
+from ._client_cache import (  # noqa: E402
+    ClientAuthenticationRequired as ClientAuthenticationRequired,
+    ClientInitializationResetError as ClientInitializationResetError,
+    ClientRateLimited as ClientRateLimited,
+    _ConfiguredBrowserProfile as _ConfiguredBrowserProfile,
+    _VERIFIED_BROWSER_SESSION_FILENAME as _VERIFIED_BROWSER_SESSION_FILENAME,
+    _VERIFIED_BROWSER_SESSION_TTL_SECONDS as _VERIFIED_BROWSER_SESSION_TTL_SECONDS,
+    _configured_browser_profile as _configured_browser_profile,
+    _default_verified_browser_session_dir as _default_verified_browser_session_dir,
+    _explicitly_unauthenticated as _explicitly_unauthenticated,
+    _load_verified_browser_session_cache as _load_verified_browser_session_cache,
+    _save_verified_browser_session_cache as _save_verified_browser_session_cache,
+    _verified_browser_session_cache_path as _verified_browser_session_cache_path,
+    _verified_browser_session_cache_signature as _verified_browser_session_cache_signature,
+    browser_cookie_auto_load_enabled as browser_cookie_auto_load_enabled,
+    get_configured_proxy as get_configured_proxy,
+    get_default_chat_retention_seconds as get_default_chat_retention_seconds,
+    get_extra_cookies as get_extra_cookies,
+    invalidate_verified_browser_session_cache as invalidate_verified_browser_session_cache,
+    isolated_worker_cookie_cache as isolated_worker_cookie_cache,
+    logger as logger,
+    prepare_browser_cookie_cache as prepare_browser_cookie_cache,
+    validate_config as validate_config,
+)
 
 
 class ClientManager:
