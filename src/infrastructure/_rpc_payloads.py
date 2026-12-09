@@ -8,16 +8,12 @@ embedding private RPC ids or payload shapes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from copy import deepcopy
-import base64
 import json
 import re
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping
 
 if TYPE_CHECKING:
-    from .rpc_parsers import RPCParseResult
+    pass
 
 
 RPCMode = Literal["read", "mutation"]
@@ -26,7 +22,39 @@ PayloadBuilder = Callable[..., str]
 
 
 
-from ._rpc_transports import *  # noqa: F403
+from ._rpc_transports import (  # noqa: E402
+    RawRPCData as RawRPCData,
+    RPCContract as RPCContract,
+    GraphQLReadContract as GraphQLReadContract,
+    GRAPHQL_READ_CONTRACTS as GRAPHQL_READ_CONTRACTS,
+    execute_graphql_read as execute_graphql_read,
+    read_completed_empty_media_turn as read_completed_empty_media_turn,
+    read_completed_music_failure_turn as read_completed_music_failure_turn,
+    WebWorkflowTransportChanged as WebWorkflowTransportChanged,
+    apply_task_generation_transport as apply_task_generation_transport,
+    _varint_bytes as _varint_bytes,
+    _proto_bytes as _proto_bytes,
+    notebook_file_reference as notebook_file_reference,
+    notebook_attachment as notebook_attachment,
+    apply_notebook_attachments as apply_notebook_attachments,
+    GenerationTransportContract as GenerationTransportContract,
+    VIDEO_GENERATION_TRANSPORT as VIDEO_GENERATION_TRANSPORT,
+    VideoTransportChanged as VideoTransportChanged,
+    apply_image_generation_transport as apply_image_generation_transport,
+    _IMAGE_FORMAT_OPTIONS as _IMAGE_FORMAT_OPTIONS,
+    _IMAGE_ASPECT_OPTIONS as _IMAGE_ASPECT_OPTIONS,
+    apply_image_companion_options as apply_image_companion_options,
+    apply_music_generation_transport as apply_music_generation_transport,
+    _MUSIC_DURATION_OPTIONS as _MUSIC_DURATION_OPTIONS,
+    _MUSIC_VOCAL_OPTIONS as _MUSIC_VOCAL_OPTIONS,
+    _MUSIC_GENRE_OPTIONS as _MUSIC_GENRE_OPTIONS,
+    _MUSIC_CUSTOM_GENRE_OPTIONS as _MUSIC_CUSTOM_GENRE_OPTIONS,
+    apply_music_companion_options as apply_music_companion_options,
+    VIDEO_DURATION_CODES as VIDEO_DURATION_CODES,
+    VIDEO_ASPECT_RATIO_CODES as VIDEO_ASPECT_RATIO_CODES,
+    VIDEO_FORMAT_CODES as VIDEO_FORMAT_CODES,
+    apply_video_generation_transport as apply_video_generation_transport,
+)
 
 def _compact(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
