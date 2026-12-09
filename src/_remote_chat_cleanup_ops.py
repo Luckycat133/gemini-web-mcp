@@ -3,17 +3,12 @@
 import asyncio
 import inspect
 import logging
-import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
-from pathlib import Path
 
-from .constants import DEFAULT_CHAT_RETENTION_SECONDS
-from .infrastructure.response_fields import response_chat_id
-from .infrastructure.cleanup_store import CleanupStore
-from .infrastructure.account_identity import account_matches, current_account_key
+from .infrastructure.account_identity import account_matches
 from .domain import (
     CleanupObservation,
     CleanupState,

@@ -5,40 +5,25 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
-import os
-import re
-from typing import Any, AsyncGenerator, Callable, Iterator
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator
 
 import orjson
 from gemini_webapi import GeminiClient
 from gemini_webapi.client import ChatSession
-from gemini_webapi.constants import Endpoint, GRPC, Model, MODEL_HEADER_KEY
-from gemini_webapi.exceptions import UsageLimitExceededError, TimeoutError as SDKTimeoutError
-from gemini_webapi.types import AvailableModel, ModelOutput
+from gemini_webapi.types import AvailableModel
 
 from .services.cleanup_scope import observe_upstream_identity
 
-from .constants import (
-    gemini_4_model_family, is_auto_model_name, is_generation_failure_reply,
-    resolve_learning_mode_config,
-    resolve_thinking_level_id,
-    resolve_thinking_mode_id,
-    supported_learning_modes,
-)
-from .domain.results import classify_exception
 from .infrastructure.rpc_contracts import (
     VideoTransportChanged, WebWorkflowTransportChanged, apply_image_companion_options,
     apply_image_generation_transport, apply_music_companion_options, apply_music_generation_transport,
     apply_notebook_attachments, apply_task_generation_transport, apply_video_generation_transport,
 )
-from .infrastructure.rpc_parsers import CandidateSourceEvidence, parse_candidate_attribution_sources
-from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
+from .infrastructure.rpc_parsers import CandidateSourceEvidence
 from .infrastructure.account_identity import current_account_key
-from .infrastructure.model_policy_store import ModelPolicyStore
 from .services.model_policy import (
-    ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
-    membership_restriction, model_policy_family,
+    model_policy_family,
 )
 
 

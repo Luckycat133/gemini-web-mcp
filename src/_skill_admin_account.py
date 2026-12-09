@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
-from typing import Any, Awaitable, Callable, Literal, Optional, cast
+from typing import Any, Awaitable, Callable, Literal
 
-from .adapters import domain_failure_text, domain_text
 from .adapters.mcp_sdk import TextContent
 from .client_wrapper import (
-    get_cookie_from_browser,
-    get_cookie_status,
     get_gemini_client,
     initialize_client,
-    list_browser_cookie_profiles,
 )
-from .domain import DomainErrorCode, DomainResult
 from .infrastructure.rpc_contracts import WEB_FEATURE_PROBES
 from .infrastructure.rpc_parsers import extract_rpc_bodies as _default_extract_rpc_bodies
 from .services.account import (
@@ -32,25 +26,6 @@ from .services.account import (
     parse_usage_entry as _default_parse_usage_entry,
     probe_single_web_feature,
     summarize_rpc_response as _default_summarize_probe_response,
-)
-from .services.cleanup import (
-    cleanup_test_artifacts_payload as _default_cleanup_payload,
-    format_cleanup_markdown as _default_format_cleanup_markdown,
-)
-from .services.doctor import (
-    doctor_payload as _default_doctor_payload,
-    format_doctor_markdown as _default_format_doctor_markdown,
-)
-from .services.history import (
-    _format_chat_export_markdown,
-    account_read_scope,
-    bind_account_read_client,
-    check_account_read,
-    delete_chat_result as _default_delete_chat_result,
-    export_chat_result as _export_chat_result,
-    list_chats_result as _list_chats_result,
-    read_chat_result as _read_chat_result,
-    search_chats_result as _search_chats_result,
 )
 from .services.manifest import (
     format_tool_manifest_markdown as _default_format_tool_manifest_markdown,
@@ -73,7 +48,6 @@ from .skill_session_bridge import (
     _active_account_key,
     _error_text,
     _skill_sym,
-    _truncate_text,
 )
 
 
