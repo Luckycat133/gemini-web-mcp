@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, nullcontext, suppress
-from dataclasses import dataclass
-import hashlib
 import hmac
 import json
 import logging
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -30,14 +26,6 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from gemini_webapi.exceptions import (
-    APIError as SDKAPIError,
-    AuthError as SDKAuthError,
-    ModelInvalidError as SDKModelInvalidError,
-    TemporarilyBlockedError as SDKTemporarilyBlockedError,
-    TimeoutError as SDKTimeoutError,
-    UsageLimitExceededError as SDKUsageLimitExceededError,
-)
 
 from . import __version__
 from .client_wrapper import (
@@ -46,10 +34,10 @@ from .client_wrapper import (
     get_gemini_client,
     initialize_client,
     list_pending_remote_chat_cleanup,
-    recover_client_connection,
+    recover_client_connection,  # noqa: F401
     schedule_remote_chat_cleanup,
 )
-from .constants import is_generation_failure_reply, is_research_refusal_reply
+from .constants import is_generation_failure_reply
 from .domain.results import DomainErrorCode, classify_exception
 from .services.cleanup_scope import observe_cleanup_frames
 from .services.process_session_transport import (
@@ -61,7 +49,6 @@ from .services.process_session_transport import (
 )
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
-from .services.streams import StreamTextAccumulator
 from .services.web_context_transport import delete_task_metadata
 from .services.web_task_approvals import (
     mac_app_ax_backend_status,
@@ -71,44 +58,32 @@ from .services.web_task_approvals import (
 )
 from .tools.utils import extract_remote_chat_id
 from ._http_state import (
-    _StickyEntry,
     StickyChatStore,
     _sticky_idle_ttl,
     _sweep_interval,
     _normalize_chat_metadata,
     _is_retryable_upstream_error,
     _is_retryable_canned_refusal,
-    _GatewayOverloadedError,
+    _GatewayOverloadedError,  # noqa: F401
     _StreamGenerateRateLimitedError,
     _ConcurrencyLimiter,
     _max_concurrency,
     _max_queue,
     _queue_timeout,
     _api_error_response_parts,
-    _api_error_status_and_message,
 )
 from ._http_codecs import (
     _FieldDeltaAccumulator,
     _PreparedMessage,
-    _context_file_bytes,
     _extract_latest_user_text,
     _inline_prompt_max_bytes,
-    _truncate_utf8_middle,
     _fit_inline_prompt,
     _spill_large_prompt_to_file,
     _resolve_model_and_thinking,
     _sha256_text,
-    _extract_system_text,
-    _compact_schema,
     _extract_tools,
-    _format_param_type,
-    _format_tool_signature,
     _format_tools_instructions,
-    _decode_base64_attachment,
-    _format_tool_use_snippet,
-    _extract_nested_attachments,
     _parse_message,
-    _role_label,
     _prepare_conversation,
     _serialize_fresh_prompt,
     _serialize_delta_prompt,
