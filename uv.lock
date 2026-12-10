@@ -469,7 +469,7 @@ wheels = [
 
 [[package]]
 name = "gemini-mcp-server"
-version = "0.25.9"
+version = "0.25.10"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },

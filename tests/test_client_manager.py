@@ -951,3 +951,54 @@ def test_browser_cookie_session_forces_auto_refresh_off_even_when_env_true(monke
     mgr._client = FakeClient()
     asyncio.run(mgr.initialize())
     assert seen["auto_refresh"] is False
+
+
+def test_initialize_breaks_deadlock_on_hung_client_init_timeout(monkeypatch):
+    from src import client_manager as cm_mod
+
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-timeout")
+    monkeypatch.setenv("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "0.05")
+    monkeypatch.setattr(cm_mod, "COOKIE_MANAGER_AVAILABLE", False)
+
+    orig_wait = cm_mod.await_before_deadline
+    seen_timeouts: list[float | None] = []
+
+    async def fast_deadline(awaitable, *, timeout=None):
+        seen_timeouts.append(timeout)
+        return await orig_wait(awaitable, timeout=0.05)
+
+    monkeypatch.setattr(cm_mod, "await_before_deadline", fast_deadline)
+
+    calls = 0
+    closed = 0
+
+    class HungThenHealthyClient:
+        account_status = None
+        _running = False
+
+        async def init(self, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await asyncio.sleep(10)
+            self._running = True
+
+        async def close(self):
+            nonlocal closed
+            closed += 1
+            self._running = False
+
+    mgr = ClientManager()
+    mgr._client = HungThenHealthyClient()
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(mgr.initialize())
+
+    assert closed == 1
+    assert mgr._init_task is None
+    assert seen_timeouts == [5.0]  # min 5s enforced from 0.05 env
+
+    # Next initialize() call is NOT deadlocked and succeeds immediately.
+    result = asyncio.run(mgr.initialize())
+    assert result._running is True
+    assert mgr._initialized is True

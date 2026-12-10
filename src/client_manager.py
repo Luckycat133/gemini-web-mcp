@@ -31,6 +31,7 @@ except ImportError:
 
 from .constants import DEFAULT_CHAT_RETENTION_SECONDS  # noqa: E402  (follows optional try/except import)
 from .domain.results import classify_exception  # noqa: E402
+from .services.deadlines import await_before_deadline  # noqa: E402
 
 
 def validate_config() -> None:
@@ -596,11 +597,18 @@ class ClientManager:
                         browser_auth_reason="BROWSER_COOKIE_ACCESS_DENIED",
                     )
                 auth_reason = "GEMINI_SESSION_REJECTED"
+            init_timeout = float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45")
+            init_timeout = max(5.0, init_timeout)
             if auth_reason is None:
                 try:
-                    await client.init(**init_options)
+                    await await_before_deadline(client.init(**init_options), timeout=init_timeout)
                     if _explicitly_unauthenticated(client):
                         auth_reason = "GEMINI_SESSION_REJECTED"
+                except (asyncio.TimeoutError, TimeoutError):
+                    logger.warning("GeminiClient.init() timed out after %.1fs; closing stalled client", init_timeout)
+                    with suppress(Exception):
+                        await asyncio.wait_for(client.close(), timeout=5.0)
+                    raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
                 except AuthError as error:
                     if classify_exception(error).error_code == "RATE_LIMITED":
                         raise
@@ -722,8 +730,14 @@ class ClientManager:
         client._cookies.clear()
         client.cookies = gemini_cookie_jar(cookies)
         prepare_browser_cookie_cache(force=True, preserve_verified_session_cache=from_disk_cache)
+        init_timeout = max(5.0, float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45"))
         try:
-            await client.init(**options)
+            await await_before_deadline(client.init(**options), timeout=init_timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning("GeminiClient.init() during auth restore timed out after %.1fs", init_timeout)
+            with suppress(Exception):
+                await asyncio.wait_for(client.close(), timeout=5.0)
+            raise TimeoutError(f"GeminiClient.init() timed out after {init_timeout:.1f}s") from None
         except AuthError as error:
             if classify_exception(error).error_code == "RATE_LIMITED":
                 raise

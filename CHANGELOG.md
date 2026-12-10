@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.10] - 2026-12-10
+
+### Fixed
+
+- Added a hard `45s` outer deadline (`GEMINI_CLIENT_INIT_TIMEOUT_SECONDS`, min `5s`) around `client.init()` in both `_initialize_generation()` and `_restore_browser_authentication()` (`src/client_manager.py`) so an upstream `status code 0` / stalled socket inside `gemini_webapi.client.init()` can never deadlock `_init_task`, block HTTP requests, stall `watch_web_task_approvals()`, or halt `cleanup_due_remote_chats()`.
+- Bounded `_cleanup_if_due()` in `_sweep_loop()` with a `30s` timeout (`src/http_api.py`) so overdue temporary/sticky chats cannot accumulate behind a stalled sweep.
+
 ## [0.25.9] - 2026-12-08
 
 ### Performance

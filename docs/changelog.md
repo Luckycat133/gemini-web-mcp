@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.10] - 2026-12-10
+
+### Fixed
+
+- Bounded `client.init()` in `_initialize_generation()` and `_restore_browser_authentication()` (`src/client_manager.py`) with a `45s` hard timeout (`GEMINI_CLIENT_INIT_TIMEOUT_SECONDS`) so stalled upstream `init()` calls never deadlock the gateway, auto-approval watcher, or remote chat cleanup loop.
+- Wrapped `_cleanup_if_due()` in a `30s` timeout (`src/http_api.py`) so overdue chats cannot stall behind a hung sweep.
+
 ## [0.25.9] - 2026-12-08
 
 ### Performance

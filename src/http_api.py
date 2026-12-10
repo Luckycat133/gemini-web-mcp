@@ -2922,7 +2922,7 @@ def create_app() -> Starlette:
     async def _cleanup_if_due() -> None:
         pending = list_pending_remote_chat_cleanup()
         if any(item["delete_at"] <= time.time() for item in pending.values()):
-            await cleanup_due_remote_chats()
+            await asyncio.wait_for(cleanup_due_remote_chats(), timeout=30.0)
 
     async def _sweep_loop(interval: float) -> None:
         await asyncio.sleep(min(5.0, interval))
