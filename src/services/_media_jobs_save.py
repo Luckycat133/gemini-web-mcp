@@ -158,7 +158,7 @@ def _rate_limited_read(error: Exception, record: Any, *, store: Any, token: str)
     if classify_exception(error).error_code != "RATE_LIMITED":
         return False
     if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
-        _unknown(store, record.operation_id, token, phase="media_readback_rate_limited", code="RATE_LIMITED")
+        _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_readback_rate_limited", code="RATE_LIMITED")
     return True
 
 
@@ -263,7 +263,7 @@ async def _save_response(
     if not operation_account_matches(record):
         return
     if is_response_queued(response):
-        _unknown(store, record.operation_id, token, queued=True)
+        _media_jobs_mod()._unknown(store, record.operation_id, token, queued=True)
         return
     cid, rid, rcid = music_response_identity(response)
     if not cid or not rid or not rcid:
@@ -276,7 +276,7 @@ async def _save_response(
                 rid = rid or fresh.upstream_response_id
                 rcid = rcid or fresh.upstream_candidate_id
     if not cid or not rid or not rcid:
-        _unknown(store, record.operation_id, token, phase="media_identity_incomplete")
+        _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_identity_incomplete")
         return
     text = getattr(response, "text", None)
     new_no_tool = record.media_type == "music" and (
@@ -288,7 +288,7 @@ async def _save_response(
     if (new_no_tool or image_no_tool or music_notation or generation_failure) and (cid, rid, rcid) != (
         record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id,
     ):
-        _unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
+        _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
         return
     if (getattr(response, "text", None) in {_QUOTA_REJECTION, _VIDEO_QUOTA_REJECTION}
             and not any(getattr(response, name, None) for name in ("images", "videos", "media"))):
@@ -323,7 +323,7 @@ async def _save_response(
             turn = None
         if generation_failure and not verified_failure:
             if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
-                _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
+                _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
         readback_text = turn.get("text") if turn else None
         same_failure = (readback_text == image_failure or (
@@ -366,16 +366,16 @@ async def _save_response(
                 await _media_jobs_mod()._finish_media_rejection(client, response, record, store=store, token=token,
                                               code="UPSTREAM_REJECTED")
             else:
-                _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
+                _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
         except asyncio.TimeoutError:
             if operation_account_matches(record):
-                _unknown(store, record.operation_id, token, phase="media_music_readback_timeout", code="TIMED_OUT")
+                _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_music_readback_timeout", code="TIMED_OUT")
             return
         except Exception as error:
             if _rate_limited_read(error, record, store=store, token=token):
                 return
-            _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
+            _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
     if not operation_account_matches(record):
         return
@@ -393,7 +393,7 @@ async def _save_response(
                 return
             empty_turn = None
         if empty_turn is None or empty_turn.status != "success":
-            _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
+            _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
     if (image_no_tool and isinstance(text, str)
             and not any(getattr(response, name, None) for name in ("images", "videos", "media"))):
@@ -426,7 +426,7 @@ async def _save_response(
     valid_kinds = {"image": {ArtifactKind.IMAGE}, "video": {ArtifactKind.VIDEO},
                    "music": {ArtifactKind.AUDIO, ArtifactKind.VIDEO}}
     if not any(item.kind in valid_kinds.get(record.media_type, set()) for item in local):
-        _unknown(store, record.operation_id, token, phase="media_artifact_not_observed",
+        _media_jobs_mod()._unknown(store, record.operation_id, token, phase="media_artifact_not_observed",
                  code="ARTIFACT_SAVE_FAILED" if saved.failures else getattr(response, "native_error_code", None))
         return
     if not store.save_media_artifacts(record.operation_id, local, worker_token=token, artifact_state="local"):

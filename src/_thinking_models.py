@@ -12,7 +12,6 @@ from gemini_webapi.types import AvailableModel, ModelOutput
 from .constants import (
     gemini_4_model_family, is_auto_model_name, resolve_thinking_level_id,
 )
-from .infrastructure.rpc_parsers import parse_candidate_attribution_sources
 from .infrastructure.media_companions import MediaCompanionCatalog, parse_media_companions
 from .services.model_policy import (
     ModelPolicyError, current_model_policy,
@@ -259,30 +258,6 @@ class _ThinkingModelsMixin:
                     selected = [item for item in selected if item not in {choice.id for choice in group.options}]
                     selected.append(matches[0].id)
         return tuple(dict.fromkeys(selected))
-
-    def _parse_candidate(self, candidate_data: list[Any], cid: str, rid: str, rcid: str) -> Any:
-        result = super()._parse_candidate(candidate_data, cid, rid, rcid)
-        evidence = _candidate_evidence.get()
-        if evidence is not None:
-            evidence[rcid] = parse_candidate_attribution_sources(candidate_data)
-        options = _web_request.get()
-        if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
-                and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
-                and candidate_data[30] and isinstance(candidate_data[30][0], list)
-                and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)):
-            doc = candidate_data[30][0]
-            if len(doc) <= 3 or not doc[3]:
-                doc_title = doc[2] if len(doc) > 2 and isinstance(doc[2], str) else ""
-                doc_body = ""
-                if len(doc) > 4 and isinstance(doc[4], str) and doc[4].strip():
-                    doc_body = doc[4]
-                elif len(doc) > 17 and isinstance(doc[17], list) and doc[17] and isinstance(doc[17][0], str):
-                    doc_body = doc[17][0]
-                if doc_body.strip() and doc_body.strip() not in result[0]:
-                    header = f"## {doc_title.strip()}\n\n" if doc_title.strip() else ""
-                    merged = f"{result[0].rstrip()}\n\n{header}{doc_body}".strip()
-                    result = (merged, *result[1:])
-        return result
 
     async def init(self, *args: Any, **kwargs: Any) -> None:
         await super().init(*args, **kwargs)

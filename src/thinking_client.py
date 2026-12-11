@@ -21,6 +21,7 @@ from .constants import (
 from .domain.results import classify_exception
 from .infrastructure.account_identity import current_account_key
 from .infrastructure.model_policy_store import ModelPolicyStore
+from .infrastructure.rpc_parsers import parse_candidate_attribution_sources
 from .services.model_policy import (
     ModelPolicyError, ModelSelection, account_model_tier, current_model_policy,
     membership_restriction,
@@ -84,6 +85,30 @@ class ThinkingLevelGeminiClient(_ThinkingModelsMixin, _ThinkingScopesMixin, Gemi
                 except RuntimeError:  # A copied context may be used in a synchronous thread.
                     pass
         return super().__getattribute__(name)
+
+    def _parse_candidate(self, candidate_data: list[Any], cid: str, rid: str, rcid: str) -> Any:
+        result = super()._parse_candidate(candidate_data, cid, rid, rcid)
+        evidence = _candidate_evidence.get()
+        if evidence is not None:
+            evidence[rcid] = parse_candidate_attribution_sources(candidate_data)
+        options = _web_request.get()
+        if (options and options.learning_mode_id == 8 and isinstance(candidate_data, list)
+                and len(candidate_data) > 30 and isinstance(candidate_data[30], list)
+                and candidate_data[30] and isinstance(candidate_data[30][0], list)
+                and isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], str)):
+            doc = candidate_data[30][0]
+            if len(doc) <= 3 or not doc[3]:
+                doc_title = doc[2] if len(doc) > 2 and isinstance(doc[2], str) else ""
+                doc_body = ""
+                if len(doc) > 4 and isinstance(doc[4], str) and doc[4].strip():
+                    doc_body = doc[4]
+                elif len(doc) > 17 and isinstance(doc[17], list) and doc[17] and isinstance(doc[17][0], str):
+                    doc_body = doc[17][0]
+                if doc_body.strip() and doc_body.strip() not in result[0]:
+                    header = f"## {doc_title.strip()}\n\n" if doc_title.strip() else ""
+                    merged = f"{result[0].rstrip()}\n\n{header}{doc_body}".strip()
+                    result = (merged, *result[1:])
+        return result
 
     async def _init_rpc(self) -> None:
         token = _initializing_client.set(self)

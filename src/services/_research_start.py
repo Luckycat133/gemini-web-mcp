@@ -79,6 +79,11 @@ from ._research_errors import (  # noqa: E402
     operation_state_from_upstream as operation_state_from_upstream,
 )
 
+def _research_svc_mod():
+    from . import research
+    return research
+
+
 def native_research_enabled(client: Any) -> bool:
     """Use headless Chrome submission in live sessions so BotGuard attestation passes."""
     selected = os.environ.get("GEMINI_WEB_RESEARCH_TRANSPORT", "").strip().lower()
@@ -267,8 +272,9 @@ async def run_deep_research_start_phase(
     This coroutine also captures transport errors and schedules retention-aware
     chat cleanup in ``finally``.
     """
-    if native_research_enabled(client):
-        return await _run_native_research_start(
+    svc = _research_svc_mod()
+    if svc.native_research_enabled(client):
+        native_result: DeepResearchStart = await svc._run_native_research_start(
             client,
             query=query,
             requested_model=requested_model,
@@ -284,6 +290,7 @@ async def run_deep_research_start_phase(
             early_checkpoint=early_checkpoint,
             claim_confirmation=claim_confirmation,
         )
+        return native_result
 
     chat = None
     plan = None
@@ -341,12 +348,12 @@ async def run_deep_research_start_phase(
             )
 
     try:
-        chat = start_fresh_research_chat(client, research_model)
-        scope = research_thinking_scope(client, research_model, resolved_model, thinking_level)
+        chat = svc.start_fresh_research_chat(client, research_model)
+        scope = svc.research_thinking_scope(client, research_model, resolved_model, thinking_level)
         with scope, observe_cleanup_frames(observe_identity), model_policy_scope("research"):
             phase = "plan"
             plan = await await_before_deadline(
-                create_deep_research_plan(
+                svc.create_deep_research_plan(
                     client,
                     format_research_query(query, requested_model, model_note),
                     chat=chat,
@@ -364,7 +371,7 @@ async def run_deep_research_start_phase(
             if claim_confirmation is not None and not claim_confirmation():
                 raise RuntimeError("Research confirmation was already claimed or is unavailable")
             phase = "start"
-            start_output = await start_deep_research_with_recovery(
+            start_output = await svc.start_deep_research_with_recovery(
                 client,
                 plan,
                 chat,
