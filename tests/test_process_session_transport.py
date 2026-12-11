@@ -397,7 +397,7 @@ def test_webchannel_batch_draining_and_frame_parsing():
     assert b2[0][0][1][0] == b64
 
 
-def test_http_api_defaults_all_chat_models_to_process_session_and_falls_back(monkeypatch, tmp_path):
+def test_http_api_defaults_all_chat_models_to_process_session_and_returns_native_errors(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
@@ -561,22 +561,24 @@ def test_http_api_defaults_all_chat_models_to_process_session_and_falls_back(mon
         r_health = tc.get("/health")
         assert r_health.status_code == 200
         assert r_health.json()["process_session_models"] == ["carbon", "hydrogen", "neon"]
+        assert r_health.json()["chat_only"] is True
+        assert r_health.json()["automatic_transport_fallback"] is False
         assert r_health.json()["process_session_cooldowns"] == {}
         assert r_health.json()["process_session_max_prompt_bytes"] == http_api._DEFAULT_PS_MAX_PROMPT_BYTES
 
-        # 4. Hydrogen processSession error before emission -> falls back automatically to StreamGenerate
+        # 4. A native Chat failure preserves the original error and transport.
         fail_next_ps = True
         r4 = tc.post("/v1/chat/completions", json={
             "model": "gemini-4-hydrogen",
             "max_tokens": 32,
             "messages": [{"role": "user", "content": "Fallback check"}],
         })
-        assert r4.status_code == 200
-        assert r4.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
-        assert len(sg_calls) == 1
+        assert r4.status_code == 502
+        assert r4.json()["error"]["message"] == "transient processSession error"
+        assert sg_calls == []
 
 
-def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, tmp_path):
+def test_process_session_health_cooldowns_and_refusal_preserve_native_chat(monkeypatch, tmp_path):
     limiter = http_api._ConcurrencyLimiter(max_concurrent=2, max_queued=4, queue_timeout=2.0)
     # 1st failure does not trip cooldown yet
     assert limiter.note_process_session_failure("neon", threshold=2, cooldown_seconds=60.0) == 0.0
@@ -592,7 +594,7 @@ def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, 
     assert limiter.is_process_session_cooling_down("neon") is False
     assert limiter.process_session_cooldowns() == {}
 
-    # Canned refusal on processSession falls back to StreamGenerate after 1 attempt (not 2)
+    # A completed native refusal is returned directly without SDK generation.
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
@@ -647,7 +649,7 @@ def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, 
             "max_tokens": 256,
             "messages": [{"role": "user", "content": "Hello neon"}],
         })
-        assert r.status_code == 200
-        assert r.json()["content"][0]["text"] == "TASK_FALLBACK_OK"
+        assert r.status_code == 502
+        assert r.json()["error"]["message"] == "I seem to be encountering an error. Can I try something else for you?"
         assert ps_attempts == 1
-        assert sg_attempts == 1
+        assert sg_attempts == 0

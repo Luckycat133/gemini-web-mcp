@@ -673,7 +673,7 @@ def test_generation_failure_reply_rejected_and_not_cached_in_sticky_store(monkey
         assert "event: message_stop" not in r_stream.text
         assert tc.get("/health").json()["sticky_chats"] == 0
 
-    assert set(deleted) == {"c_poison_1"} and len(deleted) == 6
+    assert set(deleted) == {"c_poison_1"} and len(deleted) == 2
 
 
 def test_thinking_client_scoped_bounded_timeout(monkeypatch):
@@ -786,7 +786,137 @@ def test_http_process_session_has_no_first_content_cutoff(monkeypatch, tmp_path,
     assert calls[0]["timeout"] == expected
 
 
-def test_pre_emission_retry_on_timeout_and_canned_refusal(monkeypatch, tmp_path):
+@pytest.mark.parametrize("model", ["hydrogen", "neon", "carbon"])
+@pytest.mark.parametrize("outcome", ["error", "refusal", "cooldown"])
+def test_native_http_chat_never_changes_transport_after_failure_or_cooldown(monkeypatch, tmp_path, model, outcome):
+    from gemini_webapi.exceptions import APIError
+    from src.services.process_session_transport import ProcessSessionChunk
+
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
+    calls = []
+    sdk_calls = []
+
+    class Client:
+        _running = True
+        build_label = "boq_ready"
+
+        def start_chat(self, **_kwargs):
+            return SimpleNamespace(metadata=[])
+
+        async def generate_content_stream(self, **kwargs):
+            sdk_calls.append(kwargs)
+            yield SimpleNamespace(text="WRONG_SDK_TRANSPORT", thoughts="", images=[])
+
+    client = Client()
+    limiter = http_api._ConcurrencyLimiter()
+    if outcome == "cooldown":
+        limiter.note_process_session_failure(model, threshold=1, cooldown_seconds=60)
+        limiter.note_stream_generate_1095(cooldown_seconds=60)
+    monkeypatch.setattr(http_api, "_ConcurrencyLimiter", lambda **_kwargs: limiter)
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+
+    async def native(**kwargs):
+        calls.append(kwargs)
+        if outcome == "error":
+            raise APIError(f"{model} original upstream failure {len(calls)}")
+        if outcome == "refusal":
+            yield ProcessSessionChunk(text="I encountered an error doing what you asked. Could you try again?", is_final=True)
+        else:
+            yield ProcessSessionChunk(text="NATIVE_SELECTED_MODEL", is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    with TestClient(http_api.create_app()) as tc:
+        for index in range(2):
+            response = tc.post("/v1/messages", json={
+                "model": f"gemini-4-{model}", "messages": [{"role": "user", "content": f"request {index}"}],
+            })
+            if outcome == "cooldown":
+                assert response.status_code == 200
+                assert response.json()["content"][0]["text"] == "NATIVE_SELECTED_MODEL"
+            else:
+                assert response.status_code == 502
+                expected = (f"{model} original upstream failure {index + 1}" if outcome == "error"
+                            else "I encountered an error doing what you asked. Could you try again?")
+                assert response.json()["error"]["message"] == expected
+                if outcome == "refusal":
+                    assert response.headers["x-should-retry"] == "false"
+                else:
+                    assert "x-should-retry" not in response.headers
+    assert len(calls) == 2 and all(call["model"] == model for call in calls)
+    assert sdk_calls == []
+
+
+@pytest.mark.parametrize("model", ["hydrogen", "neon", "carbon"])
+@pytest.mark.parametrize("sdk_route", ["disabled", "image"])
+def test_explicit_sdk_http_routes_disable_task_payload_slots(monkeypatch, tmp_path, model, sdk_route):
+    from contextlib import contextmanager
+
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "0" if sdk_route == "disabled" else "1")
+    scopes = []
+    calls = []
+
+    class Client:
+        _running = True
+        build_label = "boq_ready"
+        task_slots = None
+
+        @contextmanager
+        def no_hang_scope(self, enabled=True):
+            self.task_slots = enabled
+            scopes.append(enabled)
+            try:
+                yield
+            finally:
+                self.task_slots = None
+
+        def start_chat(self, **kwargs):
+            assert kwargs["model"] == model
+            return SimpleNamespace(metadata=[])
+
+        async def generate_content_stream(self, **kwargs):
+            assert self.task_slots is False, "HTTP Chat must never enable Task slots"
+            calls.append(kwargs)
+            yield SimpleNamespace(text="ORDINARY_CHAT", thoughts="", images=[])
+
+    client = Client()
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    native = AsyncMock(side_effect=AssertionError("the selected SDK route must not dispatch native Chat"))
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    content = "Hello" if sdk_route == "disabled" else [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b"PNG").decode()}},
+        {"type": "text", "text": "Describe the image"},
+    ]
+    with TestClient(http_api.create_app()) as tc:
+        response = tc.post("/v1/messages", json={
+            "model": f"gemini-4-{model}", "messages": [{"role": "user", "content": content}],
+        })
+    assert response.status_code == 200
+    assert scopes == [False] and len(calls) == 1
+    assert calls[0]["model"] == model
+    if sdk_route == "image":
+        assert len(calls[0]["files"]) == 1 and calls[0]["files"][0].endswith(".png")
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("anthropic", [False, True])
+def test_native_chat_error_preserves_upstream_quota_retry_after(anthropic):
+    from gemini_webapi.exceptions import UsageLimitExceededError
+
+    original = UsageLimitExceededError("Original selected-model quota failure")
+    original.code = "UPSTREAM_LIMIT_EXCEEDED"
+    original.retry_after_seconds = 123
+    wrapped = http_api._ChatUpstreamError(str(original), original_error=original)
+    status, kind, message, headers = http_api._api_error_response_parts(wrapped, anthropic=anthropic)
+    assert status == 429 and kind == "rate_limit_error"
+    assert message == str(original) and headers == {"Retry-After": "123"}
+
+
+def test_sdk_timeout_retry_does_not_retry_a_completed_canned_failure(monkeypatch, tmp_path):
     from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
 
     deleted: list[str] = []
@@ -851,8 +981,9 @@ def test_pre_emission_retry_on_timeout_and_canned_refusal(monkeypatch, tmp_path)
             "model": "gemini-4-hydrogen",
             "messages": [{"role": "user", "content": "Say RECOVERED_REFUSAL"}],
         })
-        assert r_refusal.status_code == 200
-        assert r_refusal.json()["content"][0]["text"] == "RECOVERED_REFUSAL"
+        assert r_refusal.status_code == 502
+        assert r_refusal.json()["error"]["message"] == "由于程序代码的局限，我没法办到。"
+        assert len(calls) == 3
 
     assert "c_timeout_orphan" in deleted
     assert "c_refusal_orphan" in deleted
@@ -1076,7 +1207,7 @@ def test_is_retryable_canned_refusal_matches_common_short_cn_en_refusals():
     assert http_api._is_retryable_canned_refusal("OK-1") is False
 
 
-def test_canned_refusal_after_thinking_still_retries_fresh(monkeypatch, tmp_path):
+def test_canned_refusal_after_thinking_returns_original_error_without_retry(monkeypatch, tmp_path):
     attempts: list[int] = []
 
     class FakeChat:
@@ -1119,9 +1250,10 @@ def test_canned_refusal_after_thinking_still_retries_fresh(monkeypatch, tmp_path
             "messages": [{"role": "user", "content": "Hello"}],
         })
         assert resp.status_code == 200
-        assert len(attempts) == 2
-        assert "REAL_ANSWER" in resp.text
-        assert "由于程序代码的局限" not in resp.text
+        assert len(attempts) == 1
+        assert "REAL_ANSWER" not in resp.text
+        events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+        assert next(event["error"]["message"] for event in events if event.get("type") == "error") == "由于程序代码的局限，我没法办到。"
 
 
 def test_cloud_api_prompt_cache_10m_ttl_and_usage_reporting(monkeypatch, tmp_path):
@@ -2193,8 +2325,9 @@ def test_running_timeout_preserves_another_queued_request_and_original_error():
 
 
 @pytest.mark.parametrize("sg_cooling", [False, True])
-def test_hydrogen_lane_change_while_queued_reacquires_serialization_and_cooldown(monkeypatch, tmp_path, sg_cooling):
+def test_hydrogen_stays_native_when_cooldown_changes_while_queued(monkeypatch, tmp_path, sg_cooling):
     from contextlib import asynccontextmanager
+    from src.services.process_session_transport import ProcessSessionChunk
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
@@ -2202,7 +2335,6 @@ def test_hydrogen_lane_change_while_queued_reacquires_serialization_and_cooldown
 
     async def run():
         first_lane = asyncio.Event()
-        second_lane = asyncio.Event()
         requested_lanes = []
         calls = []
 
@@ -2211,7 +2343,7 @@ def test_hydrogen_lane_change_while_queued_reacquires_serialization_and_cooldown
             async def slot(self, **kwargs):
                 if kwargs.get("model") == "hydrogen":
                     requested_lanes.append(kwargs)
-                    (first_lane if len(requested_lanes) == 1 else second_lane).set()
+                    first_lane.set()
                 async with super().slot(**kwargs) as slot_id:
                     yield slot_id
 
@@ -2231,7 +2363,12 @@ def test_hydrogen_lane_change_while_queued_reacquires_serialization_and_cooldown
 
         client = Client()
         monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
-        native = AsyncMock(side_effect=AssertionError("the cooled ProcessSession lane must not dispatch"))
+        native_calls = []
+
+        async def native(**kwargs):
+            native_calls.append(kwargs)
+            yield ProcessSessionChunk(text="NATIVE_CHAT", is_final=True)
+
         monkeypatch.setattr(http_api, "_stream_process_session", native)
 
         async def consume():
@@ -2251,27 +2388,17 @@ def test_hydrogen_lane_change_while_queued_reacquires_serialization_and_cooldown
                     worker = asyncio.create_task(consume())
                     await asyncio.wait_for(first_lane.wait(), timeout=2)
                     limiter.note_process_session_failure("hydrogen", threshold=1, cooldown_seconds=60)
-                await asyncio.wait_for(second_lane.wait(), timeout=2)
-                assert calls == []
-                assert limiter.snapshot()["active"] == 1
-                assert limiter.snapshot()["queued"] == 1
-                if sg_cooling:
-                    limiter.note_stream_generate_1095(cooldown_seconds=60)
-            if sg_cooling:
-                with pytest.raises(http_api._StreamGenerateRateLimitedError):
-                    await asyncio.wait_for(worker, timeout=2)
-                assert calls == []
-            else:
+                    if sg_cooling:
+                        limiter.note_stream_generate_1095(cooldown_seconds=60)
+                # Native fileless Chat still completes while the SDK lane is held.
                 events = await asyncio.wait_for(worker, timeout=2)
-                assert ("text", "SERIALIZED_SG") in events
-                assert len(calls) == 1 and calls[0]["timeout"] == 0.0
-            native.assert_not_called()
-            assert len(requested_lanes) == 2
+                assert ("text", "NATIVE_CHAT") in events
+            assert calls == [] and len(native_calls) == 1
+            assert native_calls[0]["model"] == "hydrogen" and native_calls[0]["timeout"] == 0.0
+            assert len(requested_lanes) == 1
             assert requested_lanes[0]["reserved"] is True
             assert requested_lanes[0]["serialized"] is False
-            assert requested_lanes[1]["reserved"] is False
-            assert requested_lanes[1]["serialized"] is True
-            assert requested_lanes[1]["check_sg_cooldown"] is True
+            assert requested_lanes[0]["check_sg_cooldown"] is False
             assert limiter.snapshot()["active"] == limiter.snapshot()["queued"] == 0
             assert limiter.snapshot()["rejected"] == 0
         finally:

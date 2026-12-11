@@ -103,7 +103,6 @@ _PS_COOLDOWN_SECONDS = 120.0
 _DEFAULT_PS_MAX_PROMPT_BYTES = 160000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
-_MAX_REFUSAL_RETRIES = 2
 _CANNED_REFUSAL_REPLIES = frozenset({
     "由于程序代码的局限，我没法办到。",
     "由于程序代码的局限，我没法办到",
@@ -587,6 +586,8 @@ def gateway_runtime_summary() -> dict[str, Any]:
     """Return active non-secret gateway configuration for /health and CLI startup banner."""
     return {
         "temporary_chat": _temporary_chat_enabled(),
+        "chat_only": True,
+        "automatic_transport_fallback": False,
         "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
         "process_session_max_prompt_bytes": _ps_max_prompt_bytes(),
         "auth_required": bool(_gateway_api_keys()),
@@ -668,8 +669,8 @@ async def _cleanup_chat_ids(
             return
         deleted = False
         live_client = await _get_live_client()
-        # no_hang_scope() (slot 49=40) registers neon/carbon chats in the Tasks tab even when
-        # temporary=True; remove Task metadata before deleting the chat so nothing lingers in Tasks.
+        # Legacy HTTP no-hang turns may have Task metadata even with temporary=True.
+        # Clean only this owned target before deleting its conversation.
         if protected(cid):
             return
         if live_client is not None and getattr(live_client, "client", None) is not None:
@@ -909,6 +910,15 @@ class _GatewayOverloadedError(RuntimeError):
         self.retry_after_seconds = retry_after
 
 
+class _ChatUpstreamError(RuntimeError):
+    """HTTP Chat preserves its upstream failure without dispatching another turn."""
+
+    def __init__(self, message: str, *, original_error: Exception | None = None, completed_failure: bool = False) -> None:
+        super().__init__(message)
+        self.original_error = original_error
+        self.completed_failure = completed_failure
+
+
 class _StreamGenerateRateLimitedError(RuntimeError):
     """Raised when Google StreamGenerate returns gRPC 8 / BardErrorInfo 1095 (RESOURCE_EXHAUSTED)."""
 
@@ -1135,22 +1145,26 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
         return status, err_type, str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     if isinstance(err, _StreamGenerateRateLimitedError):
         return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
+    if isinstance(err, _ChatUpstreamError) and err.completed_failure:
+        return 502, "api_error", str(err), {"x-should-retry": "false"}
     if is_generation_failure_reply(str(err)):
         return 502, "api_error", str(err), {}
-    classified = classify_exception(err)
+    raw_upstream = isinstance(err, (_ChatUpstreamError, ProcessSessionUncertainError, ProcessSessionAttachmentError))
+    original_error = err.original_error if isinstance(err, _ChatUpstreamError) else None
+    classified = classify_exception(original_error or err)
     if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
-        msg = classified.error.message
-        if getattr(err, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED" or getattr(err, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED":
+        msg = str(err) if raw_upstream else classified.error.message
+        if not raw_upstream and (getattr(err, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED" or getattr(err, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"):
             msg = (
                 "Gemini Web cookies expired and this background gateway cannot read Chrome directly "
-                "(macOS TCC/Keychain). Run 'gemini-web-cli refresh-cookies' or grant Full Disk Access to Python."
+                "(macOS TCC/Keychain). Run 'gemini-web-cli refresh-cookies'; authorized browser integrations can use 'refresh-cookies --stdin'."
             )
         return 401, "authentication_error", msg, {}
     if classified.error and classified.error.code == DomainErrorCode.RATE_LIMITED:
-        retry_after = getattr(err, "retry_after_seconds", None)
+        retry_after = getattr(original_error or err, "retry_after_seconds", None)
         wait = int(retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else 30
-        return 429, "rate_limit_error", classified.error.message, {"Retry-After": str(wait)}
-    msg = classified.error.message if classified.error else str(err)
+        return 429, "rate_limit_error", str(err) if raw_upstream else classified.error.message, {"Retry-After": str(wait)}
+    msg = str(err) if raw_upstream else (classified.error.message if classified.error else str(err))
     return 502, "api_error", msg, {}
 
 
@@ -1916,10 +1930,7 @@ async def _execute_gemini_stream(
     temporary_chat: bool | None = None,
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
-    if model in _SERIALIZED_STREAM_MODELS and (
-        not (process_session_enabled() and model in process_session_models())
-        or limiter.is_process_session_cooling_down(model)
-    ):
+    if model in _SERIALIZED_STREAM_MODELS and not (process_session_enabled() and model in process_session_models()):
         cooldown_rem = limiter.stream_generate_cooldown_remaining()
         if cooldown_rem > 0:
             raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
@@ -1979,8 +1990,6 @@ async def _execute_gemini_stream(
         auth_refreshed = False
         stability_retried = False
         code_1095_retries = 0
-        refusal_retries = 0
-        ps_disabled_for_request = False
         used_process_session = False
         used_temporary = False
         reservation_consumed = False
@@ -2036,7 +2045,7 @@ async def _execute_gemini_stream(
                 final_response = None
                 observed_meta = []
                 active_chat = None
-                provisional_mode = not downstream_emitted and (not stability_retried or refusal_retries < _MAX_REFUSAL_RETRIES)
+                provisional_mode = not downstream_emitted
                 provisional_events: list[tuple[str, Any]] = []
                 provisional_chars = 0
 
@@ -2098,18 +2107,13 @@ async def _execute_gemini_stream(
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
                             attempt_prompt_bytes = len(attempt_prompt.encode("utf-8"))
-                            ps_cooling = existing_meta is None and limiter.is_process_session_cooling_down(model)
-                            use_ps_hint = (
-                                not ps_disabled_for_request
-                                and not ps_cooling
-                                and _can_use_process_session(
-                                    client,
-                                    model,
-                                    thinking_level,
-                                    file_paths,
-                                    existing_meta,
-                                    prompt_bytes=attempt_prompt_bytes,
-                                )
+                            use_ps_hint = _can_use_process_session(
+                                client,
+                                model,
+                                thinking_level,
+                                file_paths,
+                                existing_meta,
+                                prompt_bytes=attempt_prompt_bytes,
                             )
                             async with limiter.slot(
                                 reserved=use_reserved,
@@ -2123,25 +2127,16 @@ async def _execute_gemini_stream(
                             ) as slot_id:
                                 if not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
-                                ps_cooling_now = existing_meta is None and limiter.is_process_session_cooling_down(model)
-                                use_ps = (
-                                    not ps_disabled_for_request
-                                    and not ps_cooling_now
-                                    and _can_use_process_session(
-                                        client,
-                                        model,
-                                        thinking_level,
-                                        file_paths,
-                                        existing_meta,
-                                        prompt_bytes=attempt_prompt_bytes,
-                                    )
+                                use_ps = _can_use_process_session(
+                                    client,
+                                    model,
+                                    thinking_level,
+                                    file_paths,
+                                    existing_meta,
+                                    prompt_bytes=attempt_prompt_bytes,
                                 )
                                 if use_ps_hint and not use_ps:
-                                    # The lane can change while waiting for a slot.
-                                    # Re-enter with StreamGenerate's serialization and
-                                    # cooldown checks before dispatching any turn.
-                                    ps_disabled_for_request = True
-                                    continue
+                                    raise _ChatUpstreamError("Native Chat became unavailable before dispatch.")
                                 temporary_turn = bool(
                                     temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
                                 )
@@ -2159,7 +2154,7 @@ async def _execute_gemini_stream(
                                     stream_ctx = (
                                         nullcontext()
                                         if use_ps
-                                        else (client.no_hang_scope() if hasattr(client, "no_hang_scope") else nullcontext())
+                                        else (client.no_hang_scope(enabled=False) if hasattr(client, "no_hang_scope") else nullcontext())
                                     )
                                     cleanup_ctx = observe_cleanup_frames(_on_observed_identity)
                                     with stream_ctx, cleanup_ctx:
@@ -2246,45 +2241,21 @@ async def _execute_gemini_stream(
 
                                     candidate_visible = "".join(visible_text_parts).strip()
                                     if (
-                                        provisional_mode
-                                        and not downstream_emitted
-                                        and refusal_retries < _MAX_REFUSAL_RETRIES
-                                        and not tool_calls
+                                        not tool_calls
                                         and not saved_images
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
-                                        refusal_retries += 1
-                                        ps_cd = 0.0
-                                        if use_ps:
-                                            ps_disabled_for_request = True
-                                            if not os.environ.get("PYTEST_CURRENT_TEST"):
-                                                ps_cd = limiter.note_process_session_failure(model)
-                                        logger.warning(
-                                            "Retrying Gemini Web request before emission reason=canned_refusal attempt=%d endpoint=%s model=%s transport=%s prompt_bytes=%d ps_cooldown=%.0fs detail=%r",
-                                            refusal_retries,
-                                            endpoint,
-                                            model,
-                                            "process_session" if use_ps else "stream_generate",
-                                            len(attempt_prompt.encode("utf-8")),
-                                            ps_cd,
-                                            candidate_visible[:100],
-                                        )
-                                        await _discard_attempt_chat(active_chat, final_response)
-                                        active_chat = None
-                                        final_response = None
-                                        retry_requested = True
-                                        retry_fresh = True
-                                    else:
-                                        if use_ps:
-                                            limiter.note_process_session_success(model)
-                                        for ev in _flush_provisional():
-                                            yield ev
-                                        chat_meta = (
-                                            getattr(final_response, "metadata", None)
-                                            if use_ps
-                                            else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
-                                        )
-                                        observed_meta = _normalize_chat_metadata(chat_meta)
+                                        raise _ChatUpstreamError(candidate_visible, completed_failure=True)
+                                    if use_ps:
+                                        limiter.note_process_session_success(model)
+                                    for ev in _flush_provisional():
+                                        yield ev
+                                    chat_meta = (
+                                        getattr(final_response, "metadata", None)
+                                        if use_ps
+                                        else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
+                                    )
+                                    observed_meta = _normalize_chat_metadata(chat_meta)
                                 except asyncio.CancelledError as error:
                                     if getattr(error, "process_session_uncertain", False):
                                         await _retain_uncertain(error)
@@ -2297,33 +2268,12 @@ async def _execute_gemini_stream(
                                         attachment_scope_changed = True
                                     if isinstance(error, ProcessSessionAttachmentError):
                                         raise
+                                    if isinstance(error, _ChatUpstreamError):
+                                        raise
+                                    if use_ps:
+                                        raise _ChatUpstreamError(str(error), original_error=error) from error
                                     classified = classify_exception(error)
                                     if (
-                                        use_ps
-                                        and not downstream_emitted
-                                        and not ps_disabled_for_request
-                                    ):
-                                        ps_cd = (
-                                            0.0
-                                            if os.environ.get("PYTEST_CURRENT_TEST")
-                                            else limiter.note_process_session_failure(model)
-                                        )
-                                        logger.warning(
-                                            "Falling back from processSession to StreamGenerate reason=%s endpoint=%s model=%s prompt_bytes=%d ps_cooldown=%.0fs detail=%s",
-                                            type(error).__name__,
-                                            endpoint,
-                                            model,
-                                            len(attempt_prompt.encode("utf-8")),
-                                            ps_cd,
-                                            str(error)[:120],
-                                        )
-                                        await _discard_attempt_chat(active_chat, final_response)
-                                        active_chat = None
-                                        final_response = None
-                                        ps_disabled_for_request = True
-                                        retry_requested = True
-                                        retry_fresh = True
-                                    elif (
                                         not auth_refreshed
                                         and not downstream_emitted
                                         and final_response is None
@@ -2567,6 +2517,8 @@ def create_app() -> Starlette:
             "auth_reason": auth_snap["auth_reason"],
             "mac_app_approvals_enabled": mac_app_approvals_enabled(),
             "mac_app_ax_backend": mac_app_ax_backend_status(),
+            "chat_only": summary["chat_only"],
+            "automatic_transport_fallback": summary["automatic_transport_fallback"],
             "temporary_chat": summary["temporary_chat"],
             "process_session_models": summary["process_session_models"],
             "process_session_max_prompt_bytes": summary["process_session_max_prompt_bytes"],

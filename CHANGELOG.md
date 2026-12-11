@@ -9,6 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.18] - 2026-12-12
+
+### Fixed
+
+- Keep HTTP inference strictly in Chat mode. Native ProcessSession errors, completed failure replies and cooldowns preserve the selected model and original error instead of switching transport or re-dispatching the completed turn. Explicit SDK compatibility Chat disables Task mode locally; explicit MCP Task tools remain available.
+- Make Cookie refresh transactional: verify fresh credentials and the existing account before atomic cache publication, preserve the previous cache on failure, and reject account drift. Add `refresh-cookies --stdin` for secure in-memory browser integration when local browser database access is denied.
+- Expose `chat_only` and `automatic_transport_fallback` in gateway health diagnostics.
+- Mark completed upstream failure replies with `x-should-retry: false` on HTTP errors, preserving the original status and message while preventing supported clients from repeatedly dispatching the failed request.
+
 ## [0.25.17] - 2026-12-11
 
 ### Fixed
