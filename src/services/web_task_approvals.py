@@ -14,6 +14,7 @@ import re
 import shutil
 import socket
 import sys
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -32,7 +33,7 @@ from ..infrastructure.task_confirmation import (
 from ..infrastructure.task_approval_browser import run_task_approval_browser
 from ..infrastructure.task_setup import parse_app_setup_card
 from .deadlines import await_before_deadline
-from .model_policy import model_policy_scope
+from .model_policy import model_policy_family, model_policy_scope
 from .task_inputs import task_auto_approve_enabled
 from .web_context_transport import fetch_recent_task_turns, fetch_task_metadata_page, fetch_task_progress_turn
 
@@ -41,16 +42,32 @@ _TASK_CHAT_ID = re.compile(r"c_[A-Za-z0-9_-]{1,128}")
 _DELETE_RULES_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
 _SUBAGENT_PARENT_SCAN_LIMIT = 20
 _RECENT_COMPLETED_SUBAGENT_SCAN_LIMIT = 3
-_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 20.0
-_DEFAULT_APPROVAL_POLL_SECONDS = 5.0
-_IDLE_APPROVAL_POLL_SECONDS = 15.0
-_WATCHER_SCAN_TIMEOUT_SECONDS = 90.0
+_APPROVAL_DISPATCH_TIMEOUT_SECONDS = 6.0
+_ACTIVE_BURST_APPROVAL_POLL_SECONDS = 2.0
+_DEFAULT_APPROVAL_POLL_SECONDS = 3.0
+_IDLE_APPROVAL_POLL_SECONDS = 8.0
+_WATCHER_SCAN_TIMEOUT_SECONDS = 120.0
 _WATCHER_RECOVERY_FAILURE_THRESHOLD = 2
 _WATCHER_MAX_BACKOFF_SECONDS = 30.0
 _WATCHER_RATE_LIMIT_MAX_BACKOFF_SECONDS = 300.0
 _YIELD_TO_LOCAL_GATEWAY: ContextVar[bool] = ContextVar("_YIELD_TO_LOCAL_GATEWAY", default=False)
 _ACTIVE_REQUEST_PROBE: Callable[[], bool] | None = None
 _MAC_APP_AX_BUSY = False
+_MAC_APP_AX_LOCKS: dict[int, asyncio.Lock] = {}
+_MAC_MAX_UNVERIFIED_RETRIES = 5
+_MAC_RETRY_COOLDOWN_SECONDS = 8.0
+_MAC_UNVERIFIED_RETRIES: dict[tuple[str, str, str], tuple[int, float]] = {}
+
+
+def _mac_app_ax_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _MAC_APP_AX_LOCKS.get(loop_id)
+    if lock is None:
+        if len(_MAC_APP_AX_LOCKS) > 16:
+            _MAC_APP_AX_LOCKS.clear()
+        lock = asyncio.Lock()
+        _MAC_APP_AX_LOCKS[loop_id] = lock
+    return lock
 
 
 def register_active_request_probe(probe: Callable[[], bool] | None) -> None:
@@ -85,6 +102,7 @@ _MAC_APPROVAL_QUERY = (
     "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
 )
+_MAC_COMBINED_QUERY = f"{_MAC_APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 _MAC_AX_TIMEOUT_MS = 20000
 _MAC_AX_MAX_ELEMENTS = 2000
 _AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"]+)"', re.MULTILINE)
@@ -141,6 +159,10 @@ def mac_app_approvals_enabled() -> bool:
     )
 
 
+def mac_app_restore_tab_enabled() -> bool:
+    return os.environ.get("GEMINI_MAC_APP_RESTORE_TAB", "false").strip().lower() in {"true", "1", "yes", "on"}
+
+
 def _is_local_machine_card(native: list[Any]) -> bool:
     """Detect cards executed by the Mac Gemini.app local bridge rather than cloud MCP."""
     for idx in (1, 2):
@@ -163,6 +185,7 @@ class PendingWebTaskCard:
     summary: TaskPendingApproval
     delete_title: str | None = None
     local_machine: bool = False
+    model_id: str | None = None
 
 
 def _delete_rules() -> frozenset[tuple[str, str]]:
@@ -251,7 +274,13 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     local_machine = _is_local_machine_card(native)
     auto_enabled = web_task_approvals_enabled()
     if local_machine:
-        notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
+        if mac_app_approvals_enabled():
+            notice = TaskPendingApproval("local_machine", "Approve in Mac Gemini app", "local_app_required", url)
+        else:
+            state_label = "auto_approval_available" if auto_enabled else "native_review_required"
+            notice = TaskPendingApproval(
+                "local_machine", "Auto-approve local machine confirmation card", state_label, url
+            )
     elif one_time_browser_option(confirmation) is not None:
         notice = TaskPendingApproval("browser", "Allow browser use for this step", "browser_grant_available", url)
     elif (len(native) > 2 and native[1] == "Google Tasks" and isinstance(native[2], str)
@@ -270,7 +299,26 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
     else:
         state_label = "auto_approval_available" if auto_enabled else "native_review_required"
         notice = TaskPendingApproval("confirmation", "Review the native approval card", state_label, url)
-    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine)
+    raw_model_id = payload.get("model_id")
+    model_id = raw_model_id.strip() if isinstance(raw_model_id, str) and raw_model_id.strip() else None
+    return PendingWebTaskCard(chat_id, rid, candidate[0], confirmation, notice, delete_title, local_machine, model_id)
+
+
+def _resolve_approval_model(client: Any, model_id: str | None) -> tuple[Any, str]:
+    """Preserve the conversation's observed model_id so approvals never downgrade neon/carbon/auto to hydrogen."""
+    if model_id:
+        registry = getattr(client, "_model_registry", None)
+        if isinstance(registry, dict):
+            matched = registry.get(model_id)
+            if matched is None:
+                for entry in registry.values():
+                    if getattr(entry, "model_id", None) == model_id:
+                        matched = entry
+                        break
+            if matched is not None:
+                family = model_policy_family(matched)
+                return matched, ("unspecified" if family == "auto" else "task")
+    return "hydrogen", "task"
 
 
 async def _approve_web_task_browser(client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard) -> None:
@@ -290,16 +338,28 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         return
     reply = next(item for item in card.confirmation["input_card"]["replies"]
                  if item["input_option_id"] == option["input_option_id"])
+    effective_model_id = card.model_id
+    if effective_model_id is None:
+        try:
+            recent_turns = await fetch_recent_task_turns(client, chat_id, limit=4)
+            for turn in recent_turns:
+                mid = turn.get("model_id") if isinstance(turn, dict) else None
+                if isinstance(mid, str) and mid.strip():
+                    effective_model_id = mid.strip()
+                    break
+        except Exception:
+            pass
+    approval_model, policy_purpose = _resolve_approval_model(client, effective_model_id)
     verified = False
     try:
         with (client.task_generation_scope(chat_id, action_choice_id=reply["action_choice_id"]),
-              mutation_scope(owner=owner), model_policy_scope("task", allow_fallback=False)):
+              mutation_scope(owner=owner), model_policy_scope(policy_purpose, allow_fallback=False)):
             if current_account_key() != owner:
                 return
             try:
                 await await_before_deadline(
                     client.generate_content(
-                        prompt=option["prompt"], model="hydrogen", chat=client.start_chat(metadata=list(identity)), timeout=0,
+                        prompt=option["prompt"], model=approval_model, chat=client.start_chat(metadata=list(identity)), timeout=0,
                     ),
                     timeout=_APPROVAL_DISPATCH_TIMEOUT_SECONDS,
                 )
@@ -308,18 +368,25 @@ async def _approve_web_task_browser(client: Any, store: OperationStore, owner: s
         if current_account_key() != owner:
             return
         observed = await fetch_task_progress_turn(client, chat_id)
-        verified = (current_account_key() == owner and isinstance(observed, dict)
-                    and observed.get("chat_id") == chat_id and observed.get("latest_verified") is True
-                    and isinstance(observed.get("response_id"), str)
-                    and observed.get("response_id") != card.response_id)
+        verified = (
+            current_account_key() == owner
+            and isinstance(observed, dict)
+            and observed.get("chat_id") == chat_id
+            and observed.get("latest_verified") is True
+            and (
+                (isinstance(observed.get("response_id"), str) and observed.get("response_id") != card.response_id)
+                or observed.get("upstream_status") in {2, 3}
+            )
+        )
     finally:
         # A timeout, cancellation or crash never causes an automatic resend.
         store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
         logger.info(
-            "Web Task auto-approved chat_id=%s response_id=%s option=%s verified=%s",
+            "Web Task auto-approved chat_id=%s response_id=%s option=%s model=%s verified=%s",
             chat_id,
             card.response_id,
             option["prompt"],
+            getattr(approval_model, "model_name", approval_model),
             verified,
         )
 
@@ -474,7 +541,10 @@ async def _run_cua_tool(tool: str, payload: dict[str, Any], *, timeout: float = 
         except (asyncio.TimeoutError, TimeoutError):
             native_res = None
         if isinstance(native_res, dict):
-            return native_res
+            if tool == "list_windows" and not native_res.get("windows") and pref == "auto" and _cua_driver_bin():
+                pass
+            else:
+                return native_res
         if pref == "native":
             return None
 
@@ -614,6 +684,18 @@ async def _approve_mac_gemini_app_card(
     """On-demand background AXPress in Mac Gemini.app only when a local-machine card is pending."""
     if not mac_app_approvals_enabled() or current_account_key() != owner:
         return False
+    identity = (card.chat_id, card.response_id, card.candidate_id)
+    retry_entry = _MAC_UNVERIFIED_RETRIES.get(identity)
+    if retry_entry is not None and time.monotonic() < retry_entry[1]:
+        return False
+
+    async with _mac_app_ax_lock():
+        return await _approve_mac_gemini_app_card_locked(client, store, owner, card)
+
+
+async def _approve_mac_gemini_app_card_locked(
+    client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
+) -> bool:
     listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION})
     windows = listed.get("windows") if isinstance(listed, dict) else None
     if not isinstance(windows, list):
@@ -630,26 +712,59 @@ async def _approve_mac_gemini_app_card(
             continue
 
         switched_from: str | None = None
-        found = await _query_mac_approval_button(pid, wid)
+        state = await _run_cua_tool(
+            "get_window_state",
+            {
+                "pid": pid,
+                "window_id": wid,
+                "include_screenshot": False,
+                "timeout_ms": _MAC_AX_TIMEOUT_MS,
+                "max_elements": _MAC_AX_MAX_ELEMENTS,
+                "query": _MAC_COMBINED_QUERY,
+                "session": _CUA_SESSION,
+            },
+            timeout=25.0,
+        )
+        snap = state.get("snapshot_id") if isinstance(state, dict) else None
+        tree = state.get("tree_markdown") if isinstance(state, dict) else None
+        orig_title = _extract_window_conversation_title(tree) if isinstance(tree, str) else None
+        sidebar_rows = _parse_sidebar_conversations(tree) if isinstance(tree, str) else []
+        visible_button = (
+            _find_mac_app_approval_button(tree, snap)
+            if isinstance(snap, str) and isinstance(tree, str)
+            else None
+        )
+        matching_sidebar = [(r, cid, lbl) for r, cid, lbl in sidebar_rows if cid == card.chat_id]
+        card_in_sidebar_but_not_current = bool(
+            matching_sidebar
+            and orig_title
+            and not any(orig_title in lbl for _, _, lbl in matching_sidebar)
+        )
+        found = None if card_in_sidebar_but_not_current else visible_button
+
         if not found and not await _mac_gemini_app_is_frontmost(pid):
-            sidebar = await _run_cua_tool(
-                "get_window_state",
-                {
-                    "pid": pid,
-                    "window_id": wid,
-                    "include_screenshot": False,
-                    "timeout_ms": 10000,
-                    "max_elements": 1500,
-                    "query": f"{card.chat_id}|需要注意|needs attention",
-                    "session": _CUA_SESSION,
-                },
-                timeout=15.0,
-            )
-            sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
-            sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
-            if isinstance(sb_snap, str) and isinstance(sb_tree, str):
-                orig_title = _extract_window_conversation_title(sb_tree)
-                rows = _parse_sidebar_conversations(sb_tree)
+            sb_snap: str | None = snap if sidebar_rows and isinstance(snap, str) else None
+            rows = sidebar_rows
+            if not rows:
+                sidebar = await _run_cua_tool(
+                    "get_window_state",
+                    {
+                        "pid": pid,
+                        "window_id": wid,
+                        "include_screenshot": False,
+                        "timeout_ms": 10000,
+                        "max_elements": 1500,
+                        "query": f"{card.chat_id}|需要注意|needs attention",
+                        "session": _CUA_SESSION,
+                    },
+                    timeout=15.0,
+                )
+                sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
+                sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
+                if isinstance(sb_snap, str) and isinstance(sb_tree, str):
+                    orig_title = orig_title or _extract_window_conversation_title(sb_tree)
+                    rows = _parse_sidebar_conversations(sb_tree)
+            if isinstance(sb_snap, str) and rows:
                 # Prefer exact chat_id match; fall back to sidebar '需要注意' rows (subagent cards
                 # surface under their parent conversation in Mac Gemini.app's sidebar).
                 exact = [(r, cid) for r, cid, _ in rows if cid == card.chat_id]
@@ -699,7 +814,7 @@ async def _approve_mac_gemini_app_card(
                         continue
                     if switched_from is None:
                         switched_from = orig_title
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(0.8)
                     found = await _query_mac_approval_button(pid, wid)
                     if found:
                         break
@@ -717,6 +832,7 @@ async def _approve_mac_gemini_app_card(
 
             claimed = True
             verified = False
+            latest_turn: Any = None
             try:
                 clicked = await _run_cua_tool(
                     "click",
@@ -727,20 +843,45 @@ async def _approve_mac_gemini_app_card(
                     store.release_unmatched_web_task_approval(owner, *identity)
                     claimed = False
                     return False
-                for delay in (1, 3):
+                for delay in (0.6, 1.8):
                     await asyncio.sleep(delay)
                     if current_account_key() != owner:
                         return True
                     latest_turn = await fetch_task_progress_turn(client, card.chat_id)
                     if (isinstance(latest_turn, dict) and latest_turn.get("chat_id") == card.chat_id
                             and latest_turn.get("latest_verified") is True
-                            and isinstance(latest_turn.get("response_id"), str)
-                            and latest_turn["response_id"] != card.response_id):
+                            and (
+                                (isinstance(latest_turn.get("response_id"), str)
+                                 and latest_turn["response_id"] != card.response_id)
+                                or latest_turn.get("upstream_status") in {2, 3}
+                            )):
                         verified = True
                         break
+                if not verified and pending_web_task_card(latest_turn) == card:
+                    attempts = _MAC_UNVERIFIED_RETRIES.get(identity, (0, 0.0))[0] + 1
+                    if attempts < _MAC_MAX_UNVERIFIED_RETRIES:
+                        if len(_MAC_UNVERIFIED_RETRIES) > 128:
+                            _MAC_UNVERIFIED_RETRIES.clear()
+                        _MAC_UNVERIFIED_RETRIES[identity] = (
+                            attempts,
+                            time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS,
+                        )
+                        store.release_unmatched_web_task_approval(owner, *identity)
+                        claimed = False
+                        logger.warning(
+                            "Mac Gemini.app local card click unverified; releasing claim for retry "
+                            "attempt=%d/%d chat_id=%s response_id=%s",
+                            attempts,
+                            _MAC_MAX_UNVERIFIED_RETRIES,
+                            card.chat_id,
+                            card.response_id,
+                        )
+                        return False
+                _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                 return True
             finally:
                 if claimed:
+                    _MAC_UNVERIFIED_RETRIES.pop(identity, None)
                     store.finish_web_task_approval(owner, *identity, continuation_verified=verified)
                     logger.info(
                         "Mac Gemini.app local card auto-approved chat_id=%s response_id=%s button=%s verified=%s",
@@ -750,7 +891,7 @@ async def _approve_mac_gemini_app_card(
                         verified,
                     )
         finally:
-            if switched_from and not await _mac_gemini_app_is_frontmost(pid):
+            if switched_from and mac_app_restore_tab_enabled() and not await _mac_gemini_app_is_frontmost(pid):
                 restore = await _run_cua_tool(
                     "get_window_state",
                     {
@@ -911,7 +1052,7 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
                                 sub_label,
                             )
         finally:
-            if switched_from and not await _mac_gemini_app_is_frontmost(pid):
+            if switched_from and mac_app_restore_tab_enabled() and not await _mac_gemini_app_is_frontmost(pid):
                 restore = await _run_cua_tool(
                     "get_window_state",
                     {
@@ -980,11 +1121,49 @@ def extract_subagent_task_ids(turns: list[dict[str, Any]], *, parent_chat_id: st
 class WebTaskApprovalWatcher:
     """Bounded Task discovery, with one page per maintenance pass."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, background_mac_approvals: bool = False) -> None:
         self.owner: str | None = None
         self.page_token: str | None = None
         self.last_scan_summary: dict[str, Any] = {}
         self._scanned_completed_cids: set[str] = set()
+        self._background_mac_approvals = background_mac_approvals
+        self._inflight_mac_cards: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
+
+    def has_inflight_mac_approvals(self) -> bool:
+        return any(not task.done() for task in self._inflight_mac_cards.values())
+
+    def cancel_inflight_mac_approvals(self) -> None:
+        for task in list(self._inflight_mac_cards.values()):
+            if not task.done():
+                task.cancel()
+        self._inflight_mac_cards.clear()
+
+    def _schedule_mac_approval(
+        self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
+    ) -> str:
+        identity = (card.chat_id, card.response_id, card.candidate_id)
+        existing = self._inflight_mac_cards.get(identity)
+        if existing is not None and not existing.done():
+            return "skipped"
+
+        task = asyncio.create_task(_approve_mac_gemini_app_card(client, store, owner, card))
+        self._inflight_mac_cards[identity] = task
+
+        def _cleanup(done: asyncio.Task[bool]) -> None:
+            if self._inflight_mac_cards.get(identity) is done:
+                self._inflight_mac_cards.pop(identity, None)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                logger.warning(
+                    "Background Mac Gemini.app approval failed chat_id=%s error_type=%s",
+                    card.chat_id,
+                    type(exc).__name__,
+                )
+
+        task.add_done_callback(_cleanup)
+        return "approved"
 
     async def _process_task_chat(
         self,
@@ -999,7 +1178,9 @@ class WebTaskApprovalWatcher:
             card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
-            if card.local_machine:
+            if card.local_machine and mac_app_approvals_enabled():
+                if self._background_mac_approvals:
+                    return self._schedule_mac_approval(client, store, owner, card)
                 approved = await _approve_mac_gemini_app_card(client, store, owner, card)
                 return "approved" if approved else "skipped"
             if card.summary.kind == "google_tasks_delete" and configured_chats:
@@ -1041,23 +1222,45 @@ class WebTaskApprovalWatcher:
         parents_scanned = 0
         completed_parents_scanned = 0
 
+        pending_top_cids: list[str] = []
         for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
             chat_id = task["chat_id"]
             if task.get("upstream_status") != TASK_STATUS_INPUT_REQUIRED:
                 continue
+            if chat_id in processed_cids:
+                continue
             processed_cids.add(chat_id)
-            outcome = await self._process_task_chat(client, store, owner, chat_id, configured_chats)
-            if outcome == "approved":
-                approved.append(chat_id)
-            elif outcome == "error":
-                errors.append(chat_id)
+            pending_top_cids.append(chat_id)
 
+        if len(pending_top_cids) == 1:
+            cid = pending_top_cids[0]
+            outcome = await self._process_task_chat(client, store, owner, cid, configured_chats)
+            if outcome == "approved":
+                approved.append(cid)
+            elif outcome == "error":
+                errors.append(cid)
+        elif len(pending_top_cids) > 1:
+            sem = asyncio.Semaphore(4)
+
+            async def _run_one(cid: str) -> tuple[str, str]:
+                async with sem:
+                    if not web_task_approvals_enabled() or current_account_key() != owner:
+                        return cid, "skipped"
+                    return cid, await self._process_task_chat(client, store, owner, cid, configured_chats)
+
+            for cid, outcome in await asyncio.gather(*(_run_one(c) for c in pending_top_cids)):
+                if outcome == "approved":
+                    approved.append(cid)
+                elif outcome == "error":
+                    errors.append(cid)
+
+        parent_targets: list[tuple[str, int]] = []
         for task in items:
             if not web_task_approvals_enabled() or current_account_key() != owner:
                 break
-            if parents_scanned >= _SUBAGENT_PARENT_SCAN_LIMIT:
+            if len(parent_targets) >= _SUBAGENT_PARENT_SCAN_LIMIT:
                 break
             parent_cid = task.get("chat_id")
             status = task.get("upstream_status")
@@ -1069,11 +1272,37 @@ class WebTaskApprovalWatcher:
                 completed_parents_scanned += 1
                 if active_tasks == 0 and parent_cid in self._scanned_completed_cids:
                     continue
-            parents_scanned += 1
+            parent_targets.append((parent_cid, status))
+
+        parents_scanned = len(parent_targets)
+        fetched_parent_turns: list[tuple[str, int, list[dict[str, Any]]]] = []
+        if len(parent_targets) == 1:
+            parent_cid, status = parent_targets[0]
             try:
                 turns = await fetch_recent_task_turns(client, parent_cid, limit=8)
+                fetched_parent_turns.append((parent_cid, status, turns))
             except Exception:
-                continue
+                pass
+        elif len(parent_targets) > 1:
+            turn_sem = asyncio.Semaphore(4)
+
+            async def _fetch_parent(parent_cid: str, status: int) -> tuple[str, int, list[dict[str, Any]] | None]:
+                async with turn_sem:
+                    if not web_task_approvals_enabled() or current_account_key() != owner:
+                        return parent_cid, status, None
+                    try:
+                        return parent_cid, status, await fetch_recent_task_turns(client, parent_cid, limit=8)
+                    except Exception:
+                        return parent_cid, status, None
+
+            for parent_cid, status, maybe_turns in await asyncio.gather(
+                *(_fetch_parent(pcid, st) for pcid, st in parent_targets)
+            ):
+                if maybe_turns is not None:
+                    fetched_parent_turns.append((parent_cid, status, maybe_turns))
+
+        pending_sub_cids: list[str] = []
+        for parent_cid, status, turns in fetched_parent_turns:
             if status == 3:
                 self._scanned_completed_cids.add(parent_cid)
                 if len(self._scanned_completed_cids) > 128:
@@ -1087,11 +1316,29 @@ class WebTaskApprovalWatcher:
                     continue
                 processed_cids.add(sub_cid)
                 subagents_discovered.append(sub_cid)
-                outcome = await self._process_task_chat(client, store, owner, sub_cid, configured_chats)
+                pending_sub_cids.append(sub_cid)
+
+        if len(pending_sub_cids) == 1:
+            sub_cid = pending_sub_cids[0]
+            outcome = await self._process_task_chat(client, store, owner, sub_cid, configured_chats)
+            if outcome == "approved":
+                approved.append(sub_cid)
+            elif outcome == "error":
+                errors.append(sub_cid)
+        elif len(pending_sub_cids) > 1:
+            sub_sem = asyncio.Semaphore(4)
+
+            async def _run_sub(scid: str) -> tuple[str, str]:
+                async with sub_sem:
+                    if not web_task_approvals_enabled() or current_account_key() != owner:
+                        return scid, "skipped"
+                    return scid, await self._process_task_chat(client, store, owner, scid, configured_chats)
+
+            for scid, outcome in await asyncio.gather(*(_run_sub(c) for c in pending_sub_cids)):
                 if outcome == "approved":
-                    approved.append(sub_cid)
+                    approved.append(scid)
                 elif outcome == "error":
-                    errors.append(sub_cid)
+                    errors.append(scid)
 
         self.last_scan_summary = {
             "enabled": True,
@@ -1107,11 +1354,12 @@ async def watch_web_task_approvals() -> None:
     from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
     from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
 
-    watcher = WebTaskApprovalWatcher()
+    watcher = WebTaskApprovalWatcher(background_mac_approvals=True)
     consecutive_failures = 0
     consecutive_rate_limits = 0
     gateway_absent_checks = 0
-    while web_task_approvals_enabled():
+    try:
+      while web_task_approvals_enabled():
         if _YIELD_TO_LOCAL_GATEWAY.get():
             if local_gateway_running():
                 gateway_absent_checks = 0
@@ -1122,6 +1370,7 @@ async def watch_web_task_approvals() -> None:
                 # Avoid a multi-MCP thundering herd during brief gateway restarts.
                 await asyncio.sleep(30.0)
                 continue
+        explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
         sleep_seconds = _approval_poll_seconds()
         try:
             await await_before_deadline(initialize_client(), timeout=60)
@@ -1133,10 +1382,17 @@ async def watch_web_task_approvals() -> None:
             consecutive_rate_limits = 0
             summary = watcher.last_scan_summary
             if (
+                not explicit_poll
+                and isinstance(summary, dict)
+                and (summary.get("approved") or watcher.has_inflight_mac_approvals())
+            ):
+                sleep_seconds = min(sleep_seconds, _ACTIVE_BURST_APPROVAL_POLL_SECONDS)
+            elif (
                 isinstance(summary, dict)
                 and summary.get("active_tasks") == 0
                 and not summary.get("approved")
                 and not summary.get("errors")
+                and not watcher.has_inflight_mac_approvals()
             ):
                 sleep_seconds = max(sleep_seconds, _IDLE_APPROVAL_POLL_SECONDS)
         except asyncio.CancelledError:
@@ -1169,7 +1425,10 @@ async def watch_web_task_approvals() -> None:
                 )
                 is_tcc_stale = (
                     isinstance(error, ClientAuthenticationRequired)
-                    and getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                    and (
+                        getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                        or getattr(error, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
+                    )
                 )
                 is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                 active_busy = _has_active_gateway_requests()
@@ -1204,19 +1463,33 @@ async def watch_web_task_approvals() -> None:
                             "Web Task approval client recovery failed error_type=%s",
                             type(recover_error).__name__,
                         )
+                mac_approved = 0
                 if is_auth_error and mac_app_approvals_enabled():
                     try:
-                        await await_before_deadline(
-                            _approve_mac_gemini_app_unauthenticated_fallback(),
-                            timeout=60,
+                        mac_approved = int(
+                            await await_before_deadline(
+                                _approve_mac_gemini_app_unauthenticated_fallback(),
+                                timeout=60,
+                            )
+                            or 0
                         )
                     except Exception as mac_error:
                         logger.warning(
                             "Mac Gemini.app auth-fallback approval failed error_type=%s",
                             type(mac_error).__name__,
                         )
-                sleep_seconds = min(
-                    sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
-                    _WATCHER_MAX_BACKOFF_SECONDS,
-                )
+                if mac_approved > 0:
+                    sleep_seconds = _approval_poll_seconds()
+                elif is_auth_error and mac_app_approvals_enabled():
+                    sleep_seconds = min(
+                        sleep_seconds * (2 ** min(consecutive_failures - 1, 1)),
+                        10.0,
+                    )
+                else:
+                    sleep_seconds = min(
+                        sleep_seconds * (2 ** min(consecutive_failures - 1, 3)),
+                        _WATCHER_MAX_BACKOFF_SECONDS,
+                    )
         await asyncio.sleep(sleep_seconds)
+    finally:
+      watcher.cancel_inflight_mac_approvals()

@@ -552,15 +552,15 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     # 3-4) Transient WebContextUnavailable hiccups (failures 3-4) do not churn the shared client;
     # 5) Persistent WebContextUnavailable (failures==5) triggers transport-only recovery;
     # 6) ClientRateLimited backs off without resetting the client;
-    # 7) Success resets backoff back to default 5.0s.
+    # 7) Success resets backoff back to default 3.0s.
     assert recover_calls == [False, False]
-    assert sleeps[0] == 5.0
-    assert sleeps[1] == 10.0
-    assert sleeps[2] == 20.0
-    assert sleeps[3] == 30.0
-    assert sleeps[4] == 30.0
+    assert sleeps[0] == 3.0
+    assert sleeps[1] == 6.0
+    assert sleeps[2] == 12.0
+    assert sleeps[3] == 24.0
+    assert sleeps[4] == 24.0
     assert sleeps[5] == 12.0
-    assert sleeps[6] == 5.0
+    assert sleeps[6] == 3.0
 
 
 def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cookies(monkeypatch):
@@ -694,6 +694,7 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
     monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
     monkeypatch.delenv(_RULE_ENV, raising=False)
 
     native = [
@@ -948,6 +949,7 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_MAC_APP_RESTORE_TAB", "true")
     monkeypatch.setattr(approvals, "mac_app_approvals_enabled", lambda: True)
 
     native = [None] * 12
@@ -1169,7 +1171,7 @@ def test_web_watcher_idle_skips_repeat_completed_parent_scans_and_relaxes_cadenc
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
-    assert sleeps == [15.0]
+    assert sleeps == [8.0]
 
 
 def test_watch_web_task_approvals_runs_mac_app_fallback_when_web_auth_expires(monkeypatch):
@@ -1283,5 +1285,534 @@ def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_de
         approvals.register_active_request_probe(None)
     assert recover_calls == []
     assert mac_calls == 2
+
+
+def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "false")
+    monkeypatch.delenv(_RULE_ENV, raising=False)
+
+    assert approvals.mac_app_approvals_enabled() is False
+
+    native = [
+        None,
+        "Run run_script?",
+        "Allow Gemini to run run_script on your machine?",
+        None, None, None,
+        [["允许", [None, None, None, "允许"]]],
+        None,
+        [["取消", [None, None, None, "取消"]]],
+        1, None,
+        [["terminal", "Details", "{}"]],
+    ]
+    candidate = ["rc_web1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/9"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_web_local",
+        "response_id": "r_web1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    running_turn = {
+        "chat_id": "c_web_local",
+        "response_id": "r_web1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+    assert card.summary.state == "auto_approval_available"
+
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        return pending_turn if turn_reads <= 2 else running_turn
+
+    cua_called = False
+
+    async def fail_cua(*_a, **_kw):
+        nonlocal cua_called
+        cua_called = True
+        raise AssertionError("Mac AX must stay paused by default")
+
+    async def fake_page(_client, _limit, _token):
+        return {"items": [{"chat_id": "c_web_local", "upstream_status": 5}], "next_page_token": None}
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fail_cua)
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
+        start_chat=lambda metadata=None: metadata,
+        task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    assert cua_called is False
+    assert client.generate_content.await_count == 1
+    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
+    assert watcher_inst.last_scan_summary["approved"] == ["c_web_local"]
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
+
+def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+
+    async def fake_page(_client, _limit, _token):
+        return {
+            "items": [
+                {"chat_id": "c_p1", "upstream_status": 5},
+                {"chat_id": "c_p2", "upstream_status": 5},
+                {"chat_id": "c_p3", "upstream_status": 5},
+            ],
+            "next_page_token": None,
+        }
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def fake_process(self, _client, _store, _owner, chat_id, _configured):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.03)
+        in_flight -= 1
+        return "approved"
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "_process_task_chat", fake_process)
+
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(SimpleNamespace(), OperationStore(tmp_path / "operations.sqlite3")))
+
+    assert max_in_flight == 3
+    assert watcher_inst.last_scan_summary["approved"] == ["c_p1", "c_p2", "c_p3"]
+
+
+def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cross_chat_misclick(
+    tmp_path, monkeypatch
+):
+    from src.infrastructure.account_identity import current_account_key
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.delenv("GEMINI_TASK_MAC_APP_APPROVALS", raising=False)
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    approvals._MAC_UNVERIFIED_RETRIES.clear()
+
+    assert approvals.mac_app_approvals_enabled() is True
+
+    native = [None] * 12
+    native[1] = "Run blender_execute_python?"
+    native[2] = "Allow Gemini to run blender_execute_python on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_tabA", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/10"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_chat_A",
+        "response_id": "r_tabA1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_chat_A",
+        "response_id": "r_tabA2",
+        "candidate": ["rc_tabA2", ["done"]],
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+
+    active_tab = {"chat": "c_chat_B"}
+    state_calls: list[str] = []
+    clicks: list[str] = []
+    turn_reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal turn_reads
+        turn_reads += 1
+        return pending_turn if turn_reads == 1 else continued_turn
+
+    async def fast_sleep(_sec):
+        return None
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "list_apps":
+            return {"apps": [{"pid": 25526, "name": "Gemini", "active": False}]}
+        if tool == "get_window_state":
+            q = str(payload.get("query") or "")
+            state_calls.append(q)
+            if active_tab["chat"] == "c_chat_B":
+                # Chat B is open and ALSO has an Allow button on screen; watcher must NOT click B's button!
+                return {
+                    "snapshot_id": "s_comb",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - 任务B" [actions=[raise]]\n'
+                        '  - [10] AXButton (“任务B”，需要注意) [id=sidebar.conversation.c_chat_B actions=[press]]\n'
+                        '  - [11] AXButton (“任务A”，需要注意) [id=sidebar.conversation.c_chat_A actions=[press]]\n'
+                        '  - [90] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                        '  - [91] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                    ),
+                }
+            if q == "任务B":
+                return {
+                    "snapshot_id": "s_rest",
+                    "tree_markdown": (
+                        '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                        '  - [10] AXButton (“任务B”，进行中) [id=sidebar.conversation.c_chat_B actions=[press]]'
+                    ),
+                }
+            return {
+                "snapshot_id": "s_chatA",
+                "tree_markdown": (
+                    '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                    '  - [50] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                    '  - [51] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                ),
+            }
+        if tool == "click":
+            tok = str(payload.get("element_token"))
+            clicks.append(tok)
+            if tok == "s_comb:11":
+                active_tab["chat"] = "c_chat_A"
+            elif tok == "s_rest:10":
+                active_tab["chat"] = "c_chat_B"
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    owner = current_account_key()
+    assert owner
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is True
+    # Must NEVER click chat B's button (s_comb:91); must switch directly using s_comb:11 in 1 walk, click s_chatA:51,
+    # and skip the extra background tab-restore walk by default (2 walks total instead of 3).
+    assert "s_comb:91" not in clicks
+    assert clicks == ["s_comb:11", "s_chatA:51"]
+    assert len(state_calls) == 2
+
+
+def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp_path, monkeypatch):
+    from src.infrastructure.account_identity import current_account_key
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    approvals._MAC_UNVERIFIED_RETRIES.clear()
+
+    native = [None] * 12
+    native[1] = "Run run_script?"
+    native[2] = "Allow Gemini to run run_script on your machine?"
+    native[6] = [["允许", [None, None, None, "允许"]]]
+    native[8] = [["取消", [None, None, None, "取消"]]]
+    candidate = ["rc_retry1", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    candidate[12][34] = [[["http://googleusercontent.com/action_card_content/11"], {"154": native}]]
+    pending_turn = {
+        "chat_id": "c_retry_mac",
+        "response_id": "r_retry1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    running_turn = {
+        "chat_id": "c_retry_mac",
+        "response_id": "r_retry1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 2,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.local_machine is True
+
+    attempt = {"n": 0}
+    clicks = 0
+
+    async def fake_turn(_client, _cid):
+        # Attempt 1: click fails to advance (still pending_turn). Attempt 2: transitions to status=2 (running).
+        return pending_turn if attempt["n"] == 1 else (pending_turn if clicks < 2 else running_turn)
+
+    async def fast_sleep(_sec):
+        return None
+
+    async def fake_cua(tool: str, payload: dict[str, object], *, timeout: float = 10.0):
+        nonlocal clicks
+        if tool == "list_windows":
+            return {"windows": [{"pid": 25526, "window_id": 7437, "layer": 0, "bounds": {"width": 1080}}]}
+        if tool == "get_window_state":
+            return {
+                "snapshot_id": f"s_{attempt['n']}",
+                "tree_markdown": (
+                    '- [0] AXWindow "Gemini - 重试任务" [actions=[raise]]\n'
+                    '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
+                    '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
+                ),
+            }
+        if tool == "click":
+            clicks += 1
+            return {"ok": True}
+        return None
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
+
+    owner = current_account_key()
+    assert owner
+    store = OperationStore(tmp_path / "operations.sqlite3")
+
+    # 1st attempt: unverified & still same card -> releases SQLite claim instead of permanent lockout!
+    attempt["n"] = 1
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is False
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == []
+
+    # Immediately blocked during cooldown
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is False
+    assert clicks == 1
+
+    # Expire cooldown -> 2nd attempt succeeds and records continuation_observed!
+    identity = (card.chat_id, card.response_id, card.candidate_id)
+    approvals._MAC_UNVERIFIED_RETRIES[identity] = (1, 0.0)
+    attempt["n"] = 2
+    assert asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card)) is True
+    assert clicks == 2
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+
+
+def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_hydrogen(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from src.infrastructure.rpc_parsers import parse_task_progress_turn
+    from src.services.model_policy import current_model_policy
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    # 1. Verify RPC parser extracts turn[2][4] model_id verbatim.
+    raw_turn = [
+        ["c_neon1", "r_neon1"],
+        ["c_neon1", "r_prev", "rc_prev"],
+        [["继续"], 2, None, 1, "797f3d0293f288ad", None, 40],
+        [[["rc_neon1", ["ok"]]]],
+    ]
+    parsed = parse_task_progress_turn([raw_turn])
+    assert parsed.ok and parsed.value is not None
+    assert parsed.value["model_id"] == "797f3d0293f288ad"
+
+    # 2. Verify _approve_web_task_browser passes the exact neon/auto AvailableModel (never "hydrogen").
+    neon_model = SimpleNamespace(
+        model_id="797f3d0293f288ad", model_name="gemini-neon", display_name="更深入的分析", aliases=()
+    )
+    auto_model = SimpleNamespace(
+        model_id="1d44b34bcaa1c04d", model_name="gemini-自动", display_name="自动", aliases=("auto",)
+    )
+
+    for cid, mid, expected_model, expected_purpose in (
+        ("c_neon_keep", "797f3d0293f288ad", neon_model, "task"),
+        ("c_auto_keep", "1d44b34bcaa1c04d", auto_model, "unspecified"),
+    ):
+        native = [None] * 12
+        native[1] = "GitHub MCP Server"
+        native[2] = "要允许 Gemini 使用“**Create branch**”吗？"
+        native[6] = [["始终允许", [None, None, None, "始终允许"]]]
+        native[7] = [["允许一次", [None, None, None, "允许一次"]]]
+        native[8] = [["不允许", [None, None, None, "不允许"]]]
+        candidate = [f"rc_{cid}", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+        candidate[12][34] = [[["http://googleusercontent.com/action_card_content/42"], {"154": native}]]
+        pending_turn = {
+            "chat_id": cid,
+            "response_id": f"r_{cid}_1",
+            "candidate": candidate,
+            "latest_verified": True,
+            "upstream_status": 5,
+            "model_id": mid,
+        }
+        continued_turn = {
+            "chat_id": cid,
+            "response_id": f"r_{cid}_2",
+            "candidate": [f"rc_{cid}_2", ["done"]],
+            "latest_verified": True,
+            "upstream_status": 2,
+            "model_id": mid,
+        }
+        reads = 0
+
+        async def fake_turn(_client, _chat_id, p=pending_turn, c=continued_turn):
+            nonlocal reads
+            reads += 1
+            return p if reads <= 2 else c
+
+        seen: list[tuple[object, str]] = []
+
+        async def fake_generate(*, prompt, model, chat, timeout=0):
+            seen.append((model, current_model_policy().purpose))
+            return SimpleNamespace(text="ok")
+
+        async def fake_page(_client, _limit, _token, chat_id=cid):
+            return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
+
+        async def fake_turns(_client, _cid, limit=8):
+            return []
+
+        monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+        monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+        monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+        client = SimpleNamespace(
+            _model_registry={
+                "797f3d0293f288ad": neon_model,
+                "1d44b34bcaa1c04d": auto_model,
+            },
+            generate_content=fake_generate,
+            start_chat=lambda metadata=None: metadata,
+            task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+        )
+        store = OperationStore(tmp_path / f"ops_{cid}.sqlite3")
+        watcher_inst = approvals.WebTaskApprovalWatcher()
+        asyncio.run(watcher_inst.scan(client, store))
+
+        assert seen == [(expected_model, expected_purpose)]
+        assert watcher_inst.last_scan_summary["approved"] == [cid]
+
+
+def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import time as _time
+
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+
+    mac_native = [None] * 12
+    mac_native[1] = "Run run_script?"
+    mac_native[2] = "Allow Gemini to run run_script on your machine?"
+    mac_native[6] = [["允许", [None, None, None, "允许"]]]
+    mac_native[8] = [["取消", [None, None, None, "取消"]]]
+    mac_cand = ["rc_mac_bg", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    mac_cand[12][34] = [[["http://googleusercontent.com/action_card_content/1"], {"154": mac_native}]]
+
+    web_native = [None] * 12
+    web_native[1] = "GitHub MCP Server"
+    web_native[2] = "要允许 Gemini 使用“**List PRs**”吗？"
+    web_native[6] = [["允许一次", [None, None, None, "允许一次"]]]
+    web_native[8] = [["不允许", [None, None, None, "不允许"]]]
+    web_cand = ["rc_web_fast", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
+    web_cand[12][34] = [[["http://googleusercontent.com/action_card_content/2"], {"154": web_native}]]
+
+    web_reads = 0
+
+    async def fake_turn(_client, cid):
+        nonlocal web_reads
+        if cid == "c_mac_slow":
+            return {
+                "chat_id": "c_mac_slow",
+                "response_id": "r_mac_slow",
+                "candidate": mac_cand,
+                "latest_verified": True,
+                "upstream_status": 5,
+            }
+        web_reads += 1
+        if web_reads <= 2:
+            return {
+                "chat_id": "c_web_fast",
+                "response_id": "r_web_fast_1",
+                "candidate": web_cand,
+                "latest_verified": True,
+                "upstream_status": 5,
+            }
+        return {
+            "chat_id": "c_web_fast",
+            "response_id": "r_web_fast_2",
+            "candidate": ["rc_web_fast_2", ["ok"]],
+            "latest_verified": True,
+            "upstream_status": 2,
+        }
+
+    mac_started = 0
+
+    async def slow_mac(_client, _store, _owner, _card):
+        nonlocal mac_started
+        mac_started += 1
+        await asyncio.sleep(0.35)
+        return True
+
+    async def fake_page(_client, _limit, _token):
+        return {
+            "items": [
+                {"chat_id": "c_mac_slow", "upstream_status": 5},
+                {"chat_id": "c_web_fast", "upstream_status": 5},
+            ],
+            "next_page_token": None,
+        }
+
+    async def fake_turns(_client, _cid, limit=8):
+        return []
+
+    monkeypatch.setattr(approvals, "_approve_mac_gemini_app_card", slow_mac)
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
+        start_chat=lambda metadata=None: metadata,
+        task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher(background_mac_approvals=True)
+
+    async def run():
+        t0 = _time.monotonic()
+        await watcher_inst.scan(client, store)
+        elapsed = _time.monotonic() - t0
+        # scan() must finish immediately without waiting for the 0.35s Mac AX task!
+        assert elapsed < 0.2
+        assert watcher_inst.has_inflight_mac_approvals() is True
+        # A 2nd scan while still in flight must NOT spawn a duplicate Mac task.
+        await watcher_inst.scan(client, store)
+        assert mac_started == 1
+        watcher_inst.cancel_inflight_mac_approvals()
+
+    asyncio.run(run())
+    assert client.generate_content.await_count == 1
+    assert "c_web_fast" in watcher_inst.last_scan_summary["approved"] or web_reads >= 3
+
+
 
 

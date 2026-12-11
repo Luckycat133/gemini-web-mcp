@@ -130,8 +130,16 @@ async def fetch_task_progress_turn(client: Any, chat_id: str, rid: str | None = 
     selected = [candidate for candidate in candidates if candidate[0] == candidate_id] if candidate_id else candidates
     if len(selected) != 1:
         raise WebContextUnavailable("The Task candidate is ambiguous or unavailable.")
-    return {'chat_id': chat_id, 'response_id': value['response_id'], 'candidate': selected[0],
-            'latest_verified': rid is None, 'upstream_status': task.get('upstream_status')}
+    turn_result: dict[str, Any] = {
+        'chat_id': chat_id,
+        'response_id': value['response_id'],
+        'candidate': selected[0],
+        'latest_verified': rid is None,
+        'upstream_status': task.get('upstream_status'),
+    }
+    if isinstance(value.get('model_id'), str) and value['model_id'].strip():
+        turn_result['model_id'] = value['model_id'].strip()
+    return turn_result
 
 
 async def fetch_recent_task_turns(client: Any, chat_id: str, limit: int = 8) -> list[dict[str, Any]]:

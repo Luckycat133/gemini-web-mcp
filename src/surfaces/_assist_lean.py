@@ -138,7 +138,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             return response
 
         if cleaned_inputs:
-            understand_result = await _understand_service.understand(
+            understand_result = await _assist_mod()._understand_service.understand(
                 UnderstandRequest(
                     task=prompt,
                     inputs=_normalize_understand_inputs(cleaned_inputs),

@@ -9,6 +9,57 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.10] - 2026-12-10
+
+### Fixed
+
+- Added a hard `45s` outer deadline (`GEMINI_CLIENT_INIT_TIMEOUT_SECONDS`, min `5s`) around `client.init()` in both `_initialize_generation()` and `_restore_browser_authentication()` (`src/client_manager.py`) so an upstream `status code 0` / stalled socket inside `gemini_webapi.client.init()` can never deadlock `_init_task`, block HTTP requests, stall `watch_web_task_approvals()`, or halt `cleanup_due_remote_chats()`.
+- Bounded `_cleanup_if_due()` in `_sweep_loop()` with a `30s` timeout (`src/http_api.py`) so overdue temporary/sticky chats cannot accumulate behind a stalled sweep.
+
+## [0.25.9] - 2026-12-08
+
+### Performance
+
+- Decoupled Web RPC Task approvals from Mac `Gemini.app` UI AX approvals in `watch_web_task_approvals()` (`src/services/web_task_approvals.py`): background Mac AX cards now execute asynchronously (deduplicated and lock-serialized) so Web/cloud confirmation cards approve immediately in 2–4 seconds instead of waiting behind 15–25s Mac AX walks.
+- Parallelized subagent parent turn fetches and subagent card dispatch (`Semaphore(4)`), reduced Web RPC dispatch wait to `6s`, sped up watcher polling (`2s` active burst / `3s` active / `8s` idle), shortened Mac AX post-click verification waits (`0.6s`/`1.8s`), and skipped redundant background tab-restore AX walks by default (`GEMINI_MAC_APP_RESTORE_TAB=false`, opt-in via `true`).
+
+## [0.25.8] - 2026-12-08
+
+### Fixed
+
+- Stopped Web RPC Task approvals (`_approve_web_task_browser`) from overwriting a conversation's selected model (e.g. `neon`, `carbon`, or `auto`) with hardcoded `"hydrogen"`: extracted the conversation's exact `model_id` from `turn[2][4]` in `src/infrastructure/rpc_parsers.py`, forwarded it through `fetch_task_progress_turn` (`src/services/web_context_transport.py`), and resolved the matching `AvailableModel` from `client._model_registry` in `src/services/web_task_approvals.py` before dispatching approval replies.
+
+## [0.25.7] - 2026-12-08
+
+### Fixed
+
+- Restored Mac `Gemini.app` local-machine approval as the default on macOS (`GEMINI_TASK_MAC_APP_APPROVALS` defaults back to `true`, opt-out via `false`) because macOS local-machine tool cards require Mac-side approval in `Gemini.app`, while keeping cloud/web cards on the fast concurrent Web RPC path.
+- Eliminated the 3 main Mac `Gemini.app` approval failure modes in `src/services/web_task_approvals.py`:
+  - Combined window-title, sidebar-row, and approval-button lookup into a single AX walk (`_MAC_COMBINED_QUERY`) and verified active-tab identity before clicking so multi-task windows never misclick another chat's `Allow` button.
+  - Released SQLite approval claims for bounded retry (up to 5 attempts with `8s` cooldown) when an AX click returns unverified and the exact same pending card is still active, eliminating permanent `dispatch_unverified` lockouts; also recognized `upstream_status` transitions to running/completed (`2`/`3`) as verified continuation and serialized concurrent Mac AX clicks via an event-loop lock.
+  - Fixed `_run_cua_tool("list_windows")` falling through to `cua-driver` when native `AXWindows` returns an empty list for off-Space `Gemini.app` windows, and raised `_WATCHER_SCAN_TIMEOUT_SECONDS` to `120s`.
+
+## [0.25.6] - 2026-12-08
+
+### Fixed
+
+- Fixed cross-platform Linux test ordering in `tests/test_web_task_approvals.py` (`test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app`) by setting `sys.platform = "darwin"` before asserting `local_app_required` when `GEMINI_TASK_MAC_APP_APPROVALS=true`.
+
+## [0.25.5] - 2026-12-08
+
+### Changed
+
+- Routed all Task confirmation cards (including `local_machine` cards) through the faster, zero-GUI Web RPC approval path (`_approve_web_task_browser`, falling back to Web DOM only when no RPC option exists) by default, and paused Mac `Gemini.app` UI Accessibility auto-approvals (`GEMINI_TASK_MAC_APP_APPROVALS` now defaults to `false`, opt-in only) to eliminate 40s+ AX tree timeouts, cross-chat misclicks, and focus interference.
+- Dispatched multiple concurrently pending Task approval cards in parallel (bounded concurrency of 4) in `WebTaskApprovalWatcher.scan()`, lowered per-card RPC dispatch wait to `12s`, treated `upstream_status` transitions to running/completed (`2`/`3`) as verified continuation, and exposed `mac_app_approvals_enabled` on `/health`.
+
+## [0.25.4] - 2026-12-08
+
+### Fixed
+
+- Enabled instant zero-restart gateway self-healing in `_restore_browser_authentication()` (`src/client_manager.py`): when macOS `launchd` TCC blocks Chrome cookie reads (`BROWSER_COOKIE_ACCESS_DENIED`), short-circuit unchanged stale cache hashes (zero repeated Chrome/Google probes) and immediately reload fresher on-disk `.cli_browser_session.json` cookies written by `gemini-web-cli refresh-cookies` or any interactive CLI/MCP call.
+- Kept Mac `Gemini.app` auth-fallback approval polling responsive (`5s` when actively approving cards, `10s` max idle backoff instead of `30s`) in `src/services/web_task_approvals.py`, and silenced benign macOS Keychain `rc=44` (`errSecItemNotFound`) warnings for uninstalled browsers in `src/cookie_manager.py`.
+- Updated `gemini-web-mcp` and `gemini-assist` Skills to instruct agents to autonomously run `gemini-web-cli refresh-cookies` and retry once on `401` / `AUTH_REQUIRED` / `UNAUTHENTICATED` / `BROWSER_COOKIE_ACCESS_DENIED`.
+
 ## [0.25.3] - 2026-12-07
 
 ### Fixed

@@ -20,7 +20,7 @@ CI_WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
 LIVE_CANARY_WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "live-canary.yml"
 SKILLS_REF_SHA = "38a2ff82958afee88dadf4831509e6f7e9d8ef4e"
-SETUP_UV_SHA = "20cfd1bf945f4377ade1205e4dbc17946fc9a30d"
+SETUP_UV_SHA = "36300bab3f61b84e19f32b6bd26b7897f3c7e951"
 SKILLS_CLI_VERSION = "1.5.21"
 
 
@@ -109,6 +109,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_task_browser_turn.py",
         "tests/test_task_browser_retries.py",
         "tests/test_task_account_lifecycle.py",
+        "tests/test_task_owned_cleanup.py",
         "tests/test_task_delete_readback.py",
         "tests/test_task_browser_transport.py",
         "tests/test_task_browser_tools.py",

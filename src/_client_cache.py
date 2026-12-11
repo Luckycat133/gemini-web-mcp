@@ -106,7 +106,7 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
 
 
 def _verified_browser_session_cache_signature() -> Optional[str]:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _client_mgr_mod()._verified_browser_session_cache_path()
     if cache_path is None:
         return None
     try:
@@ -119,7 +119,7 @@ def _verified_browser_session_cache_signature() -> Optional[str]:
 
 
 def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Optional[tuple[Dict[str, str], str]]:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _client_mgr_mod()._verified_browser_session_cache_path()
     if cache_path is None or not cache_path.is_file():
         return None
     try:
@@ -158,7 +158,7 @@ def _load_verified_browser_session_cache(*, allow_stale: bool = False) -> Option
 
 
 def _save_verified_browser_session_cache(cookies: Dict[str, str], source: str) -> None:
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _client_mgr_mod()._verified_browser_session_cache_path()
     if cache_path is None or not source.startswith("browser_") or not cookies.get("__Secure-1PSID"):
         return
     try:
@@ -181,7 +181,7 @@ def _save_verified_browser_session_cache(cookies: Dict[str, str], source: str) -
 
 def invalidate_verified_browser_session_cache() -> None:
     """Remove any cached verified browser session when cookies become unauthenticated."""
-    cache_path = _verified_browser_session_cache_path()
+    cache_path = _client_mgr_mod()._verified_browser_session_cache_path()
     if cache_path is not None:
         with suppress(OSError):
             cache_path.unlink()
@@ -190,7 +190,7 @@ def invalidate_verified_browser_session_cache() -> None:
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
     if force and not preserve_verified_session_cache:
-        invalidate_verified_browser_session_cache()
+        _client_mgr_mod().invalidate_verified_browser_session_cache()
     if not _client_mgr_mod().COOKIE_MANAGER_AVAILABLE:
         return
     if not force:

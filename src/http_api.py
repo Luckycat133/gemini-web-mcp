@@ -51,6 +51,7 @@ from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
 from .services.web_context_transport import delete_task_metadata
 from .services.web_task_approvals import (
+    mac_app_approvals_enabled,
     mac_app_ax_backend_status,
     register_active_request_probe,
     watch_web_task_approvals,
@@ -1044,6 +1045,7 @@ def create_app() -> Starlette:
             "client_initialized": bool(client is not None and getattr(client, "_running", False)),
             "auth_status": auth_snap["auth_status"],
             "auth_reason": auth_snap["auth_reason"],
+            "mac_app_approvals_enabled": mac_app_approvals_enabled(),
             "mac_app_ax_backend": mac_app_ax_backend_status(),
             "temporary_chat": summary["temporary_chat"],
             "process_session_models": summary["process_session_models"],
@@ -1608,7 +1610,7 @@ def create_app() -> Starlette:
     async def _cleanup_if_due() -> None:
         pending = list_pending_remote_chat_cleanup()
         if any(item["delete_at"] <= time.time() for item in pending.values()):
-            await cleanup_due_remote_chats()
+            await asyncio.wait_for(cleanup_due_remote_chats(), timeout=30.0)
 
     async def _sweep_loop(interval: float) -> None:
         await asyncio.sleep(min(5.0, interval))
