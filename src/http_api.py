@@ -1139,6 +1139,7 @@ def _queue_timeout() -> float:
 
 def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, str, str, dict[str, str]]:
     """Map exceptions to cloud-compatible HTTP status, error type, message, and headers."""
+    retry_headers = {"x-should-retry": "false"} if isinstance(err, ProcessSessionUncertainError) else {}
     if isinstance(err, _GatewayOverloadedError):
         status = 529 if anthropic else 429
         err_type = "overloaded_error" if anthropic else "rate_limit_error"
@@ -1148,7 +1149,7 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
     if isinstance(err, _ChatUpstreamError) and err.completed_failure:
         return 502, "api_error", str(err), {"x-should-retry": "false"}
     if is_generation_failure_reply(str(err)):
-        return 502, "api_error", str(err), {}
+        return 502, "api_error", str(err), retry_headers
     raw_upstream = isinstance(err, (_ChatUpstreamError, ProcessSessionUncertainError, ProcessSessionAttachmentError))
     original_error = err.original_error if isinstance(err, _ChatUpstreamError) else None
     classified = classify_exception(original_error or err)
@@ -1159,13 +1160,13 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
                 "Gemini Web cookies expired and this background gateway cannot read Chrome directly "
                 "(macOS TCC/Keychain). Run 'gemini-web-cli refresh-cookies'; authorized browser integrations can use 'refresh-cookies --stdin'."
             )
-        return 401, "authentication_error", msg, {}
+        return 401, "authentication_error", msg, retry_headers
     if classified.error and classified.error.code == DomainErrorCode.RATE_LIMITED:
         retry_after = getattr(original_error or err, "retry_after_seconds", None)
         wait = int(retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else 30
-        return 429, "rate_limit_error", str(err) if raw_upstream else classified.error.message, {"Retry-After": str(wait)}
+        return 429, "rate_limit_error", str(err) if raw_upstream else classified.error.message, {**retry_headers, "Retry-After": str(wait)}
     msg = str(err) if raw_upstream else (classified.error.message if classified.error else str(err))
-    return 502, "api_error", msg, {}
+    return 502, "api_error", msg, retry_headers
 
 
 def _api_error_status_and_message(err: Exception) -> tuple[int, str]:

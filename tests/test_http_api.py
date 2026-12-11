@@ -916,6 +916,16 @@ def test_native_chat_error_preserves_upstream_quota_retry_after(anthropic):
     assert message == str(original) and headers == {"Retry-After": "123"}
 
 
+@pytest.mark.parametrize("anthropic", [False, True])
+def test_uncertain_accepted_chat_error_instructs_clients_not_to_retry(anthropic):
+    from src.services.process_session_transport import ProcessSessionUncertainError
+
+    error = ProcessSessionUncertainError("processSession GET stream failed (HTTP 400)")
+    status, kind, message, headers = http_api._api_error_response_parts(error, anthropic=anthropic)
+    assert (status, kind, message) == (502, "api_error", str(error))
+    assert headers == {"x-should-retry": "false"}
+
+
 def test_sdk_timeout_retry_does_not_retry_a_completed_canned_failure(monkeypatch, tmp_path):
     from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
 
@@ -1575,6 +1585,8 @@ def test_uncertain_native_turn_is_retained_and_client_retry_cannot_redispatch(mo
         retry = tc.post("/v1/messages", json=payload)
     assert first.status_code >= 400 and retry.status_code >= 400
     assert first.json()["error"]["type"] == retry.json()["error"]["type"] == "api_error"
+    assert first.headers["x-should-retry"] == retry.headers["x-should-retry"] == "false"
+    assert first.json()["error"]["message"] == retry.json()["error"]["message"] == "original response unavailable"
     assert len(calls) == 1
     legacy.assert_not_called()
     deleted.assert_not_called()

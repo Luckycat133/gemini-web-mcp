@@ -9,6 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.19] - 2026-12-12
+
+### Fixed
+
+- Recover an accepted fileless Chat turn after a WebChannel HTTP 400 using the native same-request recovery handshake. Preserve the original request UUID, conversation, prompt frame, model and thinking level; never switch to Task or create a replacement request UUID.
+- Limit session recovery to one attempt with a known conversation identity. Account drift, changed reply identity, attachment turns and failed recovery preserve the original uncertain outcome instead of dispatching a fresh generation. Keep uncertain work protected from cleanup.
+- Do not send End or terminate frames for accepted turns with an unverified outcome, including an interrupted recovery. Verified completed turns still close their final active channel.
+- Tell supported HTTP clients not to retry accepted turns whose outcome remains unknown. Preserve their original error and existing replay fence instead of repeatedly resending an unrecoverable request.
+
 ## [0.25.18] - 2026-12-12
 
 ### Fixed
