@@ -3,13 +3,216 @@
 from __future__ import annotations
 
 import base64
+import asyncio
+import hashlib
+import json
+import uuid
+import urllib.parse
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from starlette.testclient import TestClient
 
 from src import http_api
 from src.services import process_session_transport as ps
+
+
+@pytest.mark.parametrize("drift", [None, "account", "session", "closed", "push_id", "reference", "exception", "account_exception"])
+def test_text_attachment_upload_is_account_and_session_bound(monkeypatch, tmp_path, drift):
+    monkeypatch.setenv("GEMINI_PSID", "upload-owner")
+    owner = hashlib.sha256(b"upload-owner").hexdigest()
+    session = object()
+    client = SimpleNamespace(_running=True, _live_client=session, push_id="feeds/test", cookies={"__Secure-1PSID": "upload-owner"})
+    path = tmp_path / "message.txt"
+    path.write_text("full context", encoding="utf-8")
+    reference = "/contrib_service/ttl_1d/test_attachment"
+
+    async def upload(file, **kwargs):
+        assert file == path and file.read_bytes() == b"full context"
+        assert kwargs == {"client": session, "push_id": "feeds/test"}
+        if drift in {"account", "account_exception"}:
+            monkeypatch.setenv("GEMINI_PSID", "other-account")
+        elif drift == "session":
+            client._live_client = object()
+        elif drift == "closed":
+            client._running = False
+        elif drift == "push_id":
+            client.push_id = "feeds/other"
+        elif drift == "reference":
+            return "https://unverified.invalid/file"
+        if drift in {"exception", "account_exception"}:
+            raise ConnectionError("upload transport failed")
+        return reference
+
+    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+
+    async def run():
+        call = ps._upload_process_session_files(client, [str(path)], expected_account=owner, expected_session=session)
+        if drift:
+            with pytest.raises(ps.ProcessSessionAttachmentError):
+                await call
+        else:
+            result = await call
+            assert len(result) == 1
+            assert result[0].reference == reference
+            assert result[0].filename == "message.txt"
+            assert str(uuid.UUID(result[0].attachment_id)) == result[0].attachment_id
+
+    asyncio.run(run())
+
+
+def test_text_attachment_refuses_unrelated_client_before_upload(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_PSID", "current-account")
+    session = object()
+    client = SimpleNamespace(_running=True, _live_client=session, push_id="feeds/test", cookies={"__Secure-1PSID": "old-account"})
+    uploaded = []
+
+    async def upload(*args, **kwargs):
+        uploaded.append(args)
+
+    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+
+    async def run():
+        with pytest.raises(ps.ProcessSessionAttachmentScopeChanged):
+            await ps._upload_process_session_files(client, [str(tmp_path / "message.txt")], expected_account=hashlib.sha256(b"current-account").hexdigest(), expected_session=session)
+
+    asyncio.run(run())
+    assert uploaded == []
+
+
+def test_init_frame_encodes_text_file_alongside_continuation():
+    attachment = ps.ProcessSessionFile("/contrib_service/ttl_1d/test_attachment", "message.txt", "00000000-0000-4000-8000-000000000001")
+    frame = ps.build_init_frame(model_id="95a4c0abcba24364", model_number=8, thinking_level_id=4, req_uuid="REQ-FILE", temporary=True, continuation=("c_test", "CONT"), files=(attachment,))
+
+    def nested(data, *fields):
+        for field in fields:
+            data = next(value for number, wire, value in ps.iter_pb_fields(data) if number == field and wire == 2)
+        return data
+
+    inner = nested(frame, 1, 8, 5, 1)
+    file_data = nested(inner, 1, 4)
+    assert nested(file_data, 1, 1).decode() == attachment.reference
+    assert nested(file_data, 2).decode() == "message.txt"
+    assert nested(file_data, 1, 4).decode() == "text/plain"
+    assert nested(file_data, 1, 5).decode() == attachment.attachment_id
+    assert next(value for number, wire, value in ps.iter_pb_fields(nested(file_data, 1)) if number == 2) == 1
+    prompt_frame = ps.build_prompt_frame("Read the context", files=(attachment,))
+    assert nested(prompt_frame, 2, 9, 3, 3) == file_data
+    assert nested(prompt_frame, 2, 9, 1).decode() == "Read the context"
+    assert nested(inner, 72, 1).decode() == "c_test"
+    assert nested(inner, 72, 8).decode() == "CONT"
+
+
+@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "get_error", "get_empty", "complete"])
+def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
+    from src import client_manager
+    from curl_cffi import requests
+
+    monkeypatch.setenv("GEMINI_PSID", "upload-owner")
+    cookies = {"__Secure-1PSID": "upload-owner", "SAPISID": "test-auth"}
+    session = object()
+    client = SimpleNamespace(_running=True, _live_client=session, push_id="feeds/test", cookies=cookies, build_label="boq_test")
+    path = tmp_path / "message.txt"
+    path.write_text("private full context")
+    posts = []
+
+    async def shell(*_args, **_kwargs):
+        if phase == "shell":
+            monkeypatch.setenv("GEMINI_PSID", "other-account")
+            raise ConnectionError("shell failed")
+        return "test-api-key", None
+
+    async def upload(*_args, **_kwargs):
+        return "/contrib_service/ttl_1d/test_attachment"
+
+    class Response:
+        status_code = 503 if phase == "get_error" else 200
+
+        async def __aenter__(self):
+            if phase == "get_error":
+                monkeypatch.setenv("GEMINI_PSID", "other-account")
+            return self
+
+        async def __aexit__(self, *args):
+            monkeypatch.setenv("GEMINI_PSID", "upload-owner")
+
+        async def aiter_content(self):
+            if phase == "complete":
+                batch = json.dumps([[1, [base64.b64encode(b"synthetic candidate").decode()]]])
+                yield f"{len(batch)}\n{batch}\n".encode()
+                return
+            monkeypatch.setenv("GEMINI_PSID", "other-account")
+            if False:
+                yield b""
+
+    class Session:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, *args, **kwargs):
+            posts.append(kwargs)
+            if phase == "handshake" or (phase == "init" and len(posts) == 2):
+                monkeypatch.setenv("GEMINI_PSID", "other-account")
+                raise ConnectionError("transport failed")
+            if len(posts) == 2 and phase in {"init_error", "init_cancel"}:
+                if phase == "init_cancel":
+                    raise asyncio.CancelledError
+                raise ConnectionError("batch response failed after submission")
+            batch = '[[0,["c","test-sid"]]]'
+            return SimpleNamespace(status_code=200, headers={"x-http-session-id": "test-session"}, text=f"{len(batch)}\n{batch}\n")
+
+        def stream(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+    monkeypatch.setattr(ps, "_ensure_shell_config", shell)
+    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(requests, "AsyncSession", Session)
+    monkeypatch.setattr(ps, "parse_process_session_frame", lambda _: ps.ProcessSessionFrame(
+        text="Read full attachment", cid="c_test", continuation_token="TEST_CONTINUATION",
+    ))
+
+    async def run():
+        if phase == "complete":
+            chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)])]
+            assert chunks[-1].text == "Read full attachment"
+            return
+        if phase in {"init_error", "init_cancel"}:
+            with pytest.raises(asyncio.CancelledError if phase == "init_cancel" else ConnectionError):
+                async for _ in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)]):
+                    pass
+            return
+        with pytest.raises(ps.ProcessSessionAttachmentScopeChanged):
+            async for _ in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)]):
+                pass
+
+    asyncio.run(run())
+    dispatch_posts = [post for post in posts if "ofs=2" not in post.get("data", "") and post.get("params", {}).get("TYPE") != "terminate"]
+    if phase in {"shell", "handshake", "init"}:
+        assert all("ofs=1" not in post.get("data", "") for post in dispatch_posts)
+        assert len(dispatch_posts) == {"shell": 0, "handshake": 1, "init": 2}[phase]
+    if phase in {"init", "init_error", "init_cancel"}:
+        assert any("ofs=2" in post.get("data", "") for post in posts)
+        assert any(post.get("params", {}).get("TYPE") == "terminate" for post in posts)
+    if phase == "complete":
+        forms = [urllib.parse.parse_qs(post.get("data", "")) for post in posts]
+        turns = [form for form in forms if form.get("ofs") == ["0"]]
+        assert len(turns) == 1 and turns[0]["count"] == ["2"]
+        assert not any(form.get("ofs") == ["1"] for form in forms)
+        def nested(data, *path):
+            for number in path:
+                data = next(value for field, wire, value in ps.iter_pb_fields(data) if field == number and wire == 2)
+            return data
+        init = base64.b64decode(turns[0]["req0___data__"][0])
+        prompt = base64.b64decode(turns[0]["req1___data__"][0])
+        assert nested(init, 1, 8, 5, 1, 1, 4) == nested(prompt, 2, 9, 3, 3)
 
 
 def test_sapisidhash_and_api_key_extraction():

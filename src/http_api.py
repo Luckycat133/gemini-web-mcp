@@ -53,11 +53,14 @@ from .constants import is_generation_failure_reply, is_research_refusal_reply
 from .domain.results import DomainErrorCode, classify_exception
 from .services.cleanup_scope import observe_cleanup_frames
 from .services.process_session_transport import (
+    ProcessSessionAttachmentError,
+    ProcessSessionAttachmentScopeChanged,
     extract_process_session_continuation,
     is_process_session_metadata,
     process_session_enabled,
     process_session_models,
     stream_process_session,
+    supports_process_session_files,
 )
 from .services.quota import fetch_initialized_quota_summary
 from .services.resilience import try_auto_refresh_auth
@@ -86,7 +89,6 @@ _MEDIA_MAX_AGE_SECONDS = 86400.0
 _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
-_RETRY_COMPACT_PROMPT_MAX_BYTES = 130000
 _CODE_1095_BACKOFF_SECONDS = (2.0,)
 _CODE_1095_PACE_SECONDS = 4.0
 _CODE_1095_COOLDOWN_SECONDS = 20.0
@@ -429,7 +431,8 @@ def _can_use_process_session(
     """Use /v1/processSession for eligible non-Task Gemini 4 Chat turns on real initialized clients."""
     if not process_session_enabled():
         return False
-    if model not in process_session_models() or thinking_level not in {"low", "medium", "high"} or file_paths:
+    if (model not in process_session_models() or thinking_level not in {"low", "medium", "high"}
+            or not supports_process_session_files(file_paths)):
         return False
     max_bytes = _ps_max_prompt_bytes()
     if max_bytes > 0 and prompt_bytes > max_bytes:
@@ -664,73 +667,16 @@ def _inline_prompt_max_bytes() -> int:
     return max(16000, parsed)
 
 
-def _truncate_utf8_middle(text: str, max_bytes: int) -> str:
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text
-    marker = "\n[... truncated to fit Gemini Web inline limit ...]\n"
-    avail = max(256, max_bytes - len(marker.encode("utf-8")))
-    head_bytes = avail // 2
-    tail_bytes = avail - head_bytes
-    head = raw[:head_bytes].decode("utf-8", errors="ignore")
-    tail = raw[-tail_bytes:].decode("utf-8", errors="ignore")
-    return f"{head}{marker}{tail}"
-
-
-def _fit_inline_prompt(
-    effective_system: str,
-    messages: list[_PreparedMessage],
-    *,
-    max_bytes: int,
-    delta_only: bool = False,
-) -> str:
-    """Keep prompt inline within Google's safe byte budget (avoiding 1095 on neon/carbon)."""
-    full = _serialize_delta_prompt(messages) if delta_only else _serialize_fresh_prompt(effective_system, messages)
-    if len(full.encode("utf-8")) <= max_bytes:
-        return full
-    if delta_only:
-        return _truncate_utf8_middle(full, max_bytes)
-
-    sys_budget = max_bytes // 2
-    kept_system = _truncate_utf8_middle(effective_system, sys_budget) if effective_system else ""
-    base_len = len(_serialize_fresh_prompt(kept_system, []).encode("utf-8")) + 256
-    remaining = max(4096, max_bytes - base_len)
-
-    kept_reversed: list[_PreparedMessage] = []
-    used = 0
-    for msg in reversed(messages):
-        msg_bytes = len(msg.text.encode("utf-8")) + 48
-        if kept_reversed and used + msg_bytes > remaining:
-            break
-        if not kept_reversed and msg_bytes > remaining:
-            trimmed = _truncate_utf8_middle(msg.text, max(1024, remaining - 64))
-            kept_reversed.append(
-                _PreparedMessage(role=msg.role, fingerprint=msg.fingerprint, text=trimmed, attachments=msg.attachments)
-            )
-            used += len(trimmed.encode("utf-8")) + 48
-            break
-        kept_reversed.append(msg)
-        used += msg_bytes
-
-    kept_messages = list(reversed(kept_reversed))
-    omitted = len(messages) - len(kept_messages)
-    if omitted > 0:
-        notice = _PreparedMessage(
-            role="user",
-            fingerprint="omitted-notice",
-            text=f"[... {omitted} earlier conversation turns omitted to stay within Gemini Web inline context limit ...]",
-        )
-        kept_messages = [notice, *kept_messages]
-    fitted = _serialize_fresh_prompt(kept_system, kept_messages)
-    return fitted if len(fitted.encode("utf-8")) <= max_bytes else _truncate_utf8_middle(fitted, max_bytes)
-
-
 def _spill_large_prompt_to_file(
     prompt: str,
     latest_user_text: str,
+    *,
+    max_inline_bytes: int | None = None,
 ) -> tuple[str, Path | None, Path | None]:
     """Move oversized inline prompts into an uploaded `message.txt` attachment."""
     budget = _context_file_bytes()
+    if budget > 0 and max_inline_bytes is not None and max_inline_bytes > 0:
+        budget = min(budget, max_inline_bytes)
     if budget <= 0 or len(prompt.encode("utf-8")) <= budget:
         return prompt, None, None
     tmp_dir = Path(tempfile.mkdtemp(prefix="gemini-ctx-"))
@@ -1832,8 +1778,11 @@ async def _execute_gemini_stream(
         used_process_session = False
         used_temporary = False
         reservation_consumed = False
-        disable_ctx_file = model in {"neon", "carbon"}
+        attachment_scope_changed = False
         inline_budget = _inline_prompt_max_bytes()
+        ps_budget = _ps_max_prompt_bytes()
+        if ps_budget > 0 and process_session_enabled() and model in process_session_models():
+            inline_budget = min(inline_budget, ps_budget)
 
         def _on_observed_identity(obj: Any) -> None:
             cand = extract_remote_chat_id(obj)
@@ -1903,19 +1852,11 @@ async def _execute_gemini_stream(
                 with tempfile.TemporaryDirectory(prefix="gemini-web-api-in-") as temp_dir:
                     ctx_temp_dir: Path | None = None
                     try:
-                        if disable_ctx_file:
-                            attempt_prompt = _fit_inline_prompt(
-                                effective_system,
-                                attach_msgs if existing_meta is not None else messages,
-                                max_bytes=inline_budget,
-                                delta_only=existing_meta is not None,
-                            )
-                            ctx_file_path, ctx_temp_dir = None, None
-                        else:
-                            attempt_prompt, ctx_file_path, ctx_temp_dir = _spill_large_prompt_to_file(
-                                prompt_text,
-                                latest_user_text,
-                            )
+                        attempt_prompt, ctx_file_path, ctx_temp_dir = _spill_large_prompt_to_file(
+                            prompt_text,
+                            latest_user_text,
+                            max_inline_bytes=inline_budget,
+                        )
                         file_paths = await _materialize_attachments(temp_dir, attach_msgs)
                         if ctx_file_path is not None:
                             file_paths.append(str(ctx_file_path))
@@ -1993,6 +1934,7 @@ async def _execute_gemini_stream(
                                             upstream_iter: AsyncIterator[Any] = _stream_process_session(
                                                 client=client,
                                                 prompt=attempt_prompt,
+                                                files=file_paths or None,
                                                 model=model,
                                                 thinking_level=thinking_level,
                                                 temporary=temporary_turn,
@@ -2113,6 +2055,10 @@ async def _execute_gemini_stream(
                                         )
                                         observed_meta = _normalize_chat_metadata(chat_meta)
                                 except Exception as error:
+                                    if isinstance(error, ProcessSessionAttachmentScopeChanged):
+                                        attachment_scope_changed = True
+                                    if isinstance(error, ProcessSessionAttachmentError):
+                                        raise
                                     classified = classify_exception(error)
                                     if (
                                         use_ps
@@ -2178,8 +2124,6 @@ async def _execute_gemini_stream(
                                                 else _CODE_1095_BACKOFF_SECONDS[code_1095_retries]
                                             )
                                             code_1095_retries += 1
-                                            disable_ctx_file = True
-                                            inline_budget = min(inline_budget, _RETRY_COMPACT_PROMPT_MAX_BYTES)
                                             preserve_sticky = existing_meta is not None and code_1095_retries == 1
                                             if not os.environ.get("PYTEST_CURRENT_TEST"):
                                                 limiter.note_stream_generate_pace()
@@ -2300,7 +2244,7 @@ async def _execute_gemini_stream(
         finally:
             if not reservation_consumed:
                 limiter.cancel_reservation()
-            if not recorded:
+            if not recorded and not attachment_scope_changed:
                 protected_cid = prev_cid if existing_meta is not None else None
                 cleanup_targets = [c for c in observed_cids if c != protected_cid]
                 orphan_cid = _extract_chat_cid(active_chat, final_response)

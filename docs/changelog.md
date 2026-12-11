@@ -6,6 +6,14 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.14] - 2026-12-11
+
+### Fixed
+
+- Preserve oversized HTTP Chat system/history/tool context as a full UTF-8 `message.txt` attachment for every model, replacing Neon/Carbon truncation. Add native `processSession` text-file references with account/client/session checks, sticky continuation, identical Init/Prompt attachment bindings and one native batch submission.
+- Keep the full context and attachments during `1095` retries. Unverified uploads or account changes stop dispatch instead of silently falling back; other attachment formats and existing generation fallbacks retain their routes.
+- Match uploaded-file type to its transport: SDK multipart uses type 1, browser resumable uses type 3. Installed-wheel checks verified Carbon native Chat with a 110 KB system prompt and a real Read-tool round trip; Carbon/Neon HTTP checks read all markers from 276,093-byte inputs through fallback. Upstream timeouts/canned errors and `1095` remain possible.
+
 ## [0.25.13] - 2026-12-11
 
 ### Fixed

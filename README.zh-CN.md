@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.13)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.14)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -34,7 +34,7 @@
 
 ## ✨ 主要功能
 
-当前源码／本地修复版本为 `0.25.13`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+当前源码／本地修复版本为 `0.25.14`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
 统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，并在输出前按现有规则回退 `StreamGenerate`、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
@@ -96,7 +96,7 @@
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
 - 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库源码运行时 Skill 版本为 `0.25.13`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库源码运行时 Skill 版本为 `0.25.14`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -133,10 +133,13 @@ claude
 
 HTTP 网关会等待客户端完整初始化，并在选择传输通道前获取当前客户端，避免失效连接导致 Hydrogen 被错误的冷却检查拒绝。
 
+HTTP 超长上下文完整写入 `message.txt`，重试保留全文，移除了 Neon/Carbon 的截断逻辑。原生文本附件将同一引用和 UUID 绑定到 Init 与 Prompt 并在一次批量请求中提交，校验账号及客户端会话。SDK multipart 上传使用类型 1，网页 resumable 上传使用类型 3；其他格式保留原有通道。正式安装包已验证 Carbon 原生 Chat 在 110 KB 系统提示下完成 Read 工具往返，以及 Carbon、Neon 均从 276,093 字节 HTTP 输入中读全头、中、尾标记。较大输入测试使用了原有备用通道，耗时约 107 秒；首字超时、上游错误答复和 `1095` 仍可能发生。
+
 常用网关环境变量：
 - `GEMINI_API_TEMPORARY_CHAT=1`（默认 `1`，原生临时对话，不污染个人历史与记忆；设 `0` 可保留记录）
 - `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon`（默认三个模型均优先走原生纯 Chat `/v1/processSession`，保留提示字节上限及输出前的 `StreamGenerate` 回退；显式列表覆盖默认值，例如 `hydrogen` 会让 Neon/Carbon 继续走旧路径）
-- `GEMINI_API_PS_MAX_PROMPT_BYTES=160000`（超过该 UTF-8 字节阈值的超长提示词直走 `StreamGenerate`）
+- `GEMINI_API_CONTEXT_FILE_BYTES=96000`（完整上下文超过该 UTF-8 字节阈值时转为 `message.txt` 附件；`0` 关闭自动附件化）
+- `GEMINI_API_PS_MAX_PROMPT_BYTES=160000`（原生 Chat 行内预算；自动附件化取此预算、`GEMINI_API_INLINE_MAX_BYTES` 和附件化阈值中的较小值；`0` 取消该行内资格上限）
 
 - `GEMINI_GATEWAY_API_KEY`（可选网关访问密钥，或启动时传 `--api-key`，监听 `0.0.0.0` 对局域网/公网开放时建议配置）
 - `GEMINI_API_CORS_ORIGINS=*`（默认 `*`，浏览器端 Web UI 开箱即用；可设逗号分隔域名或 `off`）

@@ -1248,69 +1248,116 @@ def test_recovery_timeout_is_retried_and_concurrent_retry_does_not_reset_shared_
         assert recover_calls == []
 
 
-def test_fit_inline_prompt_preserves_system_and_latest_turn():
-    messages = [
-        http_api._PreparedMessage(role="user", fingerprint=f"u{i}", text=f"turn-{i} " + ("x" * 2000))
-        for i in range(10)
-    ]
-    messages.append(http_api._PreparedMessage(role="user", fingerprint="latest", text="FINAL_QUESTION"))
-    fitted = http_api._fit_inline_prompt("SYSTEM_RULES", messages, max_bytes=6000)
-    assert len(fitted.encode("utf-8")) <= 6000
-    assert "SYSTEM_RULES" in fitted
-    assert "FINAL_QUESTION" in fitted
-    assert "earlier conversation turns omitted" in fitted
+def test_context_file_preserves_every_turn_and_system_without_truncation(monkeypatch):
+    import shutil
+
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100000")
+    original = "SYSTEM_RULES\r\n" + "".join(f"turn-{i} " + ("x" * 2000) for i in range(10)) + "FINAL_QUESTION"
+    wrapper, path, directory = http_api._spill_large_prompt_to_file(original, "FINAL_QUESTION", max_inline_bytes=6000)
+    try:
+        assert path is not None
+        assert path.read_bytes() == original.encode("utf-8")
+        assert "FINAL_QUESTION" in wrapper
+        assert "omitted" not in wrapper and "truncated" not in wrapper
+    finally:
+        if directory is not None:
+            shutil.rmtree(directory)
 
 
-def test_neon_avoids_context_file_and_compacts_on_1095(monkeypatch, tmp_path):
-    """Neon/carbon never upload message.txt (which triggers 1095) and compact further on 1095 retry."""
+@pytest.mark.parametrize("model", ["neon", "carbon", "hydrogen"])
+def test_large_context_file_is_preserved_during_1095_retry(monkeypatch, tmp_path, model):
     from gemini_webapi.exceptions import APIError
 
-    seen_calls: list[dict] = []
+    seen_calls = []
 
-    class NeonClient:
-        client = object()
+    class Client:
         _running = True
 
         def start_chat(self, **kwargs):
             return SimpleNamespace(metadata=list(kwargs.get("metadata") or []))
 
         async def generate_content_stream(self, **kwargs):
-            seen_calls.append({"prompt_bytes": len(kwargs["prompt"].encode("utf-8")), "files": kwargs.get("files")})
+            files = kwargs.get("files") or []
+            assert len(files) == 1
+            path = Path(files[0])
+            seen_calls.append((kwargs["prompt"], path, path.read_bytes()))
             if len(seen_calls) == 1:
                 raise APIError("Unknown API error code: 1095")
-            kwargs["chat"].metadata = ["c_neon_ok", "r_1", "rc_1"]
-            yield SimpleNamespace(
-                thoughts_delta="", thoughts="", text_delta="NEON_INLINE_OK", text="NEON_INLINE_OK",
-                metadata=kwargs["chat"].metadata, images=[],
-            )
+            kwargs["chat"].metadata = ["c_full_context", "r_1", "rc_1"]
+            yield SimpleNamespace(text="FULL_CONTEXT_OK", thoughts="", metadata=kwargs["chat"].metadata, images=[])
 
-    fake_client = NeonClient()
+    client = Client()
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "1000")
-    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=fake_client))
-    monkeypatch.setattr(http_api, "get_gemini_client", lambda: fake_client)
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: client)
     monkeypatch.setattr(http_api, "delete_remote_chat", AsyncMock(return_value=True))
-
-    huge_messages = [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i} " + ("A" * 25000)}
-        for i in range(10)
-    ]
-    huge_messages.append({"role": "user", "content": "Reply OK"})
-
+    messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"UNIQUE_TURN_{i} " + "A" * 25000} for i in range(10)]
+    messages.append({"role": "user", "content": "FINAL_QUESTION"})
     with TestClient(http_api.create_app()) as tc:
-        r = tc.post("/v1/messages", json={
-            "model": "gemini-4-neon",
-            "system": "Be concise.",
-            "messages": huge_messages,
-        })
-        assert r.status_code == 200
-        assert r.json()["content"][0]["text"] == "NEON_INLINE_OK"
-        assert len(seen_calls) == 2
-        assert seen_calls[0]["files"] is None
-        assert seen_calls[1]["files"] is None
-        assert seen_calls[0]["prompt_bytes"] <= http_api._DEFAULT_INLINE_PROMPT_MAX_BYTES
-        assert seen_calls[1]["prompt_bytes"] <= http_api._RETRY_COMPACT_PROMPT_MAX_BYTES
+        response = tc.post("/v1/messages", json={"model": f"gemini-4-{model}", "system": "SYSTEM_RULES", "messages": messages})
+    assert response.status_code == 200
+    assert response.json()["content"][0]["text"] == "FULL_CONTEXT_OK"
+    assert len(seen_calls) == 2
+    assert seen_calls[0][2] == seen_calls[1][2]
+    for _, path, content in seen_calls:
+        assert b"SYSTEM_RULES" in content
+        assert all(message["content"].encode() in content for message in messages)
+        assert not path.exists()
+
+
+@pytest.mark.parametrize("model", ["neon", "carbon", "hydrogen"])
+def test_large_context_uses_native_chat_with_full_text_attachment(monkeypatch, tmp_path, model):
+    from src.services.process_session_transport import ProcessSessionChunk
+
+    client = SimpleNamespace(_running=True, build_label="boq_ready")
+    seen = []
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "1000")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: client)
+
+    async def native_chat(**kwargs):
+        assert kwargs["model"] == model
+        files = kwargs["files"]
+        assert len(files) == 1 and Path(files[0]).name == "message.txt"
+        seen.append(Path(files[0]).read_bytes())
+        assert len(kwargs["prompt"].encode()) < http_api._DEFAULT_PS_MAX_PROMPT_BYTES
+        yield ProcessSessionChunk(text="NATIVE_FULL_CONTEXT_OK", is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native_chat)
+    original = "HEAD_MARKER\n" + "x" * 125000 + "MIDDLE_MARKER\n" + "y" * 125000 + "TAIL_MARKER"
+    with TestClient(http_api.create_app()) as tc:
+        response = tc.post("/v1/messages", json={"model": f"gemini-4-{model}", "system": "SYSTEM_RULES", "messages": [{"role": "user", "content": original}]})
+    assert response.status_code == 200
+    assert response.json()["content"][0]["text"] == "NATIVE_FULL_CONTEXT_OK"
+    assert len(seen) == 1
+    assert original.encode() in seen[0] and b"SYSTEM_RULES" in seen[0]
+
+
+def test_attachment_scope_failure_never_retries_via_legacy_transport(monkeypatch, tmp_path):
+    from src.services.process_session_transport import ProcessSessionAttachmentScopeChanged
+
+    legacy = AsyncMock()
+    client = SimpleNamespace(_running=True, build_label="boq_ready", generate_content_stream=legacy)
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: client)
+
+    async def native_chat(**kwargs):
+        assert kwargs["files"]
+        raise ProcessSessionAttachmentScopeChanged("Chat attachment account changed.")
+        yield
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native_chat)
+    with TestClient(http_api.create_app()) as tc:
+        response = tc.post("/v1/messages", json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "context" * 1000}]})
+    assert response.status_code >= 400
+    legacy.assert_not_called()
 
 
 def test_concurrency_limiter_assigns_distinct_isolated_slots():
