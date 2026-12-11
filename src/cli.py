@@ -797,30 +797,12 @@ def main(argv: list[str] | None = None) -> None:
     compact = bool(args.compact)
     load_mcp_env_defaults()
     if args.command == "serve":
-        import uvicorn
-        from . import __version__
-        from .http_api import create_app, gateway_runtime_summary
-
-        if args.api_key:
-            os.environ["GEMINI_GATEWAY_API_KEY"] = args.api_key
-        init_startup_infrastructure()
-        summary = gateway_runtime_summary()
-        display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
-        base_url = f"http://{display_host}:{args.port}"
-        ps_models = ", ".join(summary["process_session_models"]) or "stream_generate only"
         print(
-            f"gemini-web-api v{__version__} listening on http://{args.host}:{args.port}\n"
-            f"  Anthropic base URL : {base_url}\n"
-            f"  OpenAI base URL    : {base_url}/v1\n"
-            f"  Health / Models    : {base_url}/health  |  {base_url}/v1/models\n"
-            f"  Temporary chat     : {'on' if summary['temporary_chat'] else 'off'}\n"
-            f"  Chat transport     : {ps_models}\n"
-            f"  Gateway auth       : {'required' if summary['auth_required'] else 'open (localhost)'}",
+            "The local Anthropic/OpenAI HTTP API gateway has moved to the standalone "
+            "'gemini-web-gateway' package. Run `gemini-web-gateway` instead.",
             file=sys.stderr,
-            flush=True,
         )
-        uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level)
-        return
+        raise SystemExit(2)
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     try:
         with redirect_stdout(sys.stderr):
