@@ -8,6 +8,7 @@ import hashlib
 import json
 import uuid
 import urllib.parse
+from email.utils import formatdate
 from types import SimpleNamespace
 from typing import Any
 
@@ -104,7 +105,7 @@ def test_init_frame_encodes_text_file_alongside_continuation():
     assert nested(inner, 72, 8).decode() == "CONT"
 
 
-@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "get_error", "get_empty", "complete"])
+@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
 def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
     from src import client_manager
     from curl_cffi import requests
@@ -116,6 +117,20 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     path = tmp_path / "message.txt"
     path.write_text("private full context")
     posts = []
+    polls = []
+    delays = []
+    submitted = asyncio.Event()
+    clock_offset = [0.0]
+    real_monotonic = ps.time.monotonic
+    if phase == "late_content":
+        monkeypatch.setattr(ps.time, "monotonic", lambda: real_monotonic() + clock_offset[0])
+    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
+    real_sleep = asyncio.sleep
+    if phase in {"poll_503", "poll_date"}:
+        async def record_sleep(delay):
+            delays.append(delay)
+            await real_sleep(0)
+        monkeypatch.setattr(asyncio, "sleep", record_sleep)
 
     async def shell(*_args, **_kwargs):
         if phase == "shell":
@@ -127,20 +142,40 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
         return "/contrib_service/ttl_1d/test_attachment"
 
     class Response:
-        status_code = 503 if phase == "get_error" else 200
+        def __init__(self, number):
+            self.number = number
+            self.headers = {"Retry-After": formatdate(ps.time.time() + 120, usegmt=True) if phase == "poll_date" else "120"}
+            self.status_code = 503 if phase == "get_error" or (phase in {"poll_503", "poll_date"} and number == 1) else 200
 
         async def __aenter__(self):
             if phase == "get_error":
                 monkeypatch.setenv("GEMINI_PSID", "other-account")
+            if phase == "poll_timeout" and self.number == 1:
+                raise requests.exceptions.Timeout("observation expired", code=28)
             return self
 
         async def __aexit__(self, *args):
             monkeypatch.setenv("GEMINI_PSID", "upload-owner")
 
         async def aiter_content(self):
-            if phase == "complete":
-                batch = json.dumps([[1, [base64.b64encode(b"synthetic candidate").decode()]]])
+            if phase == "poll_empty" and self.number == 1:
+                return
+            if phase in successful or phase == "partial_close":
+                await submitted.wait()
+                if phase == "late_content":
+                    clock_offset[0] = 240.0
+                partial = phase == "partial_close" or (phase == "poll_after_content" and self.number == 1)
+                if phase == "poll_after_content" and self.number == 2:
+                    replay = json.dumps([[6, [base64.b64encode(b"old candidate").decode()]], [7, [base64.b64encode(b"partial candidate").decode()]]])
+                    yield f"{len(replay)}\n{replay}\n".encode()
+                batch = json.dumps([[7 if partial else 8, [base64.b64encode(b"partial candidate" if partial else b"synthetic candidate").decode()]]])
                 yield f"{len(batch)}\n{batch}\n".encode()
+                if phase == "partial_close":
+                    batch = json.dumps([[8, ["close"]]])
+                    yield f"{len(batch)}\n{batch}\n".encode()
+                    return
+                if partial:
+                    raise requests.exceptions.Timeout("poll interrupted after a complete batch", code=28)
                 return
             monkeypatch.setenv("GEMINI_PSID", "other-account")
             if False:
@@ -158,6 +193,13 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
 
         async def post(self, *args, **kwargs):
             posts.append(kwargs)
+            assert kwargs["timeout"] > 0  # zero disables the generation cutoff, not network I/O
+            form = urllib.parse.parse_qs(kwargs.get("data", ""))
+            is_prompt = form.get("ofs") == ["1"] or form.get("count") == ["2"]
+            if is_prompt:
+                submitted.set()
+            if is_prompt and phase in {"init_timeout", "prompt_timeout"}:
+                raise requests.exceptions.Timeout("prompt response lost after acceptance", code=28)
             if phase == "handshake" or (phase == "init" and len(posts) == 2):
                 monkeypatch.setenv("GEMINI_PSID", "other-account")
                 raise ConnectionError("transport failed")
@@ -169,25 +211,31 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
             return SimpleNamespace(status_code=200, headers={"x-http-session-id": "test-session"}, text=f"{len(batch)}\n{batch}\n")
 
         def stream(self, *args, **kwargs):
-            return Response()
+            polls.append(kwargs)
+            return Response(len(polls))
 
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
     monkeypatch.setattr(ps, "_sdk_upload_file", upload)
     monkeypatch.setattr(requests, "AsyncSession", Session)
-    monkeypatch.setattr(ps, "parse_process_session_frame", lambda _: ps.ProcessSessionFrame(
-        text="Read full attachment", cid="c_test", continuation_token="TEST_CONTINUATION",
+    monkeypatch.setattr(ps, "parse_process_session_frame", lambda raw: ps.ProcessSessionFrame(
+        text="Read partial" if raw == b"partial candidate" else "Read full attachment", cid="c_test",
+        continuation_token=None if raw == b"partial candidate" else "TEST_CONTINUATION",
     ))
 
     async def run():
-        if phase == "complete":
-            chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)])]
+        if phase in successful:
+            chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=None if phase == "prompt_timeout" else [str(path)], timeout=0)]
             assert chunks[-1].text == "Read full attachment"
+            if phase == "poll_after_content":
+                assert [chunk.text for chunk in chunks] == ["Read partial", "Read full attachment"]
             return
-        if phase in {"init_error", "init_cancel"}:
-            with pytest.raises(asyncio.CancelledError if phase == "init_cancel" else ConnectionError):
+        if phase in {"init_error", "init_cancel", "partial_close"}:
+            with pytest.raises(asyncio.CancelledError if phase == "init_cancel" else ps.ProcessSessionUncertainError) as caught:
                 async for _ in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)]):
                     pass
+            if phase == "init_cancel":
+                assert caught.value.process_session_uncertain is True
             return
         with pytest.raises(ps.ProcessSessionAttachmentScopeChanged):
             async for _ in ps.stream_process_session(client=client, prompt="Read attached context", files=[str(path)]):
@@ -201,7 +249,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     if phase in {"init", "init_error", "init_cancel"}:
         assert any("ofs=2" in post.get("data", "") for post in posts)
         assert any(post.get("params", {}).get("TYPE") == "terminate" for post in posts)
-    if phase == "complete":
+    if phase in successful and phase != "prompt_timeout":
         forms = [urllib.parse.parse_qs(post.get("data", "")) for post in posts]
         turns = [form for form in forms if form.get("ofs") == ["0"]]
         assert len(turns) == 1 and turns[0]["count"] == ["2"]
@@ -213,6 +261,14 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
         init = base64.b64decode(turns[0]["req0___data__"][0])
         prompt = base64.b64decode(turns[0]["req1___data__"][0])
         assert nested(init, 1, 8, 5, 1, 1, 4) == nested(prompt, 2, 9, 3, 3)
+    if phase.startswith("poll_"):
+        assert len(polls) == 2
+        assert {poll["params"]["SID"] for poll in polls} == {"test-sid"}
+        assert polls[-1]["params"]["AID"] == ("7" if phase == "poll_after_content" else "0")
+    if phase in {"poll_503", "poll_date"}:
+        assert any(119 <= delay <= 120 for delay in delays)
+    if phase == "prompt_timeout":
+        assert sum("ofs=1" in post.get("data", "") for post in posts) == 1
 
 
 def test_sapisidhash_and_api_key_extraction():
@@ -544,7 +600,7 @@ def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, 
     async def refusing_ps(**kwargs):
         nonlocal ps_attempts
         ps_attempts += 1
-        assert kwargs.get("first_content_timeout") == 45.0
+        assert kwargs.get("first_content_timeout") is None
         yield ps.ProcessSessionChunk(
             text="I seem to be encountering an error. Can I try something else for you?",
             cid="c_refused_ps",

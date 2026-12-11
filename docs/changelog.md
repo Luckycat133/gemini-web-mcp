@@ -6,6 +6,15 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.15] - 2026-12-11
+
+### Fixed
+
+- Remove implicit HTTP generation and first-content deadlines. `GEMINI_API_UPSTREAM_TIMEOUT=0` now consistently means uncapped generation; explicit positive budgets remain available. Queued requests also wait without a default time cutoff while the existing queue-size limit still applies.
+- Reconnect temporary ProcessSession GET failures and empty polls using the original SID/AID. Preserve complete server Retry-After delays and skip replayed frames instead of submitting another prompt.
+- Observe the original turn after a lost prompt-POST response. Unverified outcomes retain their owned chat and fence automatic retries of the same payload in the current gateway process.
+- Preserve execution timeout errors and queue counters. Re-enter the serialized StreamGenerate lane if transport eligibility changes while a request waits for a slot.
+
 ## [0.25.14] - 2026-12-11
 
 ### Fixed

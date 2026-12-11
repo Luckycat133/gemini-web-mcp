@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager, nullcontext, suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 import hashlib
 import hmac
 import json
 import logging
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -55,6 +56,7 @@ from .services.cleanup_scope import observe_cleanup_frames
 from .services.process_session_transport import (
     ProcessSessionAttachmentError,
     ProcessSessionAttachmentScopeChanged,
+    ProcessSessionUncertainError,
     extract_process_session_continuation,
     is_process_session_metadata,
     process_session_enabled,
@@ -82,7 +84,7 @@ _STICKY_IDLE_TTL_SECONDS = 600.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
 _DEFAULT_MAX_CONCURRENCY = 2
 _DEFAULT_MAX_QUEUE = 8
-_DEFAULT_QUEUE_TIMEOUT_SECONDS = 120.0
+_DEFAULT_QUEUE_TIMEOUT_SECONDS = 0.0
 _SERIALIZED_STREAM_MODELS = frozenset({"neon", "carbon"})
 _SWEEP_INTERVAL_SECONDS = 30.0
 _MEDIA_MAX_AGE_SECONDS = 86400.0
@@ -94,8 +96,6 @@ _CODE_1095_PACE_SECONDS = 4.0
 _CODE_1095_COOLDOWN_SECONDS = 20.0
 _PS_FAILURE_THRESHOLD = 2
 _PS_COOLDOWN_SECONDS = 120.0
-_PS_FIRST_CONTENT_TIMEOUT_HYDROGEN = 35.0
-_PS_FIRST_CONTENT_TIMEOUT_PRO = 45.0
 _DEFAULT_PS_MAX_PROMPT_BYTES = 160000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
@@ -213,6 +213,8 @@ class StickyChatStore:
         self._idle_ttl_seconds = idle_ttl_seconds
         self._max_checkpoints_per_chat = max(1, max_checkpoints_per_chat)
         self._entries: OrderedDict[tuple[Any, ...], _StickyEntry] = OrderedDict()
+        self._uncertain_requests: OrderedDict[tuple[Any, ...], str] = OrderedDict()
+        self._request_locks: dict[tuple[Any, ...], tuple[asyncio.Lock, int]] = {}
         self._cid_counts: dict[str, int] = {}
         self._cid_keys: dict[str, list[tuple[Any, ...]]] = {}
         self._cid_locks: dict[str, asyncio.Lock] = {}
@@ -266,6 +268,9 @@ class StickyChatStore:
         expired_cids: list[str] = []
         matched: tuple[int, tuple[str, ...], str | None] | None = None
         async with self._guard:
+            uncertain = self._uncertain_requests.get((model, thinking_level, system_hash, tuple(fingerprints)))
+            if uncertain is not None:
+                raise ProcessSessionUncertainError(uncertain)
             expired_cids.extend(self._prune_expired_locked())
             for split_idx in range(len(fingerprints) - 1, 0, -1):
                 key = (model, thinking_level, system_hash, tuple(fingerprints[:split_idx]))
@@ -281,6 +286,42 @@ class StickyChatStore:
                 self._misses += 1
         await _cleanup_chat_ids(expired_cids)
         return matched
+
+    async def retain_uncertain_request(
+        self, *, model: str, thinking_level: str, system_hash: str,
+        fingerprints: list[str], error: str,
+    ) -> None:
+        """Fence automatic client retries of a turn without a verified outcome."""
+        key = (model, thinking_level, system_hash, tuple(fingerprints))
+        async with self._guard:
+            self._uncertain_requests[key] = error
+            self._uncertain_requests.move_to_end(key)
+            while len(self._uncertain_requests) > self._max_sessions:
+                self._uncertain_requests.popitem(last=False)
+
+    @asynccontextmanager
+    async def request_scope(
+        self, *, model: str, thinking_level: str, system_hash: str, fingerprints: list[str],
+    ) -> AsyncIterator[None]:
+        """Serialize identical payloads and recheck their outcome after waiting."""
+        key = (model, thinking_level, system_hash, tuple(fingerprints))
+        async with self._guard:
+            lock, users = self._request_locks.get(key, (asyncio.Lock(), 0))
+            self._request_locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                async with self._guard:
+                    uncertain = self._uncertain_requests.get(key)
+                    if uncertain is not None:
+                        raise ProcessSessionUncertainError(uncertain)
+                yield
+        finally:
+            async with self._guard:
+                _, users = self._request_locks[key]
+                if users == 1:
+                    self._request_locks.pop(key)
+                else:
+                    self._request_locks[key] = (lock, users - 1)
 
     async def record(
         self,
@@ -342,6 +383,7 @@ class StickyChatStore:
         async with self._guard:
             all_cids = list(self._cid_counts.keys())
             self._entries.clear()
+            self._uncertain_requests.clear()
             self._cid_counts.clear()
             self._cid_keys.clear()
             self._cid_locks.clear()
@@ -527,16 +569,17 @@ def _prune_stale_media(media_dir: Path, max_age_seconds: float = _MEDIA_MAX_AGE_
 
 
 def _upstream_timeout(thinking_level: str = "medium", model: str = "hydrogen") -> float:
+    """Leave generation uncapped unless an explicit positive budget is configured."""
     raw = os.environ.get("GEMINI_API_UPSTREAM_TIMEOUT", "").strip()
     if not raw:
-        base = 45.0
+        return 0.0
     else:
         try:
             parsed = float(raw)
         except ValueError:
-            base = 45.0
+            return 0.0
         else:
-            if parsed <= 0:
+            if not math.isfinite(parsed) or parsed <= 0:
                 return 0.0
             base = parsed
     if model == "carbon":
@@ -879,6 +922,8 @@ class _ConcurrencyLimiter:
             self._active += 1
             yield slot_id
         except asyncio.TimeoutError as exc:
+            if slot_id is not None:
+                raise
             self._queued = max(0, self._queued - 1)
             self._rejected += 1
             raise _GatewayOverloadedError("Gateway concurrency queue timed out; retry shortly.") from exc
@@ -925,7 +970,7 @@ def _queue_timeout() -> float:
         parsed = float(raw) if raw else _DEFAULT_QUEUE_TIMEOUT_SECONDS
     except ValueError:
         return _DEFAULT_QUEUE_TIMEOUT_SECONDS
-    return max(0.0, parsed)
+    return max(0.0, parsed) if math.isfinite(parsed) else _DEFAULT_QUEUE_TIMEOUT_SECONDS
 
 
 def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, str, str, dict[str, str]]:
@@ -1756,7 +1801,7 @@ async def _execute_gemini_stream(
         limiter.cancel_reservation()
         raise
 
-    async def run_stream() -> AsyncIterator[tuple[str, Any]]:
+    async def run_stream_locked() -> AsyncGenerator[tuple[str, Any], None]:
         nonlocal client, prev_cid, existing_meta, prompt_text, attach_msgs
         started = time.monotonic()
         upstream_timeout = _upstream_timeout(thinking_level, model=model)
@@ -1779,10 +1824,26 @@ async def _execute_gemini_stream(
         used_temporary = False
         reservation_consumed = False
         attachment_scope_changed = False
+        generation_uncertain = False
         inline_budget = _inline_prompt_max_bytes()
         ps_budget = _ps_max_prompt_bytes()
         if ps_budget > 0 and process_session_enabled() and model in process_session_models():
             inline_budget = min(inline_budget, ps_budget)
+
+        async def _retain_uncertain(error: BaseException) -> None:
+            nonlocal generation_uncertain
+            generation_uncertain = True
+            await store.retain_uncertain_request(
+                model=model, thinking_level=thinking_level, system_hash=system_hash,
+                fingerprints=fingerprints,
+                error=str(error) or "The original accepted Chat turn has no verified outcome.",
+            )
+            error_cid = getattr(error, "process_session_cid", None)
+            if isinstance(error_cid, str) and error_cid.startswith("c_") and error_cid not in observed_cids:
+                observed_cids.append(error_cid)
+            for uncertain_cid in observed_cids:
+                with suppress(Exception):
+                    schedule_remote_chat_cleanup(uncertain_cid, retain_chat=True, source="http_api:uncertain")
 
         def _on_observed_identity(obj: Any) -> None:
             cand = extract_remote_chat_id(obj)
@@ -1904,6 +1965,12 @@ async def _execute_gemini_stream(
                                         prompt_bytes=attempt_prompt_bytes,
                                     )
                                 )
+                                if use_ps_hint and not use_ps:
+                                    # The lane can change while waiting for a slot.
+                                    # Re-enter with StreamGenerate's serialization and
+                                    # cooldown checks before dispatching any turn.
+                                    ps_disabled_for_request = True
+                                    continue
                                 temporary_turn = bool(
                                     temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
                                 )
@@ -1926,11 +1993,6 @@ async def _execute_gemini_stream(
                                     cleanup_ctx = observe_cleanup_frames(_on_observed_identity)
                                     with stream_ctx, cleanup_ctx:
                                         if use_ps:
-                                            first_timeout = (
-                                                _PS_FIRST_CONTENT_TIMEOUT_HYDROGEN
-                                                if model == "hydrogen"
-                                                else _PS_FIRST_CONTENT_TIMEOUT_PRO
-                                            )
                                             upstream_iter: AsyncIterator[Any] = _stream_process_session(
                                                 client=client,
                                                 prompt=attempt_prompt,
@@ -1940,9 +2002,7 @@ async def _execute_gemini_stream(
                                                 temporary=temporary_turn,
                                                 continuation=extract_process_session_continuation(existing_meta),
                                                 timeout=upstream_timeout,
-                                                first_content_timeout=min(upstream_timeout, first_timeout)
-                                                if upstream_timeout > 0
-                                                else first_timeout,
+                                                first_content_timeout=None,
                                             )
                                         else:
                                             upstream_iter = client.generate_content_stream(
@@ -2054,7 +2114,14 @@ async def _execute_gemini_stream(
                                             else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
                                         )
                                         observed_meta = _normalize_chat_metadata(chat_meta)
+                                except asyncio.CancelledError as error:
+                                    if getattr(error, "process_session_uncertain", False):
+                                        await _retain_uncertain(error)
+                                    raise
                                 except Exception as error:
+                                    if isinstance(error, ProcessSessionUncertainError):
+                                        await _retain_uncertain(error)
+                                        raise
                                     if isinstance(error, ProcessSessionAttachmentScopeChanged):
                                         attachment_scope_changed = True
                                     if isinstance(error, ProcessSessionAttachmentError):
@@ -2244,7 +2311,7 @@ async def _execute_gemini_stream(
         finally:
             if not reservation_consumed:
                 limiter.cancel_reservation()
-            if not recorded and not attachment_scope_changed:
+            if not recorded and not attachment_scope_changed and not generation_uncertain:
                 protected_cid = prev_cid if existing_meta is not None else None
                 cleanup_targets = [c for c in observed_cids if c != protected_cid]
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
@@ -2252,6 +2319,20 @@ async def _execute_gemini_stream(
                     cleanup_targets.append(orphan_cid)
                 if cleanup_targets:
                     asyncio.create_task(_cleanup_chat_ids(cleanup_targets, retry_delay=1.5))
+
+    async def run_stream() -> AsyncIterator[tuple[str, Any]]:
+        entered = False
+        try:
+            async with store.request_scope(
+                model=model, thinking_level=thinking_level, system_hash=system_hash, fingerprints=fingerprints,
+            ):
+                entered = True
+                async with aclosing(run_stream_locked()) as stream:
+                    async for event in stream:
+                        yield event
+        finally:
+            if not entered:
+                limiter.cancel_reservation()
 
     return sticky_hit, prev_cid, cached_tokens, run_stream()
 
