@@ -287,13 +287,19 @@ class _NativeAXRuntime:
         win_title = self._ax_str(root, "AXTitle").replace('"', "'").strip()
         lines: list[str] = [f'- [0] AXWindow "{win_title}"']
         retained_elements: dict[int, int] = {}
-        queue: deque[int] = deque([root])
+        queue: deque[tuple[int, tuple[str, ...]]] = deque([(root, ())])
         visited = 0
         row_idx = 0
+        truncated = False
+
+        def append_context(groups: tuple[str, ...], line: str) -> None:
+            for depth, group in enumerate(groups):
+                lines.append("  " * depth + f"- AXGroup ({group})")
+            lines.append("  " * len(groups) + line)
 
         try:
             while queue and visited < max_elements and time.monotonic() < deadline:
-                cur = queue.popleft()
+                cur, groups = queue.popleft()
                 visited += 1
                 keep_cur = False
                 try:
@@ -322,17 +328,25 @@ class _NativeAXRuntime:
                             if enabled is False:
                                 meta_parts.append("disabled=true")
                             meta = f" [{' '.join(meta_parts)}]" if meta_parts else ""
-                            lines.append(f"- [{row_idx}] AXButton {label_part}{meta}")
+                            append_context(groups, f"- [{row_idx}] AXButton {label_part}{meta}")
                             if pressable and enabled is not False:
                                 retained_elements[row_idx] = cur
                                 keep_cur = True
                     elif role == "AXGroup":
                         group_label = (self._ax_str(cur, "AXDescription") or self._ax_str(cur, "AXTitle")).strip()
                         lowered = group_label.casefold()
+                        safe_group = group_label.replace("(", "[").replace(")", "]")
                         if group_label and ("删除" in group_label or "delete" in lowered):
                             row_idx += 1
-                            safe_group = group_label.replace("(", "[").replace(")", "]")
-                            lines.append(f"- [{row_idx}] AXGroup ({safe_group})")
+                            append_context(groups, f"- [{row_idx}] AXGroup ({safe_group})")
+                        if group_label:
+                            groups = (*groups, safe_group)
+                    elif role == "AXStaticText":
+                        text = (self._ax_str(cur, "AXValue") or self._ax_str(cur, "AXTitle")
+                                or self._ax_str(cur, "AXDescription")).strip()
+                        if text and any(term in text.casefold() for term in query_terms):
+                            safe_text = text.replace('"', "'").replace("\n", " ")
+                            append_context(groups, f'- AXStaticText = "{safe_text}"')
 
                     children_ref = self._ax_attr(cur, "AXChildren")
                     if children_ref:
@@ -343,18 +357,19 @@ class _NativeAXRuntime:
                                     child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
                                     if child:
                                         self._retain(child)
-                                        queue.append(child)
+                                        queue.append((child, groups))
                         finally:
                             self._release(children_ref)
                 finally:
                     if not keep_cur:
                         self._release(cur)
         finally:
+            truncated = bool(queue)
             while queue:
-                self._release(queue.popleft())
+                self._release(queue.popleft()[0])
 
         snap_id = self._store_snapshot(retained_elements)
-        return {"snapshot_id": snap_id, "tree_markdown": "\n".join(lines)}
+        return {"snapshot_id": snap_id, "tree_markdown": "\n".join(lines), "truncated": truncated}
 
     def click(self, element_token: str) -> dict[str, Any]:
         if ":" not in element_token:

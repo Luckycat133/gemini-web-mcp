@@ -6,6 +6,17 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.11] - 2026-12-11
+
+### Fixed
+
+- Added Mac `Gemini.app` AX local-machine approval handling (`src/services/web_task_approvals.py`) when a Task is waiting for input (`upstream_status=5`, `latest_verified=true`, `candidate[8] == [2]`) but its latest Web turn omits a native confirmation card (and is not an app setup card): matches exact `chat_id` sidebar row and window conversation title, verifies local-machine prompt and paired Allow/Cancel (or Deny) buttons, re-checks account and waiting state before clicking via background Mac AX (no Web RPC), serializes with existing AX paths via `_mac_app_ax_lock()`, runs asynchronously in the background watcher without blocking Web polling, preserves foreground non-switching and `GEMINI_MAC_APP_RESTORE_TAB` (`false` by default), and logs `ui_card_dismissed` without equating UI card dismissal to Task success.
+
+### Verified
+
+- Final offline suite: `5307 passed, 1 skipped`; contract suite: `2976 passed`; static gates (`Ruff`, `Mypy`): passed; Mac approval regression suite: `62 passed` (including native AX context, stale-account refusal, filtered-query read-back, similar titles and background deduplication).
+- Installed local gateway read-back: version `0.25.11`, authentication `ready`, Mac approvals enabled, backend `cua-driver`; both installed approval modules match source SHA-256 hashes. The existing Task is running (`status 2`) and there are no pending Tasks in the recent metadata page. The older gateway had already released the original card during auth-failure fallback, so this is not a live click acceptance for the new path.
+
 ## [0.25.10] - 2026-12-10
 
 ### Fixed

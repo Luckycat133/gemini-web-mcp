@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.11] - 2026-12-11
+
+### Fixed
+
+- Fixed Mac scheduled Task local-machine approval cards being skipped when the latest Web turn omits the card. The background AX path rechecks the account, waiting state, exact conversation and local tool card, verifies UI dismissal without claiming Task completion, and shares the existing AX lock without blocking Web polling. Native AX snapshots now preserve card-group context, local prompt text and truncation evidence.
+
 ## [0.25.10] - 2026-12-10
 
 ### Fixed

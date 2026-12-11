@@ -39,7 +39,7 @@ gemini_preferences(action="set_permission", permission_id=<返回的句柄>,
 
 ## 后台一次性批准
 
-在 MCP 服务的启动环境中设置 `GEMINI_TASK_AUTO_APPROVE=true`，再重启该 MCP 连接。默认关闭。已运行的后台进程沿用各自的启动环境。只开启此开关时，后台处理 MCP 持有的 Task。Task 是 Gemini Spark 的现名。Gemini 账号的已保存权限偏好由 `gemini_preferences` 单独管理。 [Google Task 说明](https://support.google.com/gemini/answer/17094507?hl=en)
+`GEMINI_TASK_AUTO_APPROVE` 默认开启；设置为 `false` 可关闭，修改启动环境后需重启对应 MCP 连接。已运行的后台进程沿用各自的启动环境。只开启此开关时，后台处理 MCP 持有的 Task。Task 是 Gemini Spark 的现名。Gemini 账号的已保存权限偏好由 `gemini_preferences` 单独管理。 [Google Task 说明](https://support.google.com/gemini/answer/17094507?hl=en)
 
 后台 worker 重新核验同账号、同一回合的原生浏览器许可卡。远程浏览器选项须有匹配的允许与拒绝。按当前浏览器偏好打开浏览器的通用卡须同时提供「始终允许」「允许一次」和「不允许」。这两种卡都只提交当前步骤的授权，每张卡最多派发一次。显式本机 Chrome 选择、会话级或持久授权、App 连接、登录和其他确认继续等待手动处理。 [Google 许可范围](https://support.google.com/gemini/answer/18766567?hl=zh-Hans)
 
@@ -49,7 +49,7 @@ MCP 的操作输出用 🚩 提示开关启用或 Task 等待输入、需要原�
 
 ## 网页上已有的 Task
 
-要将本机后台的一次性浏览器批准扩展到在 Gemini 网页上发起的 Task，在启动环境中同时设置下面两项，然后重启 MCP 连接。第二项默认关闭。
+要将本机后台的一次性浏览器批准扩展到在 Gemini 网页上发起的 Task，在启动环境中同时设置下面两项，然后重启 MCP 连接。第二项也默认开启，可设置为 `false` 关闭。
 
 ```dotenv
 GEMINI_TASK_AUTO_APPROVE=true
@@ -71,3 +71,11 @@ GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES='[{"task_id":"c_demo123","title":"合成�
 后台核对原 Task 的最新回合、单项删除卡的结构化明细和确认问句。匹配后，用临时隔离的无界面 Chrome 打开原站，并点击该回合的「允许」。同账号、同 Task、同标题最多派发一次。已匹配的待处理卡显示 `browser_approval_configured`，以 Task 的后续读回核对是否继续。没有匹配规则或卡片结构无法核验时，`native_review_required` 提供原网页确认入口。
 
 macOS 默认使用已安装的 Chrome，也可以通过 `GEMINI_TASK_APPROVAL_CHROME` 指定 Chrome 或 Chromium 可执行文件。点击流程已在 macOS 上用合成卡验证，Linux 路径尚无本轮实测记录。真实账号上的核对仅为只读。
+
+### Mac `Gemini.app` 本机任务确认
+
+在 macOS 上同时开启 `GEMINI_TASK_AUTO_APPROVE=true`、`GEMINI_TASK_WEB_APPROVALS=true` 与 `GEMINI_TASK_MAC_APP_APPROVALS=true`（默认开启）时，涉及本机执行的 Task 确认卡通过 Mac `Gemini.app` 的辅助功能（AX）后台点击处理，不走 Web RPC。
+
+当网页端 Task 返回等待输入状态（`upstream_status=5`、`latest_verified=true`）但最新回合缺失原生确认卡（且非 App 连接卡）时，后台会按精确 `chat_id` 核对 Mac `Gemini.app` 侧边栏会话与窗口标题，确认本机执行提示及成对的允许／取消（或拒绝）按钮后，在后台通过 Mac AX 点击处理；若当前窗口非目标会话且 `Gemini.app` 不在前台，才按精确 `chat_id` 切过去处理（`Gemini.app` 在前台或状态未知时不切会话；切回原会话仍由 `GEMINI_MAC_APP_RESTORE_TAB` 控制，默认 `false`）。
+
+点击前会重查当前账号与等待状态；该路径与已有 Mac AX 操作共用串行锁，并在开启后台 Mac 批准时异步执行，不阻塞 Web 轮询。点击后仅复查界面卡片是否消失（`ui_card_dismissed`），不把 UI 卡片消失等同于任务成功，任务是否继续或完成仍以后续 Web 回合读回为准。

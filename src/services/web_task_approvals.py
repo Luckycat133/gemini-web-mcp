@@ -1,7 +1,7 @@
 """Observe native approval cards on website Tasks without taking cleanup ownership."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
@@ -103,6 +103,7 @@ _MAC_APPROVAL_QUERY = (
     "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
 )
 _MAC_COMBINED_QUERY = f"{_MAC_APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
+_MAC_LOCAL_CARD_QUERY = f"{_MAC_COMBINED_QUERY}|on your|在你|在您|在本机上"
 _MAC_AX_TIMEOUT_MS = 20000
 _MAC_AX_MAX_ELEMENTS = 2000
 _AX_WINDOW_TITLE_RE = re.compile(r'^\s*-\s*\[\d+\]\s+AXWindow\s+"([^"]+)"', re.MULTILINE)
@@ -651,12 +652,48 @@ async def _mac_gemini_app_is_frontmost(pid: int) -> bool:
     return True
 
 
+def _mac_sidebar_title_matches(label: str, title: str) -> bool:
+    return label == title or any(label.startswith(f"{left}{title}{right}") for left, right in (("“", "”"), ('"', '"')))
+
+
+def _find_local_mac_app_approval_button(tree: str, snapshot_id: str) -> tuple[str, str] | None:
+    """Bind local-machine text and buttons to the same named AXGroup.
+
+    Filtered AX trees repeat ancestor paths, so the header and buttons may be
+    rendered in separate chunks of the same group. Historical local-tool text
+    must not authorize buttons in an unrelated login/connection group.
+    """
+    if _AX_DELETE_GROUP_RE.search(tree):
+        return None
+    lines = tree.splitlines()
+    groups: dict[str, list[str]] = {}
+    for index, line in enumerate(lines):
+        match = re.search(r'\bAXGroup\s+(\([^\n]+\)|"[^"\n]+")', line)
+        if match is None:
+            continue
+        label = match[1][1:-1].strip()
+        if not re.search(r"^(?:要运行|run\b|allow gemini to run\b)", label, re.IGNORECASE):
+            continue
+        indent = len(line) - len(line.lstrip())
+        end = index + 1
+        while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > indent:
+            end += 1
+        groups.setdefault(label, []).append("\n".join(lines[index:end]))
+    found = None
+    for chunks in groups.values():
+        group = "\n".join(chunks)
+        if _LOCAL_MACHINE_CARD_RE.search(group):
+            found = _find_mac_app_approval_button(group, snapshot_id) or found
+    return found
+
+
 async def _query_mac_approval_button(
     pid: int,
     wid: int,
     *,
     timeout_ms: int = _MAC_AX_TIMEOUT_MS,
     timeout: float = 25.0,
+    chat_id: str | None = None,
 ) -> tuple[str, str] | None:
     state = await _run_cua_tool(
         "get_window_state",
@@ -666,16 +703,80 @@ async def _query_mac_approval_button(
             "include_screenshot": False,
             "timeout_ms": timeout_ms,
             "max_elements": _MAC_AX_MAX_ELEMENTS,
-            "query": _MAC_APPROVAL_QUERY,
+            "query": _MAC_LOCAL_CARD_QUERY if chat_id else _MAC_APPROVAL_QUERY,
             "session": _CUA_SESSION,
         },
         timeout=timeout,
     )
     snapshot_id = state.get("snapshot_id") if isinstance(state, dict) else None
     tree = state.get("tree_markdown") if isinstance(state, dict) else None
-    if not isinstance(snapshot_id, str) or not isinstance(tree, str):
+    if not isinstance(state, dict) or not isinstance(snapshot_id, str) or not isinstance(tree, str):
         return None
+    if chat_id is not None:
+        title = _extract_window_conversation_title(tree)
+        matches = [label for _, cid, label in _parse_sidebar_conversations(tree) if cid == chat_id]
+        if (state.get("truncated") or not title or len(matches) != 1 or not _mac_sidebar_title_matches(matches[0], title)
+                or not _LOCAL_MACHINE_CARD_RE.search(tree)):
+            return None
+        return _find_local_mac_app_approval_button(tree, snapshot_id)
     return _find_mac_app_approval_button(tree, snapshot_id)
+
+
+def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
+    """A waiting Task whose latest Web turn omits its native local approval card."""
+    if (not isinstance(payload, dict) or payload.get("chat_id") != chat_id
+            or payload.get("latest_verified") is not True or type(payload.get("upstream_status")) is not int
+            or payload["upstream_status"] != TASK_STATUS_INPUT_REQUIRED):
+        return False
+    candidate = payload.get("candidate")
+    return (isinstance(candidate, list) and len(candidate) > 12
+            and candidate[8] == [2] and native_confirmation_card(candidate) is None
+            and not parse_app_setup_card(candidate)["setup_card_present"])
+
+
+async def _approve_mac_gemini_app_unparsed_task(client: Any, owner: str, chat_id: str) -> bool:
+    async def still_waiting() -> bool:
+        if current_account_key() != owner or not web_task_approvals_enabled() or not mac_app_approvals_enabled():
+            return False
+        turn = await fetch_task_progress_turn(client, chat_id)
+        return current_account_key() == owner and _unparsed_mac_task(turn, chat_id)
+
+    async with _mac_app_ax_lock():
+        if not await still_waiting():
+            return False
+        return bool(await _approve_mac_gemini_app_unauthenticated_fallback_impl(
+            target_chat_id=chat_id, before_click=still_waiting,
+        ))
+
+
+async def _press_mac_unparsed_card(
+    pid: int, wid: int, chat_id: str, found: tuple[str, str], before_click: Callable[[], Awaitable[bool]],
+) -> bool:
+    owner = current_account_key()
+    if not await before_click():
+        return False
+    clicked = await _run_cua_tool(
+        "click", {"pid": pid, "window_id": wid, "element_token": found[0],
+                  "delivery_mode": "background", "session": _CUA_SESSION}, timeout=8.0,
+    )
+    if not isinstance(clicked, dict) or clicked.get("error") or clicked.get("refused"):
+        return False
+    await asyncio.sleep(0.8)
+    state = await _run_cua_tool(
+        "get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False,
+                             "timeout_ms": _MAC_AX_TIMEOUT_MS, "max_elements": _MAC_AX_MAX_ELEMENTS,
+                             "query": _MAC_LOCAL_CARD_QUERY, "session": _CUA_SESSION}, timeout=25.0,
+    )
+    tree = state.get("tree_markdown") if isinstance(state, dict) else None
+    snap = state.get("snapshot_id") if isinstance(state, dict) else None
+    title = _extract_window_conversation_title(tree) if isinstance(tree, str) else None
+    matches = [label for _, cid, label in _parse_sidebar_conversations(tree or "") if cid == chat_id]
+    verified = (isinstance(state, dict) and isinstance(snap, str) and isinstance(tree, str) and not state.get("truncated")
+                and title is not None and len(matches) == 1 and _mac_sidebar_title_matches(matches[0], title)
+                and owner is not None and current_account_key() == owner
+                and _find_local_mac_app_approval_button(tree, snap) is None)
+    logger.info("Mac Gemini.app unparsed Task card dispatched chat_id=%s ui_card_dismissed=%s", chat_id, verified)
+    return verified
 
 
 async def _approve_mac_gemini_app_card(
@@ -738,7 +839,7 @@ async def _approve_mac_gemini_app_card_locked(
         card_in_sidebar_but_not_current = bool(
             matching_sidebar
             and orig_title
-            and not any(orig_title in lbl for _, _, lbl in matching_sidebar)
+            and not any(_mac_sidebar_title_matches(lbl, orig_title) for _, _, lbl in matching_sidebar)
         )
         found = None if card_in_sidebar_but_not_current else visible_button
 
@@ -773,7 +874,7 @@ async def _approve_mac_gemini_app_card_locked(
                     for r, cid, lbl in rows
                     if cid != card.chat_id
                     and _MAC_NEEDS_ATTENTION_RE.search(lbl)
-                    and not (orig_title and orig_title in lbl)
+                    and not (orig_title and _mac_sidebar_title_matches(lbl, orig_title))
                 ]
                 candidates = (exact + attention)[:3]
                 for idx, (row, cid) in enumerate(candidates):
@@ -908,7 +1009,8 @@ async def _approve_mac_gemini_app_card_locked(
                 res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
                 res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
                 if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [r for r, _c, lbl in _parse_sidebar_conversations(res_tree) if switched_from in lbl]
+                    orig_rows = [r for r, _c, lbl in _parse_sidebar_conversations(res_tree)
+                                 if _mac_sidebar_title_matches(lbl, switched_from)]
                     if orig_rows:
                         await _run_cua_tool(
                             "click",
@@ -931,12 +1033,15 @@ async def _approve_mac_gemini_app_unauthenticated_fallback() -> int:
         return 0
     _MAC_APP_AX_BUSY = True
     try:
-        return await _approve_mac_gemini_app_unauthenticated_fallback_impl()
+        async with _mac_app_ax_lock():
+            return await _approve_mac_gemini_app_unauthenticated_fallback_impl()
     finally:
         _MAC_APP_AX_BUSY = False
 
 
-async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
+async def _approve_mac_gemini_app_unauthenticated_fallback_impl(
+    *, target_chat_id: str | None = None, before_click: Callable[[], Awaitable[bool]] | None = None,
+) -> int:
     listed = await _run_cua_tool("list_windows", {"app": "Gemini", "session": _CUA_SESSION}, timeout=8.0)
     windows = listed.get("windows") if isinstance(listed, dict) else None
     if not isinstance(windows, list):
@@ -955,8 +1060,13 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
 
         switched_from: str | None = None
         try:
-            found = await _query_mac_approval_button(pid, wid, timeout_ms=8000, timeout=12.0)
+            found = await _query_mac_approval_button(
+                pid, wid, timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
+                timeout=25.0 if target_chat_id else 12.0, chat_id=target_chat_id,
+            )
             if found:
+                if target_chat_id is not None and before_click is not None:
+                    return int(await _press_mac_unparsed_card(pid, wid, target_chat_id, found, before_click))
                 target_token, target_label = found
                 clicked = await _run_cua_tool(
                     "click",
@@ -977,12 +1087,12 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
                         "pid": pid,
                         "window_id": wid,
                         "include_screenshot": False,
-                        "timeout_ms": 8000,
-                        "max_elements": 1200,
-                        "query": "需要注意|needs attention",
+                        "timeout_ms": _MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
+                        "max_elements": _MAC_AX_MAX_ELEMENTS,
+                        "query": f"{target_chat_id}|sidebar.conversation." if target_chat_id else "需要注意|needs attention",
                         "session": _CUA_SESSION,
                     },
-                    timeout=12.0,
+                    timeout=25.0 if target_chat_id else 12.0,
                 )
                 sb_snap = sidebar.get("snapshot_id") if isinstance(sidebar, dict) else None
                 sb_tree = sidebar.get("tree_markdown") if isinstance(sidebar, dict) else None
@@ -991,8 +1101,8 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
                     attention = [
                         (r, cid)
                         for r, cid, lbl in _parse_sidebar_conversations(sb_tree)
-                        if _MAC_NEEDS_ATTENTION_RE.search(lbl)
-                        and not (orig_title and orig_title in lbl)
+                        if ((cid == target_chat_id) if target_chat_id else _MAC_NEEDS_ATTENTION_RE.search(lbl))
+                        and not (orig_title and _mac_sidebar_title_matches(lbl, orig_title))
                     ][:2]
                     for idx, (row, cid) in enumerate(attention):
                         token = f"{sb_snap}:{row}"
@@ -1034,9 +1144,14 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
                         if switched_from is None:
                             switched_from = orig_title
                         await asyncio.sleep(1.0)
-                        found_sub = await _query_mac_approval_button(pid, wid, timeout_ms=8000, timeout=12.0)
+                        found_sub = await _query_mac_approval_button(
+                            pid, wid, timeout_ms=_MAC_AX_TIMEOUT_MS if target_chat_id else 8000,
+                            timeout=25.0 if target_chat_id else 12.0, chat_id=target_chat_id,
+                        )
                         if not found_sub:
                             continue
+                        if target_chat_id is not None and before_click is not None:
+                            return int(await _press_mac_unparsed_card(pid, wid, target_chat_id, found_sub, before_click))
                         sub_token, sub_label = found_sub
                         clicked = await _run_cua_tool(
                             "click",
@@ -1069,7 +1184,8 @@ async def _approve_mac_gemini_app_unauthenticated_fallback_impl() -> int:
                 res_snap = restore.get("snapshot_id") if isinstance(restore, dict) else None
                 res_tree = restore.get("tree_markdown") if isinstance(restore, dict) else None
                 if isinstance(res_snap, str) and isinstance(res_tree, str):
-                    orig_rows = [r for r, _c, lbl in _parse_sidebar_conversations(res_tree) if switched_from in lbl]
+                    orig_rows = [r for r, _c, lbl in _parse_sidebar_conversations(res_tree)
+                                 if _mac_sidebar_title_matches(lbl, switched_from)]
                     if orig_rows:
                         await _run_cua_tool(
                             "click",
@@ -1128,6 +1244,7 @@ class WebTaskApprovalWatcher:
         self._scanned_completed_cids: set[str] = set()
         self._background_mac_approvals = background_mac_approvals
         self._inflight_mac_cards: dict[tuple[str, str, str], asyncio.Task[bool]] = {}
+        self._mac_ui_retry_after: dict[str, float] = {}
 
     def has_inflight_mac_approvals(self) -> bool:
         return any(not task.done() for task in self._inflight_mac_cards.values())
@@ -1142,11 +1259,16 @@ class WebTaskApprovalWatcher:
         self, client: Any, store: OperationStore, owner: str, card: PendingWebTaskCard
     ) -> str:
         identity = (card.chat_id, card.response_id, card.candidate_id)
+        return self._schedule_mac_action(identity, lambda: _approve_mac_gemini_app_card(client, store, owner, card))
+
+    def _schedule_mac_action(
+        self, identity: tuple[str, str, str], action: Callable[[], Coroutine[Any, Any, bool]],
+    ) -> str:
         existing = self._inflight_mac_cards.get(identity)
         if existing is not None and not existing.done():
             return "skipped"
 
-        task = asyncio.create_task(_approve_mac_gemini_app_card(client, store, owner, card))
+        task = asyncio.create_task(action())
         self._inflight_mac_cards[identity] = task
 
         def _cleanup(done: asyncio.Task[bool]) -> None:
@@ -1158,12 +1280,20 @@ class WebTaskApprovalWatcher:
             if exc is not None:
                 logger.warning(
                     "Background Mac Gemini.app approval failed chat_id=%s error_type=%s",
-                    card.chat_id,
+                    identity[0],
                     type(exc).__name__,
                 )
 
         task.add_done_callback(_cleanup)
         return "approved"
+
+    async def _approve_unparsed_mac_task(self, client: Any, owner: str, chat_id: str) -> bool:
+        try:
+            return await _approve_mac_gemini_app_unparsed_task(client, owner, chat_id)
+        finally:
+            if len(self._mac_ui_retry_after) > 128:
+                self._mac_ui_retry_after.clear()
+            self._mac_ui_retry_after[chat_id] = time.monotonic() + _MAC_RETRY_COOLDOWN_SECONDS
 
     async def _process_task_chat(
         self,
@@ -1175,7 +1305,17 @@ class WebTaskApprovalWatcher:
     ) -> str:
         store.has_owned_task_chat(owner, chat_id)
         try:
-            card = pending_web_task_card(await fetch_task_progress_turn(client, chat_id))
+            turn = await fetch_task_progress_turn(client, chat_id)
+            card = pending_web_task_card(turn)
+            if (card is None and current_account_key() == owner and mac_app_approvals_enabled()
+                    and _unparsed_mac_task(turn, chat_id)
+                    and time.monotonic() >= self._mac_ui_retry_after.get(chat_id, 0)):
+                if self._background_mac_approvals:
+                    return self._schedule_mac_action(
+                        (chat_id, "ui", "ui"), lambda: self._approve_unparsed_mac_task(client, owner, chat_id),
+                    )
+                approved = await self._approve_unparsed_mac_task(client, owner, chat_id)
+                return "approved" if approved else "skipped"
             if card is None or card.chat_id != chat_id or current_account_key() != owner:
                 return "skipped"
             if card.local_machine and mac_app_approvals_enabled():

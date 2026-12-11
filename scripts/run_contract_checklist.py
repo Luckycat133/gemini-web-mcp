@@ -56,6 +56,8 @@ CONTRACT_TESTS = (
     "tests/test_task_inputs.py",
     "tests/test_task_confirmation.py",
     "tests/test_web_task_approvals.py",
+    "tests/test_mac_unparsed_task_approvals.py",
+    "tests/test_native_mac_approval_context.py",
     "tests/test_task_approval_browser.py",
     "tests/test_task_delete_browser_script.py",
     "tests/test_task_setup.py",
