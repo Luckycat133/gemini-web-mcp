@@ -32,10 +32,10 @@ _DEFAULT_CAPABILITY_BYTES = bytes.fromhex("04211605060810131426")
 _DEFAULT_CLIENT_FLAGS = bytes.fromhex("041b1c10130c")
 _API_KEY_RE = re.compile(r'"d2zJAe":"(AIza[0-9A-Za-z_-]{30,45})"')
 _SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"([A-Za-z0-9_=-]{50,})"')
-# Hydrogen /v1/processSession is empirically verified stable up to 150 KB; Neon and Carbon
-# remain supported and opt-in via GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon[,carbon]
-# because Google's Pro/Thinking processSession backend frequently stalls or returns canned errors.
-_DEFAULT_PS_MODELS = frozenset({"hydrogen"})
+# Prefer native Chat for every supported model. The legacy StreamGenerate path
+# can return 1095 for Neon/Carbon while the same account's processSession works.
+# Keep the explicit model allowlist override and bounded pre-emission fallback.
+_DEFAULT_PS_MODELS = frozenset({"hydrogen", "neon", "carbon"})
 _SHELL_CONFIG_TTL_SECONDS = 1800.0
 
 _MODEL_IDS: dict[str, str] = {

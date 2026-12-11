@@ -37,13 +37,16 @@ def test_sapisidhash_and_api_key_extraction():
 
 def test_process_session_models_default_and_override(monkeypatch):
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
-    assert ps.process_session_models() == frozenset({"hydrogen"})
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon,carbon,unknown")
     assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
     assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
+
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
+    assert ps.process_session_models() == frozenset({"hydrogen"})
 
 
 def test_init_frame_temporary_and_continuation_encoding():
@@ -135,10 +138,11 @@ def test_webchannel_batch_draining_and_frame_parsing():
     assert b2[0][0][1][0] == b64
 
 
-def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch, tmp_path):
+def test_http_api_defaults_all_chat_models_to_process_session_and_falls_back(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
 
     ps_calls: list[dict[str, Any]] = []
     sg_calls: list[dict[str, Any]] = []
@@ -253,17 +257,18 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert r2b.json()["content"][0]["text"] == "REMEMBERED_8842"
         assert ps_calls[-1]["temporary"] is True
 
-        # 2b. Neon -> routes directly to StreamGenerate by default, or via /v1/processSession when opted in
+        # 2b. Neon defaults to native Chat without requiring a model allowlist override.
         r2n_default = tc.post("/v1/messages", json={
             "model": "gemini-4-neon",
             "max_tokens": 256,
-            "messages": [{"role": "user", "content": "Neon default stream_generate"}],
+            "messages": [{"role": "user", "content": "Neon default native chat"}],
         })
         assert r2n_default.status_code == 200
-        assert r2n_default.json()["content"][0]["text"] == "SG_FALLBACK_OK"
+        assert r2n_default.json()["content"][0]["text"] == "OK_T1"
         assert r2n_default.headers["X-Gemini-Temporary-Chat"] == "1"
-        assert sg_calls[-1]["temporary"] is True
-        assert len(sg_calls) == 1
+        assert ps_calls[-1]["model"] == "neon"
+        assert ps_calls[-1]["temporary"] is True
+        assert sg_calls == []
 
         monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
         r2n = tc.post("/v1/messages", json={
@@ -278,21 +283,22 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         assert ps_calls[-1]["temporary"] is True
         monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
 
-        # 3. Carbon -> routes directly to StreamGenerate with native temporary=True
+        # 3. Carbon also defaults to native Chat with native temporary=True.
         r3 = tc.post("/v1/chat/completions", json={
             "model": "gemini-4-carbon",
             "max_tokens": 32,
             "messages": [{"role": "user", "content": "Carbon check"}],
         })
         assert r3.status_code == 200
-        assert r3.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
-        assert sg_calls[-1]["temporary"] is True
-        assert len(sg_calls) == 2
+        assert r3.json()["choices"][0]["message"]["content"] == "OK_T1"
+        assert ps_calls[-1]["model"] == "carbon"
+        assert ps_calls[-1]["temporary"] is True
+        assert sg_calls == []
 
         # /health reports process_session_models and process_session_cooldowns
         r_health = tc.get("/health")
         assert r_health.status_code == 200
-        assert r_health.json()["process_session_models"] == ["hydrogen"]
+        assert r_health.json()["process_session_models"] == ["carbon", "hydrogen", "neon"]
         assert r_health.json()["process_session_cooldowns"] == {}
         assert r_health.json()["process_session_max_prompt_bytes"] == http_api._DEFAULT_PS_MAX_PROMPT_BYTES
 
@@ -305,7 +311,7 @@ def test_http_api_routes_hydrogen_to_process_session_and_falls_back(monkeypatch,
         })
         assert r4.status_code == 200
         assert r4.json()["choices"][0]["message"]["content"] == "SG_FALLBACK_OK"
-        assert len(sg_calls) == 3
+        assert len(sg_calls) == 1
 
 
 def test_process_session_circuit_breaker_and_fast_refusal_fallback(monkeypatch, tmp_path):

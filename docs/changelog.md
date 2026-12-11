@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.12] - 2026-12-11
+
+### Fixed
+
+- Prefer native `processSession` Chat for Hydrogen, Neon and Carbon in the HTTP gateway. Neon/Carbon previously defaulted to `StreamGenerate`, which returned upstream `1095` during local checks while native Chat succeeded. Explicit model allowlists, prompt byte limits and pre-emission fallback remain available.
+
 ## [0.25.11] - 2026-12-11
 
 ### Fixed

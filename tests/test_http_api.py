@@ -1408,10 +1408,11 @@ def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldow
     fake_client = SimpleNamespace(_running=True, build_label="boq_test")
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
     assert http_api._can_use_process_session(fake_client, "hydrogen", "high", [], None) is True
-    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is False
-    assert http_api._can_use_process_session(fake_client, "carbon", "high", [], None) is False
+    assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is True
+    assert http_api._can_use_process_session(fake_client, "carbon", "high", [], None) is True
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
     assert http_api._can_use_process_session(fake_client, "neon", "high", [], None) is True
+    assert http_api._can_use_process_session(fake_client, "carbon", "high", [], None) is False
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
 
     async def _run():
