@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.13] - 2026-12-11
+
+### Fixed
+
+- Await full `ClientManager` initialization before reusing HTTP gateway clients. The SDK sets `_running` before its account/model RPCs finish, so the former shortcut could return a partially initialized client or hide initialization failure.
+- Reacquire the current ready client before choosing the transport/cooldown lane. A cached connection closed by another request no longer incorrectly sends an eligible Hydrogen Chat request into a `StreamGenerate` 429 cooldown.
+
 ## [0.25.12] - 2026-12-11
 
 ### Fixed

@@ -870,12 +870,8 @@ class _ConcurrencyLimiter:
             self._queued -= 1
 
     async def acquire_slot_client(self, _slot_id: int, *, reset: bool = False) -> Any:
-        """Return the active GeminiClient; serialize re-initialization so concurrent slots never storm init()."""
+        """Return a manager-ready client, sharing initialization and its failures."""
         async with self._reinit_lock:
-            if not reset:
-                current = get_gemini_client()
-                if current is not None and getattr(current, "_running", False):
-                    return current
             if reset:
                 with suppress(Exception):
                     await recover_client_connection(refresh_browser_cookie=False)
@@ -1927,6 +1923,9 @@ async def _execute_gemini_stream(
                         # Serialize per-session turns before acquiring a global concurrency slot
                         # so concurrent requests on the same chat never starve other sessions.
                         async with store.lock_for(prev_cid):
+                            # An SDK failure in another request can retire our cached client.
+                            # Resolve readiness before deciding the transport/cooldown lane.
+                            client = await limiter.acquire_slot_client(0)
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
                             attempt_prompt_bytes = len(attempt_prompt.encode("utf-8"))

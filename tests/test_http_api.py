@@ -9,9 +9,107 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from starlette.testclient import TestClient
 
 from src import http_api
+
+
+@pytest.mark.parametrize("init_fails", [False, True])
+def test_slot_client_waits_for_manager_readiness_during_shared_initialization(monkeypatch, init_fails):
+    from src import client_manager
+
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", False)
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class HalfInitializedClient:
+            _running = False
+            init_calls = 0
+            ready = False
+
+            async def init(self, **_kwargs):
+                self.init_calls += 1
+                # The SDK sets this before awaiting its account/model RPCs.
+                self._running = True
+                started.set()
+                await release.wait()
+                if init_fails:
+                    raise RuntimeError("account/model initialization failed")
+                self.ready = True
+
+        client = HalfInitializedClient()
+        manager = client_manager.ClientManager()
+        manager._client = client
+        monkeypatch.setattr(http_api, "get_gemini_client", manager.get_client)
+        monkeypatch.setattr(http_api, "initialize_client", manager.initialize)
+        limiter = http_api._ConcurrencyLimiter()
+        initial = asyncio.create_task(manager.initialize())
+        borrower = None
+        try:
+            await started.wait()
+            borrower = asyncio.create_task(limiter.acquire_slot_client(1))
+            await asyncio.sleep(0)
+            assert not borrower.done(), "the SDK running flag does not establish manager readiness"
+            release.set()
+            results = await asyncio.gather(initial, borrower, return_exceptions=True)
+            assert client.init_calls == 1
+            if init_fails:
+                assert all(isinstance(result, RuntimeError) for result in results)
+                assert all(str(result) == "account/model initialization failed" for result in results)
+            else:
+                assert results == [client, client]
+                assert client.ready is True
+        finally:
+            release.set()
+            await asyncio.gather(initial, *([borrower] if borrower is not None else []), return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_hydrogen_reacquires_closed_client_before_stream_generate_cooldown(monkeypatch, tmp_path):
+    from src.services.process_session_transport import ProcessSessionChunk
+
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
+    previous = SimpleNamespace(_running=True, build_label="boq_previous")
+    current = SimpleNamespace(_running=True, build_label="boq_current")
+    limiter = http_api._ConcurrencyLimiter()
+    limiter.note_stream_generate_1095(cooldown_seconds=60)
+    ps_calls = []
+
+    async def initialize():
+        return previous if previous._running else current
+
+    async def materialize(*_args, **_kwargs):
+        # Another request's SDK error closes the cached transport after init.
+        previous._running = False
+        return []
+
+    async def process_session(**kwargs):
+        ps_calls.append(kwargs)
+        assert kwargs["client"] is current
+        yield ProcessSessionChunk(text="HYDROGEN_READY", is_final=True)
+
+    monkeypatch.setattr(http_api, "initialize_client", initialize)
+    monkeypatch.setattr(http_api, "get_gemini_client", lambda: current)
+    monkeypatch.setattr(http_api, "_materialize_attachments", materialize)
+    monkeypatch.setattr(http_api, "_stream_process_session", process_session)
+    monkeypatch.setattr(http_api, "_ConcurrencyLimiter", lambda **_kwargs: limiter)
+
+    with TestClient(http_api.create_app()) as client:
+        response = client.post("/v1/messages", json={
+            "model": "gemini-4-hydrogen",
+            "max_tokens": 32,
+            "messages": [{"role": "user", "content": "Readiness check"}],
+        })
+    assert response.status_code == 200
+    assert response.json()["content"][0]["text"] == "HYDROGEN_READY"
+    assert len(ps_calls) == 1
 
 
 def _make_fake_client(calls: list[dict], *, images_on_turn: bool = False):
