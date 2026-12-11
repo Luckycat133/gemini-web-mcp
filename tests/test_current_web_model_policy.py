@@ -6,7 +6,6 @@ from gemini_webapi.constants import AccountStatus
 import pytest
 
 from src.constants import (
-    OMNI_VIDEO_MODEL,
     gemini_4_model_family,
     is_auto_model_name,
     normalize_model_alias,
@@ -125,9 +124,3 @@ def test_explicit_media_model_is_never_silently_replaced_by_flash(kind, name):
 def test_web_route_label_never_asserts_an_unobserved_generator_version(kind):
     selection = resolve_media_request(None, kind)
     assert selection["backend_label"] == f"Gemini Web {kind} mode"
-
-
-def test_explicit_api_video_model_keeps_the_separate_key_based_route():
-    selection = resolve_media_request(OMNI_VIDEO_MODEL, "video")
-    assert selection["request_model"] == OMNI_VIDEO_MODEL
-    assert selection["backend_label"].startswith("Gemini API")

@@ -123,23 +123,6 @@ def test_web_main_cleans_cache_on_error_or_interrupt(tmp_path, monkeypatch, fail
     assert not parent.exists()
 
 
-@pytest.mark.parametrize("kind", ["omni_video", "omni_video_resume"])
-def test_omni_main_keeps_existing_cache_environment_without_web_context(monkeypatch, kind):
-    monkeypatch.setenv("GEMINI_COOKIE_PATH", "explicit-api-parent-cache")
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"kind": kind})))
-
-    def forbidden_context():
-        pytest.fail("API-only worker must not create a Web cache")
-
-    async def fake_worker(payload):
-        assert payload == {"kind": kind}
-        assert os.environ["GEMINI_COOKIE_PATH"] == "explicit-api-parent-cache"
-
-    monkeypatch.setattr(client_manager, "isolated_worker_cookie_cache", forbidden_context)
-    monkeypatch.setattr(operation_worker, "run_worker", fake_worker)
-    operation_worker.main()
-
-
 _PROCESS_BOOTSTRAP = """
 import asyncio, json, os, sys
 from pathlib import Path

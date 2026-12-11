@@ -14,12 +14,12 @@ import threading
 import uuid
 from typing import Any
 
-from ..constants import OMNI_VIDEO_API_BACKEND, resolve_media_request, resolve_thinking_level_id
+from ..constants import resolve_media_request, resolve_thinking_level_id
 from ..domain import CleanupState
 from ..domain.operations import LongOperationData, operation_failure_code
 from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
 from ..infrastructure.account_identity import (
-    current_account_key, operation_account_matches, uses_omni_video_api,
+    current_account_key, operation_account_matches,
 )
 from ..infrastructure.operation_store import OperationRecord, OperationStore, RETENTION_SECONDS
 from ..tools.utils import validate_image_paths
@@ -55,16 +55,10 @@ def _run_launch_detached_worker(payload: dict[str, Any], store: OperationStore) 
 def _launch_detached_worker(
     payload: dict[str, Any], store: OperationStore
 ) -> int:
-    omni_job = payload["kind"] in {"omni_video", "omni_video_resume"}
     # Each worker thread snapshots process-global os.environ itself; nothing is
     # passed in from the dispatcher, so concurrent threads never race on the
     # process environment (e.g. GEMINI_COOKIE_PATH).
     environment = os.environ.copy()
-    if omni_job:
-        for key in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
-            environment.pop(key, None)
-    else:
-        environment.pop("GEMINI_API_KEY", None)
     environment["GEMINI_OPERATION_DB_PATH"] = str(store.path.resolve())
     for key in ("GEMINI_CLEANUP_DB_PATH", "XDG_STATE_HOME", "GEMINI_COOKIE_PATH"):
         if environment.get(key):
@@ -81,14 +75,12 @@ def _launch_detached_worker(
     try:
         # The same anonymous pipe also preserves the parent's complete cookie
         # context. Neither authentication nor request content enters the ledger.
-        envelope = payload
-        if not omni_job:
-            from ..client_manager import get_extra_cookies
-            from ..cookie_manager import get_cookie_manager
+        from ..client_manager import get_extra_cookies
+        from ..cookie_manager import get_cookie_manager
 
-            cookie_data = get_cookie_manager().get_cookie()
-            source = "browser_worker" if cookie_data and cookie_data.source.startswith("browser_") else "worker_inherited"
-            envelope = {**payload, "auth_cookies": get_extra_cookies(), "auth_source": source}
+        cookie_data = get_cookie_manager().get_cookie()
+        source = "browser_worker" if cookie_data and cookie_data.source.startswith("browser_") else "worker_inherited"
+        envelope = {**payload, "auth_cookies": get_extra_cookies(), "auth_source": source}
         process.stdin.write(json.dumps(envelope).encode("utf-8"))
         process.stdin.close()
     except Exception:
@@ -104,8 +96,6 @@ def _handle_valid(operation_id: str) -> bool:
 
 def _accepted(record: OperationRecord) -> DomainResult[LongOperationData]:
     continuation = record.state not in {"failed", "unavailable", "cancelled"}
-    if uses_omni_video_api(record) and record.state == "partial" and not record.upstream_operation_id:
-        continuation = False
     data = LongOperationData(
         operation=record.operation, state=OperationState(record.state), operation_id=record.operation_id,
         upstream_chat_id=record.upstream_chat_id, upstream_operation_id=record.upstream_operation_id,
@@ -141,9 +131,8 @@ async def _dispatch(store: OperationStore, record: OperationRecord, kind: str,
         }, store)
         store.bind_worker(record.operation_id, token, pid)
     except Exception:
-        api_recovery = kind == "omni_video_resume"
-        store.finish_worker(record.operation_id, worker_token=token, state="partial" if api_recovery else "failed",
-                            phase="omni_observer_unavailable" if api_recovery else "dispatch_failed",
+        store.finish_worker(record.operation_id, worker_token=token, state="failed",
+                            phase="dispatch_failed",
                             verification_status="worker_not_dispatched", error_code="WORKER_START_FAILED")
         if not (record.upstream_chat_id or record.upstream_operation_id) and operation_account_matches(record):
             store.release_cleanup(record.operation_id)
@@ -196,11 +185,6 @@ async def submit_media(request: dict[str, Any], *, operation: str,
     if invalid:
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, invalid)
     settings = resolve_media_request(model, media_type, thinking_level)
-    if settings["backend_label"] == OMNI_VIDEO_API_BACKEND:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
-            "Paid Gemini API (gemini-omni-1.2-flash / GEMINI_API_KEY) is disabled; use Gemini Web.",
-        )
     if settings["effective_alias"] == "flash-lite" and (source_operation_id or len(image_paths or ()) > 1):
         return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                                     "Use Flash for multiple image references or editing a previous result.")
@@ -218,7 +202,7 @@ async def submit_media(request: dict[str, Any], *, operation: str,
         if not operation_account_matches(record):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
                                         verification_status="account_mismatch_or_unbound")
-        if (record.operation != operation or record.media_type != media_type or uses_omni_video_api(record)
+        if (record.operation != operation or record.media_type != media_type
                 or record.source_operation_id != source_operation_id
                 or (source_artifact_id is not None and record.source_artifact_id != source_artifact_id)):
             return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "This handle belongs to a different operation.")
@@ -364,14 +348,10 @@ async def _resume_media_worker_step(store: OperationStore, record: OperationReco
     if not operation_account_matches(record):
         return (DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
                                      verification_status="account_mismatch_or_unbound"), False)
-    web_cleanup_complete = (not uses_omni_video_api(record) and not record.cleanup_protected and not record.retain_chat
+    web_cleanup_complete = (not record.cleanup_protected and not record.retain_chat
                             and record.cleanup_state in {"completed", "already_completed"})
     if cleaned or web_cleanup_complete or worker_active(record, now=store.clock()):
         return _accepted(record), False
-    if uses_omni_video_api(record):
-        if not record.upstream_operation_id or record.cleanup_state in {"retained", "completed", "already_completed"}:
-            return _accepted(record), False
-        return (await _dispatch(store, record, "omni_video_resume")), True
     if not record.upstream_chat_id:
         return _accepted(record), False
     native_pending = (record.phase == "native_media_submitted" and record.media_type in {"music", "video"}
@@ -432,7 +412,7 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
             continue
         cid = record.upstream_chat_id
         try:
-            if (record.media_type and not uses_omni_video_api(record)
+            if (record.media_type
                     and (record.cleanup_protected or store.is_cleanup_protected(cid))):
                 continue
             obs = get_observation(cid)

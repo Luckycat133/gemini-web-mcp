@@ -186,9 +186,7 @@ TOOL_MANIFEST: list[dict[str, Any]] = [
         "group": "media",
         "purpose": (
             "Generate image, music or video and recover artifacts by operation handle. Background images accept "
-            "ordered local references or a verified saved image from an earlier operation. For video, explicitly "
-            "select gemini-omni-1.2-flash to use the paid Gemini API with GEMINI_API_KEY and optional "
-            "3–15 second duration. This API route requires background mode."
+            "ordered local references or a verified saved image from an earlier operation."
         ),
         "read_only": False,
         "destructive": False,

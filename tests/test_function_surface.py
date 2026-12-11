@@ -186,7 +186,7 @@ def test_function_catalog_over_real_stdio(tmp_path):
     from mcp import StdioServerParameters, stdio_client
 
     environment = os.environ.copy()
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_API_KEY"):
+    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
         environment.pop(name, None)
     environment.update(GEMINI_BROWSER_AUTO_LOAD="false", GEMINI_AUTO_REFRESH="false",
                        GEMINI_OPERATION_DB_PATH=str(tmp_path / "operations.sqlite"),

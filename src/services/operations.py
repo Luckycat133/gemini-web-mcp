@@ -13,7 +13,7 @@ from ..domain.artifacts import ArtifactState
 from ..domain.conversations import CleanupObservation, CleanupState
 from ..domain.operations import InlineReportArtifact, OperationReadData, operation_failure_code
 from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
-from ..infrastructure.account_identity import operation_account_matches, uses_omni_video_api
+from ..infrastructure.account_identity import operation_account_matches
 from ..infrastructure.operation_store import RETENTION_SECONDS, OperationRecord, OperationStore
 from ..infrastructure.rpc_contracts import execute_contract, get_contract
 from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
@@ -191,9 +191,7 @@ class OperationService:
             return None, DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
                                         verification_status="account_mismatch_or_unbound")
         expired = self.store.clock() - record.created_at >= RETENTION_SECONDS
-        expired_protected = expired and record.cleanup_protected and bool(
-            record.upstream_chat_id or (uses_omni_video_api(record) and record.upstream_operation_id)
-        )
+        expired_protected = expired and record.cleanup_protected and bool(record.upstream_chat_id)
         if expired and not expired_protected:
             self.store.delete_expired(operation_id)
             return None, DomainResult.failure(
@@ -208,9 +206,7 @@ class OperationService:
             return failure
         assert record is not None
         expired = self.store.clock() - record.created_at >= RETENTION_SECONDS
-        expired_protected = expired and record.cleanup_protected and bool(
-            record.upstream_chat_id or (uses_omni_video_api(record) and record.upstream_operation_id)
-        )
+        expired_protected = expired and record.cleanup_protected and bool(record.upstream_chat_id)
         record = _observe_owned_cleanup(record)
         if not operation_account_matches(record):
             return _account_mismatch()
@@ -304,11 +300,10 @@ class OperationService:
     async def _read_media(self, record: OperationRecord, *, include_artifacts: bool) -> DomainResult[OperationReadData]:
         from .background import resume_media_worker, worker_active
 
-        omni_api = uses_omni_video_api(record)
-        upstream_id = record.upstream_operation_id if omni_api else record.upstream_chat_id
+        upstream_id = record.upstream_chat_id
         active = worker_active(record, now=self.store.clock())
         try:
-            artifacts = read_verified_media_artifacts(self.store, record, include_duration=include_artifacts and omni_api)
+            artifacts = read_verified_media_artifacts(self.store, record, include_duration=False)
             if record.state == "completed" and not artifacts:
                 raise ValueError("completed operation has no saved artifacts")
         except (OSError, ValueError):
@@ -318,7 +313,7 @@ class OperationService:
             )
         if upstream_id and not active and (
             record.state == "running"
-            or (include_artifacts and (not artifacts or (omni_api and record.cleanup_protected)))
+            or (include_artifacts and not artifacts)
         ):
             await resume_media_worker(self.store, record)
             record = self.store.get(record.operation_id) or record
@@ -330,7 +325,7 @@ class OperationService:
                          else CleanupState.PENDING if upstream_id else CleanupState.NOT_APPLICABLE)
         cleanup = CleanupObservation(state=cleanup_state, upstream_chat_id=record.upstream_chat_id)
         warnings: tuple[DomainWarning, ...] = ()
-        if (not omni_api and include_artifacts and artifacts and not record.retain_chat
+        if (include_artifacts and artifacts and not record.retain_chat
                 and cleanup_state not in {CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED}
                 and (record.cleanup_protected or record.cleanup_state == "not_scheduled")
                 and self.finalize_chat_cleanup is not None):
@@ -348,16 +343,14 @@ class OperationService:
         if not artifacts and not active and not upstream_id and state not in {OperationState.FAILED, OperationState.UNAVAILABLE}:
             state = OperationState.PARTIAL
         observable = upstream_id and cleanup.state not in {CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED}
-        if omni_api and state == OperationState.FAILED:
-            observable = None
         data = OperationReadData(
             operation_id=record.operation_id, operation=record.operation, state=state,
             continuation_possible=bool(artifacts or active or observable), report_available=False,
-            verification_status="local_artifacts_verified" if artifacts and not omni_api else record.verification_status,
+            verification_status="local_artifacts_verified" if artifacts else record.verification_status,
             media_type=record.media_type, artifacts=artifacts if include_artifacts else (),
             artifact_state=ArtifactState.LOCAL if artifacts else None, worker_active=active,
             error_code=record.error_code, cleanup=cleanup,
-            upstream_operation_id=record.upstream_operation_id if omni_api else None,
+            upstream_operation_id=None,
             source_operation_id=record.source_operation_id, source_artifact_id=record.source_artifact_id,
         )
         return _operation_read_result(data, warnings=warnings)

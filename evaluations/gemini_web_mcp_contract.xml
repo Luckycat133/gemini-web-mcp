@@ -17,11 +17,11 @@
   </qa_pair>
   <qa_pair>
     <question>How can a caller explicitly request the latest Omni video model and a 15-second video?</question>
-    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Hydrogen, accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and returns the original operation handle immediately by default, as do generate-music and generate-image. A positive wait_seconds only observes that operation. Paid gemini-omni-1.2-flash / GEMINI_API_KEY is disabled and rejected with INVALID_ARGUMENT. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
+    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Hydrogen, accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and returns the original operation handle immediately by default, as do generate-music and generate-image. A positive wait_seconds only observes that operation. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
   </qa_pair>
   <qa_pair>
-    <question>May a timed-out Gemini Omni API video start be repeated automatically, or deleted before saving its MP4?</question>
-    <answer>No. Paid Gemini API (gemini-omni-1.2-flash / GEMINI_API_KEY) is disabled for new submissions, and legacy interactions are never replayed; any existing verified interaction deletes only after its local MP4 is verified unless retain_chat=true.</answer>
+    <question>May a timed-out Gemini Web video start be repeated automatically, or deleted before saving its MP4?</question>
+    <answer>No. All video generation uses Gemini Web cookies only (no paid Gemini API route exists), timed-out starts are never replayed automatically, and owned chats delete only after the local MP4 is verified unless retain_chat=true.</answer>
   </qa_pair>
   <qa_pair>
     <question>When Flash and Flash-Lite both appear in the runtime registry, may Flash be selected by a fuzzy match to Flash-Lite?</question>

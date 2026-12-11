@@ -304,7 +304,6 @@ def test_repair_skips_unverified_web_media_even_with_pending_cleanup(monkeypatch
     ])
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
     assert background.repair_operation_cleanup(
         store, lambda _: CleanupObservation(state=CleanupState.PENDING), schedule,
     ) == 0
@@ -319,7 +318,6 @@ def test_repair_does_not_release_fresh_recoverable_partial(monkeypatch):
     ])
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
     repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
     assert repaired == 0
     assert store.released == []
@@ -335,7 +333,6 @@ def test_repair_does_not_release_retained_op(monkeypatch):
     ])
     monkeypatch.setattr(background, "current_account_key", lambda: "acc")
     monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
-    monkeypatch.setattr(background, "uses_omni_video_api", lambda record: False)
     repaired = background.repair_operation_cleanup(store, lambda cid: None, schedule)
     assert repaired == 0
     assert store.released == []

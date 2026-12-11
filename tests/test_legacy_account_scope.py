@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.constants import OMNI_VIDEO_API_BACKEND
 from src.domain import CleanupObservation, CleanupState, DomainResult
 from src.infrastructure.account_identity import (
     account_key_scope,
@@ -69,15 +68,6 @@ def test_no_credential_does_not_expand_or_authenticate_an_old_key(monkeypatch, o
     assert canonical_account_key(owner[1]) is None
     assert account_key_scope(owner[1]) == (owner[1],)
     assert not operation_account_matches(SimpleNamespace(account_key=owner[1], effective_backend=None))
-
-
-def test_api_backend_never_accepts_a_cookie_account_alias(monkeypatch, owner):
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-api-key")
-    assert not operation_account_matches(SimpleNamespace(account_key=owner[1], effective_backend=OMNI_VIDEO_API_BACKEND))
-    api_owner = hashlib.sha256(b"gemini-video-api\0synthetic-api-key").hexdigest()
-    assert operation_account_matches(SimpleNamespace(account_key=api_owner, effective_backend=OMNI_VIDEO_API_BACKEND))
-    monkeypatch.delenv("GEMINI_API_KEY")
-    assert not operation_account_matches(SimpleNamespace(account_key=api_owner, effective_backend=OMNI_VIDEO_API_BACKEND))
 
 
 def test_cleanup_reads_both_same_account_scopes_without_rewriting_or_foreign_listing(tmp_path, owner):

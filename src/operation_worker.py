@@ -104,16 +104,8 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
     store.bind_worker(operation_id, token, os.getpid())
     heartbeat = asyncio.create_task(_heartbeat(store, operation_id, token))
     kind = payload["kind"]
-    omni_job = kind in {"omni_video", "omni_video_resume"}
     reconciled_media_cleanup = False
     try:
-        if omni_job:
-            from .services.omni_video_jobs import run_omni_video_job
-            await run_omni_video_job(
-                store, operation_id, token, request=payload.pop("request", {}) if kind == "omni_video" else None,
-                poll_seconds=poll_seconds,
-            )
-            return
         record = store.get(operation_id)
         if kind == "media_resume" and record is not None and reconcile_owned_media_cleanup(store, record):
             reconciled_media_cleanup = True
@@ -327,35 +319,34 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             retirement_error = error
             cleanup_uncertain = True
         # Only due, unprotected cleanup is eligible. Active operations remain protected.
-        if not omni_job:
+        try:
+            from .client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
             try:
-                from .client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
+                if (not cleanup_uncertain and not reconciled_media_cleanup
+                        and pending_error is None and finalization_cancelled is None):
+                    saved_media = store.get(operation_id) if kind in {"media", "media_resume"} else None
+                    if saved_media is None or saved_media.error_code != "RATE_LIMITED":
+                        try:
+                            from .services.background import repair_operation_cleanup
+                            repair_operation_cleanup(
+                                store, _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
+                            )
+                        except Exception:
+                            pass
+                        await asyncio.wait_for(_drain_due_cleanup(), 20)
+            except asyncio.CancelledError as error:
+                finalization_cancelled = error
+            except Exception:
+                pass
+            finally:
                 try:
-                    if (not cleanup_uncertain and not reconciled_media_cleanup
-                            and pending_error is None and finalization_cancelled is None):
-                        saved_media = store.get(operation_id) if kind in {"media", "media_resume"} else None
-                        if saved_media is None or saved_media.error_code != "RATE_LIMITED":
-                            try:
-                                from .services.background import repair_operation_cleanup
-                                repair_operation_cleanup(
-                                    store, _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
-                                )
-                            except Exception:
-                                pass
-                            await asyncio.wait_for(_drain_due_cleanup(), 20)
+                    await asyncio.wait_for(_client_manager.reset_async(), 10)
                 except asyncio.CancelledError as error:
                     finalization_cancelled = error
                 except Exception:
                     pass
-                finally:
-                    try:
-                        await asyncio.wait_for(_client_manager.reset_async(), 10)
-                    except asyncio.CancelledError as error:
-                        finalization_cancelled = error
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+        except Exception:
+            pass
         if pending_error is None:
             if finalization_cancelled is not None:
                 raise finalization_cancelled
@@ -369,12 +360,9 @@ def main() -> None:
         from .sdk_auth_logging import suppress_sdk_auth_logs
         suppress_sdk_auth_logs()
         payload = json.load(sys.stdin)
-        if payload.get("kind") in {"omni_video", "omni_video_resume"}:
+        from .client_manager import isolated_worker_cookie_cache
+        with isolated_worker_cookie_cache():
             asyncio.run(run_worker(payload))
-        else:
-            from .client_manager import isolated_worker_cookie_cache
-            with isolated_worker_cookie_cache():
-                asyncio.run(run_worker(payload))
     except Exception:
         # No prompt, raw response, credential, or exception text may enter a worker log.
         raise SystemExit(1)

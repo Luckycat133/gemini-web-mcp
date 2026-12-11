@@ -14,13 +14,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Optional
 
-from ..constants import OMNI_VIDEO_MODEL
 from ..domain import Artifact, ArtifactKind, ArtifactState
 from .artifacts import (artifact_from_local_path, classify_artifact_state, detect_av_mime_type,
                         detect_image_mime_type, probe_playable_av_tracks, response_image_items, reusable_artifact_uri)
 
 logger = logging.getLogger(__name__)
-OMNI_ARTIFACT_MODEL_VERIFIED = "omni_model_and_artifact_verified"
 
 if TYPE_CHECKING:
     from ..infrastructure.operation_store import OperationRecord, OperationStore
@@ -174,7 +172,7 @@ def read_verified_media_artifacts(
             kind, str(path), source_chat_id=record.upstream_chat_id,
             requested_backend=record.requested_model, request_model=record.request_model,
             effective_backend=record.effective_backend,
-            observed_backend=(OMNI_VIDEO_MODEL if record.verification_status == OMNI_ARTIFACT_MODEL_VERIFIED else None),
+            observed_backend=None,
             duration_probe=_probe_duration if include_duration else None,
             dimensions_probe=_decode_generated_image if generated_image else None,
         )

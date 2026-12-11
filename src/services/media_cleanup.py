@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from ..infrastructure.account_identity import account_matches, operation_account_matches, uses_omni_video_api
+from ..infrastructure.account_identity import account_matches, operation_account_matches
 from ..infrastructure.cleanup_store import CleanupStore
 from ..infrastructure.operation_store import OperationRecord, OperationStore
 
@@ -11,7 +11,7 @@ def has_verified_owned_cleanup(record: OperationRecord) -> bool:
     """Read exact cleanup evidence for the currently bound, unprotected Web chat."""
     account, cid = record.account_key, record.upstream_chat_id
     if (not account or not cid or record.retain_chat or record.cleanup_protected
-            or uses_omni_video_api(record) or not operation_account_matches(record)):
+            or not operation_account_matches(record)):
         return False
     try:
         entry = CleanupStore().get(account, cid)

@@ -1155,8 +1155,6 @@ async def create(
     Background images accept ordered image_paths and can edit a verified saved
     image by source_operation_id and optional source_artifact_id. The saved
     image is attached before any other references.
-    For video, model="gemini-omni-1.2-flash" explicitly uses the paid Gemini API
-    with GEMINI_API_KEY and background mode. This route accepts duration_seconds from 3 to 15.
     Web video accepts duration_seconds=10 or 15 and aspect_ratio="16:9" or "9:16".
     Web music accepts music_duration (short, standard) and music_vocals
     (instrumental, vocals, auto).

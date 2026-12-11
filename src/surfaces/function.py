@@ -20,7 +20,6 @@ from ..adapters import (
 )
 from ..adapters.registration import selected_tools
 from ..client_wrapper import get_gemini_client, init_startup_infrastructure, initialize_client, server_lifespan
-from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
 from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
@@ -73,8 +72,6 @@ async def _submit(
         return _invalid_media("prompt must not be blank.")
     if model is not None and (not isinstance(model, str) or not model.strip()):
         return _invalid_media("model must not be blank when provided.")
-    if model is not None and normalize_model_alias(model) == OMNI_VIDEO_MODEL:
-        return _invalid_media("Paid Gemini API (gemini-omni-1.2-flash / GEMINI_API_KEY) is disabled; use Gemini Web.")
     resolved_wait = 0 if wait_seconds is None else wait_seconds
     if type(resolved_wait) is not int or not 0 <= resolved_wait <= MAX_RESULT_WAIT_SECONDS:
         return _invalid_media(f"wait_seconds must be a whole number from 0 through {MAX_RESULT_WAIT_SECONDS}.")

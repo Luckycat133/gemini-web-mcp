@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import inspect
 from typing import Any, Callable, Literal, TypedDict
 
-from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
 from .artifacts import response_chat_id
 from .cleanup_scope import observe_cleanup_frames
@@ -63,8 +62,6 @@ def video_options_error(
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
     image_path: str | None = None,
 ) -> str | None:
-    if normalize_model_alias(model) == OMNI_VIDEO_MODEL:
-        return "Paid Gemini API (gemini-omni-1.2-flash / GEMINI_API_KEY) is disabled; use Gemini Web."
     if media_type == "image":
         if duration_seconds is not None:
             return "duration_seconds is only supported for video generation."

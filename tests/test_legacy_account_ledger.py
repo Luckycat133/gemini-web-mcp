@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.constants import OMNI_VIDEO_API_BACKEND
 from src.infrastructure.account_identity import current_account_key
 from src.infrastructure.operation_store import OperationStore
 from src.services.research_reports import resolve_research_report
@@ -262,26 +261,6 @@ def test_legacy_saved_research_stays_local_and_rejects_other_accounts(ledger, mo
     provider.assert_not_called()
     monkeypatch.setenv("GEMINI_PSID", "synthetic-other-account")
     assert not source.account_matches()
-
-
-def test_legacy_web_media_recovery_does_not_alias_paid_api_owner(ledger, monkeypatch):
-    store, legacy, now = ledger
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-api-key")
-    store.create_or_get("op_web", "gemini_generate_video", media_type="video")
-    store.create_or_get("op_api", "gemini_generate_video", media_type="video", effective_backend=OMNI_VIDEO_API_BACKEND)
-    store.create_or_get("op_wrong_owner", "gemini_generate_video", media_type="video", effective_backend=OMNI_VIDEO_API_BACKEND)
-    _bind_legacy(store, "op_web", legacy)
-    _bind_legacy(store, "op_wrong_owner", legacy)
-    assert store.claim_worker("op_web", "owner")
-    assert store.checkpoint_media("op_web", worker_token="owner", chat_id="c_media", response_id="r_media", candidate_id="rc_media")
-    for operation_id in ("op_api", "op_wrong_owner"):
-        store.update(operation_id, state="running", phase="generation_observed", upstream_operation_id="interaction_fixture")
-    now[0] += 61
-    assert {record.operation_id for record in store.recoverable_media()} == {"op_web", "op_api"}
-    monkeypatch.delenv("GEMINI_PSID")
-    assert [record.operation_id for record in store.recoverable_media()] == ["op_api"]
-    monkeypatch.delenv("GEMINI_API_KEY")
-    assert store.recoverable_media() == ()
 
 
 def test_legacy_image_is_a_source_only_for_its_own_account(ledger, monkeypatch):

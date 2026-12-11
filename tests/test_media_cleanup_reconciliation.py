@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.constants import NATIVE_MEDIA_BROWSER_BACKEND, OMNI_VIDEO_API_BACKEND
+from src.constants import NATIVE_MEDIA_BROWSER_BACKEND
 from src.domain.artifacts import Artifact, ArtifactKind, ArtifactState
 from src.infrastructure.account_identity import current_account_keys
 from src.infrastructure.cleanup_store import CleanupStore
@@ -25,7 +25,6 @@ _IDENTITY = (_CHAT, "r_synthetic_original", "rc_synthetic_original")
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-owned-cleanup-account")
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-omni-key")
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", str(tmp_path / "cleanup.sqlite"))
     now = [1000.0]
     return OperationStore(tmp_path / "operations.sqlite", clock=lambda: now[0]), CleanupStore(), now
@@ -142,12 +141,12 @@ def test_cleanup_preserves_existing_artifact_metadata_without_changing_result_st
 
 
 @pytest.mark.parametrize("condition", [
-    "missing", "pending", "protected", "retained", "foreign", "other_chat", "omni", "read_error",
+    "missing", "pending", "protected", "retained", "foreign", "other_chat", "read_error",
 ])
 def test_ineligible_or_unverified_cleanup_never_changes_operation(stores, monkeypatch, condition):
     store, cleanup, _ = stores
     record = _seed(store, protected=condition == "protected", retained=condition == "retained",
-                   backend=OMNI_VIDEO_API_BACKEND if condition == "omni" else NATIVE_MEDIA_BROWSER_BACKEND)
+                   backend=NATIVE_MEDIA_BROWSER_BACKEND)
     if condition == "pending":
         cleanup.schedule(record.account_key, _CHAT, 0, "synthetic", retain=False)
     elif condition != "missing":

@@ -366,8 +366,6 @@ def register_media_tools(mcp: MCPServer):
         同步网页视频和音乐会等待原任务，未取得可验证结果时可继续查询返回的任务句柄。
         后台生图支持有序 image_paths，也可用 source_operation_id 和可选
         source_artifact_id 续编已保存的图片。源图排在本地参考图前。
-        视频可显式使用付费 API 模型 gemini-omni-1.2-flash，需 GEMINI_API_KEY
-        及后台模式。此路线接受 3 至 15 秒的 duration_seconds。
         网页视频支持 duration_seconds=10 或 15，以及 aspect_ratio="16:9" 或 "9:16"。
         网页音乐支持 music_duration（short、standard）及
         music_vocals（instrumental、vocals、auto）。

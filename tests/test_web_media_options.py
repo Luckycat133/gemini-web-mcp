@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from mcp import Client
 
-from src.constants import OMNI_VIDEO_MODEL, resolve_media_request
+from src.constants import resolve_media_request
 from src.domain import CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
 from src.domain.operations import OperationReadData
 from src.onboarding import domain_result_from_call
@@ -36,8 +36,6 @@ def test_web_video_and_explicit_api_options_stay_separate():
                                duration_seconds=None, aspect_ratio="wide", delete_after_seconds=None)
     assert video_options_error(media_type="music", model=None, thinking_level="standard",
                                duration_seconds=None, aspect_ratio="9:16", delete_after_seconds=None)
-    assert video_options_error(media_type=OMNI_VIDEO_MODEL and "video", model=OMNI_VIDEO_MODEL,
-                               thinking_level="standard", duration_seconds=3, delete_after_seconds=None)
 
 
 def test_video_options_reach_generation_scope_and_unsupported_client_refuses():
