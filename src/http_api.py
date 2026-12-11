@@ -7,7 +7,7 @@ import base64
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
@@ -52,6 +52,10 @@ from .client_wrapper import (
 )
 from .constants import is_generation_failure_reply, is_research_refusal_reply
 from .domain.results import DomainErrorCode, classify_exception
+from .domain import CleanupObservation, CleanupState
+from .infrastructure.account_identity import current_account_key
+from .remote_chat_cleanup_manager import default_cleanup_guard
+from .session_manager import SessionState
 from .services.cleanup_scope import observe_cleanup_frames
 from .services.process_session_transport import (
     ProcessSessionAttachmentError,
@@ -199,6 +203,47 @@ class _PreparedMessage:
     attachments: tuple[tuple[bytes, str], ...] = ()
 
 
+@dataclass
+class _HttpChatCleanupLease:
+    store: StickyChatStore
+    owner: str | None
+    cids: set[str] = field(default_factory=set)
+    closed: bool = False
+
+    def pin(self, cid: str) -> None:
+        if self.closed:
+            return
+        if cid not in self.cids:
+            self.store._pin_cid(self.owner, cid)
+            self.cids.add(cid)
+
+    def retain(self, cid: str) -> None:
+        if self.closed:
+            return
+        self.pin(cid)
+        self.store._uncertain_cids.add((self.owner, cid))
+
+    async def release(self, *, cleanup: list[str] | tuple[str, ...] = ()) -> None:
+        if self.closed:
+            return
+        for cid in cleanup:
+            self.pin(cid)
+        self.closed = True
+        self.store._pending_cid_cleanup.update((self.owner, cid) for cid in cleanup)
+        await self.release_cids(list(self.cids))
+
+    async def release_cids(self, cids: list[str], *, cleanup: bool = False) -> None:
+        if cleanup:
+            self.store._pending_cid_cleanup.update((self.owner, cid) for cid in cids)
+        targets = []
+        for cid in set(cids) & self.cids:
+            self.cids.remove(cid)
+            if self.store._unpin_cid(self.owner, cid):
+                targets.append(cid)
+        if targets:
+            await _cleanup_chat_ids(targets, retry_delay=1.5, owner_account=self.owner)
+
+
 class StickyChatStore:
     """Bounded LRU store mapping conversation prefixes to active Gemini ChatSession metadata."""
 
@@ -215,12 +260,83 @@ class StickyChatStore:
         self._entries: OrderedDict[tuple[Any, ...], _StickyEntry] = OrderedDict()
         self._uncertain_requests: OrderedDict[tuple[Any, ...], str] = OrderedDict()
         self._request_locks: dict[tuple[Any, ...], tuple[asyncio.Lock, int]] = {}
+        self._cid_pins: dict[tuple[str | None, str], tuple[SessionState, int]] = {}
+        self._uncertain_cids: set[tuple[str | None, str]] = set()
+        self._pending_cid_cleanup: set[tuple[str | None, str]] = set()
         self._cid_counts: dict[str, int] = {}
         self._cid_keys: dict[str, list[tuple[Any, ...]]] = {}
         self._cid_locks: dict[str, asyncio.Lock] = {}
         self._hits = 0
         self._misses = 0
         self._guard = asyncio.Lock()
+
+    def cleanup_lease(self) -> _HttpChatCleanupLease:
+        return _HttpChatCleanupLease(self, current_account_key())
+
+    def _cid_protected(self, cid: str) -> bool:
+        return any(key[1] == cid for key in self._cid_pins)
+
+    def require_verified_previous_turn(self, owner: str | None, cid: str | None) -> None:
+        if cid and (owner, cid) in self._uncertain_cids:
+            raise ProcessSessionUncertainError("The original Chat turn has no verified outcome.")
+        if cid and (owner, cid) in self._pending_cid_cleanup:
+            raise ProcessSessionUncertainError("The queued Chat conversation was retired before dispatch.")
+
+    def _pin_cid(self, owner: str | None, cid: str) -> None:
+        key = (owner, cid)
+        state, users = self._cid_pins.get(key, (None, 0))
+        if state is None:
+            state = SessionState(session=None, upstream_chat_id=cid, account_key=owner, unverified_chat_ids={cid})
+        self._cid_pins[key] = (state, users + 1)
+        self._cid_locks.setdefault(cid, asyncio.Lock())
+        try:
+            observation = schedule_remote_chat_cleanup(
+                cid, retain_chat=True, source="http_api:active", _owner_account=owner,
+            )
+            # Offline adapters may omit the receipt. A real receipt must prove
+            # retention; an already claimed deletion cannot safely be reused.
+            if observation is not None and (
+                not isinstance(observation, CleanupObservation) or observation.state != CleanupState.RETAINED
+                or observation.upstream_chat_id != cid
+            ):
+                raise ProcessSessionUncertainError("The Chat conversation could not be protected from cleanup.")
+        except Exception as error:
+            self._uncertain_cids.add(key)
+            self._cid_pins[key] = (state, users)
+            if isinstance(error, ProcessSessionUncertainError):
+                raise
+            raise ProcessSessionUncertainError("The Chat conversation cleanup protection could not be verified.") from error
+
+    def _unpin_cid(self, owner: str | None, cid: str) -> bool:
+        key = (owner, cid)
+        state, users = self._cid_pins[key]
+        if users > 1:
+            self._cid_pins[key] = (state, users - 1)
+            return False
+        if key in self._uncertain_cids:
+            self._cid_pins[key] = (state, 0)
+            return False
+        self._cid_pins.pop(key)
+        if self._cid_protected(cid):
+            return False
+        if cid not in self._cid_counts:
+            self._cid_locks.pop(cid, None)
+        cleanup = key in self._pending_cid_cleanup
+        self._pending_cid_cleanup.discard(key)
+        if cleanup:
+            # Deferred deletion invalidates every checkpoint, including ones
+            # recorded after retirement while another reference held the CID.
+            for entry_key in self._cid_keys.pop(cid, []):
+                self._entries.pop(entry_key, None)
+            self._cid_counts.pop(cid, None)
+            self._cid_locks.pop(cid, None)
+        with suppress(Exception):
+            schedule_remote_chat_cleanup(
+                cid, retain_chat=False, delete_after_seconds=0 if cleanup else max(0, int(self._idle_ttl_seconds)),
+                source="http_api:cleanup_retry" if cleanup else "http_api:sticky",
+                reschedule_pending=True, _owner_account=owner,
+            )
+        return cleanup
 
     def lock_for(self, chat_id: str | None) -> asyncio.Lock:
         if not chat_id:
@@ -264,6 +380,7 @@ class StickyChatStore:
         thinking_level: str,
         system_hash: str,
         fingerprints: list[str],
+        cleanup_lease: _HttpChatCleanupLease | None = None,
     ) -> tuple[int, tuple[str, ...], str | None] | None:
         expired_cids: list[str] = []
         matched: tuple[int, tuple[str, ...], str | None] | None = None
@@ -276,9 +393,13 @@ class StickyChatStore:
                 key = (model, thinking_level, system_hash, tuple(fingerprints[:split_idx]))
                 entry = self._entries.get(key)
                 if entry is not None:
+                    owner = cleanup_lease.owner if cleanup_lease is not None else current_account_key()
+                    self.require_verified_previous_turn(owner, entry.chat_id)
                     entry.updated_at = time.monotonic()
                     self._entries.move_to_end(key)
                     matched = (split_idx, entry.metadata, entry.chat_id)
+                    if entry.chat_id and cleanup_lease is not None:
+                        cleanup_lease.pin(entry.chat_id)
                     break
             if matched is not None:
                 self._hits += 1
@@ -354,10 +475,14 @@ class StickyChatStore:
                     if old_entry is not None and old_entry.chat_id:
                         self._decrement_cid_locked(old_entry.chat_id, evict_cids)
             while len(self._entries) > self._max_sessions:
-                oldest_key, oldest = self._entries.popitem(last=False)
+                oldest_key = next((candidate for candidate, entry in self._entries.items()
+                                   if not entry.chat_id or not self._cid_protected(entry.chat_id)), None)
+                if oldest_key is None:
+                    break
+                oldest = self._entries.pop(oldest_key)
                 if oldest.chat_id:
                     self._remove_key_tracking_locked(oldest_key, oldest.chat_id, evict_cids)
-        if cid:
+        if cid and not self._cid_protected(cid):
             with suppress(Exception):
                 schedule_remote_chat_cleanup(
                     cid,
@@ -376,22 +501,29 @@ class StickyChatStore:
             for key in self._cid_keys.pop(cid, []):
                 self._entries.pop(key, None)
             self._cid_counts.pop(cid, None)
-            self._cid_locks.pop(cid, None)
-        await _cleanup_chat_ids([cid], retry_delay=1.5)
+            if not self._cid_protected(cid):
+                self._cid_locks.pop(cid, None)
+            else:
+                self._pending_cid_cleanup.update(key for key in self._cid_pins if key[1] == cid)
+        if not self._cid_protected(cid):
+            await _cleanup_chat_ids([cid], retry_delay=1.5)
 
     async def close(self) -> None:
         async with self._guard:
-            all_cids = list(self._cid_counts.keys())
-            self._entries.clear()
+            all_cids = [cid for cid in self._cid_counts if not self._cid_protected(cid)]
+            self._entries = OrderedDict((key, entry) for key, entry in self._entries.items()
+                                        if entry.chat_id and self._cid_protected(entry.chat_id))
             self._uncertain_requests.clear()
-            self._cid_counts.clear()
-            self._cid_keys.clear()
-            self._cid_locks.clear()
+            for cid in all_cids:
+                self._cid_counts.pop(cid, None)
+                self._cid_keys.pop(cid, None)
+                self._cid_locks.pop(cid, None)
         await _cleanup_chat_ids(all_cids)
 
     def _prune_expired_locked(self) -> list[str]:
         cutoff = time.monotonic() - self._idle_ttl_seconds
-        stale_keys = [k for k, v in self._entries.items() if v.updated_at < cutoff]
+        stale_keys = [k for k, v in self._entries.items() if v.updated_at < cutoff
+                      and not (v.chat_id and self._cid_protected(v.chat_id))]
         to_delete: list[str] = []
         for key in stale_keys:
             entry = self._entries.pop(key)
@@ -413,7 +545,8 @@ class StickyChatStore:
         if count <= 0:
             self._cid_counts.pop(cid, None)
             self._cid_keys.pop(cid, None)
-            self._cid_locks.pop(cid, None)
+            if not self._cid_protected(cid):
+                self._cid_locks.pop(cid, None)
             out.append(cid)
         else:
             self._cid_counts[cid] = count
@@ -506,10 +639,21 @@ def _resolve_temporary_chat(request: Request, *, one_shot: bool) -> bool:
     return bool(one_shot or _temporary_chat_enabled())
 
 
-async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> None:
+async def _cleanup_chat_ids(
+    cids: list[str], *, retry_delay: float = 0.0, owner_account: str | None = None,
+) -> None:
     targets = [cid for cid in dict.fromkeys(cids) if cid]
     if not targets:
         return
+    owner = owner_account or current_account_key()
+
+    def protected(cid: str) -> bool:
+        if current_account_key() != owner:
+            return True
+        try:
+            return default_cleanup_guard(cid, account_key=owner)
+        except Exception:
+            return True
 
     async def _get_live_client() -> Any:
         with suppress(Exception):
@@ -520,21 +664,31 @@ async def _cleanup_chat_ids(cids: list[str], *, retry_delay: float = 0.0) -> Non
         return None
 
     async def _delete_one(cid: str) -> None:
+        if protected(cid):
+            return
         deleted = False
         live_client = await _get_live_client()
         # no_hang_scope() (slot 49=40) registers neon/carbon chats in the Tasks tab even when
         # temporary=True; remove Task metadata before deleting the chat so nothing lingers in Tasks.
+        if protected(cid):
+            return
         if live_client is not None and getattr(live_client, "client", None) is not None:
             with suppress(Exception):
                 await _delete_task_metadata(live_client, cid)
+        if protected(cid):
+            return
         with suppress(Exception):
             deleted = bool(await delete_remote_chat(cid))
         if not deleted and retry_delay > 0:
             await asyncio.sleep(retry_delay)
             live_client = await _get_live_client()
+            if protected(cid):
+                return
             if live_client is not None and getattr(live_client, "client", None) is not None:
                 with suppress(Exception):
                     await _delete_task_metadata(live_client, cid)
+            if protected(cid):
+                return
             with suppress(Exception):
                 deleted = bool(await delete_remote_chat(cid))
         if not deleted:
@@ -981,6 +1135,8 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
         return status, err_type, str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     if isinstance(err, _StreamGenerateRateLimitedError):
         return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
+    if is_generation_failure_reply(str(err)):
+        return 502, "api_error", str(err), {}
     classified = classify_exception(err)
     if classified.error and classified.error.code in {DomainErrorCode.AUTH_EXPIRED, DomainErrorCode.AUTH_REQUIRED}:
         msg = classified.error.message
@@ -1768,6 +1924,7 @@ async def _execute_gemini_stream(
         if cooldown_rem > 0:
             raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
     limiter.reserve()
+    cleanup_lease = store.cleanup_lease()
     try:
         system_hash = _sha256_text(effective_system)
         fingerprints = [m.fingerprint for m in messages]
@@ -1776,6 +1933,7 @@ async def _execute_gemini_stream(
             thinking_level=thinking_level,
             system_hash=system_hash,
             fingerprints=fingerprints,
+            cleanup_lease=cleanup_lease,
         )
         sticky_hit = match is not None
         fresh_prompt = _serialize_fresh_prompt(effective_system, messages)
@@ -1797,8 +1955,11 @@ async def _execute_gemini_stream(
             cached_tokens = 0
 
         client = await initialize_client()
+        if cleanup_lease.owner is None and not cleanup_lease.cids:
+            cleanup_lease.owner = current_account_key()
     except BaseException:
         limiter.cancel_reservation()
+        await cleanup_lease.release()
         raise
 
     async def run_stream_locked() -> AsyncGenerator[tuple[str, Any], None]:
@@ -1841,9 +2002,16 @@ async def _execute_gemini_stream(
             error_cid = getattr(error, "process_session_cid", None)
             if isinstance(error_cid, str) and error_cid.startswith("c_") and error_cid not in observed_cids:
                 observed_cids.append(error_cid)
-            for uncertain_cid in observed_cids:
+            for uncertain_cid in set(observed_cids) | cleanup_lease.cids:
+                try:
+                    cleanup_lease.retain(uncertain_cid)
+                except ProcessSessionUncertainError:
+                    # Failed canonical protection already installed a local
+                    # uncertain guard. Fence every other owned CID as well.
+                    pass
                 with suppress(Exception):
-                    schedule_remote_chat_cleanup(uncertain_cid, retain_chat=True, source="http_api:uncertain")
+                    schedule_remote_chat_cleanup(uncertain_cid, retain_chat=True, source="http_api:uncertain",
+                                                 _owner_account=cleanup_lease.owner)
 
         def _on_observed_identity(obj: Any) -> None:
             cand = extract_remote_chat_id(obj)
@@ -1855,14 +2023,7 @@ async def _execute_gemini_stream(
                     return
             if cand not in observed_cids:
                 observed_cids.append(cand)
-            with suppress(Exception):
-                schedule_remote_chat_cleanup(
-                    cand,
-                    retain_chat=False,
-                    delete_after_seconds=60 if one_shot else max(60, int(store.idle_ttl_seconds)),
-                    source="http_api:oneshot" if one_shot else "http_api:sticky",
-                    reschedule_pending=True,
-                )
+            cleanup_lease.pin(cand)
 
         try:
             while True:
@@ -1891,9 +2052,12 @@ async def _execute_gemini_stream(
                         prev_cid = None
                         existing_meta = None
                         await store.evict_chat(evict_target)
-                        targets = [t for t in targets if t != evict_target]
+                        if evict_target not in targets:
+                            targets.append(evict_target)
                     if targets:
-                        await _cleanup_chat_ids(targets, retry_delay=1.5)
+                        for target in targets:
+                            cleanup_lease.pin(target)
+                        await cleanup_lease.release_cids(targets, cleanup=True)
 
                 def _flush_provisional() -> list[tuple[str, Any]]:
                     nonlocal provisional_mode, downstream_emitted
@@ -1925,6 +2089,9 @@ async def _execute_gemini_stream(
                         # Serialize per-session turns before acquiring a global concurrency slot
                         # so concurrent requests on the same chat never starve other sessions.
                         async with store.lock_for(prev_cid):
+                            # A prior turn may become uncertain after this
+                            # continuation matched and queued behind its lock.
+                            store.require_verified_previous_turn(cleanup_lease.owner, prev_cid)
                             # An SDK failure in another request can retire our cached client.
                             # Resolve readiness before deciding the transport/cooldown lane.
                             client = await limiter.acquire_slot_client(0)
@@ -2256,7 +2423,7 @@ async def _execute_gemini_stream(
             if not tool_calls and is_generation_failure_reply(full_visible):
                 if prev_cid:
                     await store.evict_chat(prev_cid)
-                raise RuntimeError("Gemini Web returned a transient generation error")
+                raise RuntimeError(full_visible)
             cid = (
                 observed_meta[0]
                 if observed_meta and observed_meta[0].startswith("c_")
@@ -2266,7 +2433,7 @@ async def _execute_gemini_stream(
                 cleanup_targets = list(observed_cids)
                 if cid and cid not in cleanup_targets:
                     cleanup_targets.append(cid)
-                await _cleanup_chat_ids(cleanup_targets, retry_delay=1.5)
+                await cleanup_lease.release(cleanup=cleanup_targets)
                 recorded = True
             elif observed_meta and (full_visible or tool_calls):
                 assistant_blocks: list[dict[str, Any]] = []
@@ -2315,14 +2482,19 @@ async def _execute_gemini_stream(
         finally:
             if not reservation_consumed:
                 limiter.cancel_reservation()
+            cleanup_targets = []
             if not recorded and not attachment_scope_changed and not generation_uncertain:
                 protected_cid = prev_cid if existing_meta is not None else None
                 cleanup_targets = [c for c in observed_cids if c != protected_cid]
                 orphan_cid = _extract_chat_cid(active_chat, final_response)
                 if orphan_cid and orphan_cid != protected_cid and orphan_cid not in cleanup_targets:
                     cleanup_targets.append(orphan_cid)
-                if cleanup_targets:
-                    asyncio.create_task(_cleanup_chat_ids(cleanup_targets, retry_delay=1.5))
+                for target in cleanup_targets:
+                    cleanup_lease.pin(target)
+            if attachment_scope_changed:
+                for target in cleanup_lease.cids:
+                    cleanup_lease.retain(target)
+            await cleanup_lease.release(cleanup=cleanup_targets)
 
     async def run_stream() -> AsyncIterator[tuple[str, Any]]:
         entered = False
@@ -2337,6 +2509,7 @@ async def _execute_gemini_stream(
         finally:
             if not entered:
                 limiter.cancel_reservation()
+            await cleanup_lease.release()
 
     return sticky_hit, prev_cid, cached_tokens, run_stream()
 

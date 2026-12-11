@@ -9,6 +9,19 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.17] - 2026-12-11
+
+### Fixed
+
+- Protect HTTP Chat identities while turns are queued or generating, including the first observed upstream identity. Idle expiry and LRU eviction must preserve active chats and their existing per-chat serial locks; release verified results back to the normal idle-retention policy.
+- Preserve accepted turns with uncertain outcomes under their original account instead of allowing background cleanup to delete them. Cleanup guards apply before deleting associated Task metadata as well as the conversation.
+- Return the original recognized upstream generation-failure reply when retries are exhausted, rather than replacing it with a generic transient-error message. The requested model remains unchanged.
+- Bind ProcessSession dispatch diagnostics to the selected model, thinking level, continuation state and first observed chat identity, without logging request text or credentials.
+
+### Known limitations
+
+- A prepared HTTP response that is never consumed conservatively retains its referenced chat. That persisted retention survives a gateway restart and requires explicit result verification before cleanup.
+
 ## [0.25.16] - 2026-12-11
 
 ### Fixed

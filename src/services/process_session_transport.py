@@ -716,7 +716,10 @@ async def stream_process_session(
             # The server may accept a POST even if its HTTP response is lost.
             # Observe this SID instead of dispatching another generation.
             prompt_submitted = True
-            logger.info("process_session prompt_dispatch request=%s files=%d", req_uuid, len(uploaded_files))
+            logger.info(
+                "process_session prompt_dispatch request=%s model=%s thinking=%s continuation=%d files=%d",
+                req_uuid, model, thinking_level, int(continuation is not None), len(uploaded_files),
+            )
             try:
                 response = await post_checked(*args, **kwargs)
             except RequestException as error:
@@ -901,6 +904,7 @@ async def stream_process_session(
                                                     cont_token = frame.continuation_token
                                                 if cid and not identity_reported:
                                                     identity_reported = True
+                                                    logger.info("process_session identity request=%s model=%s cid=%s", req_uuid, model, cid)
                                                     observe_upstream_identity(
                                                         ProcessSessionChunk(cid=cid, rid=r_id, rcid=rcid, continuation_token=cont_token)
                                                     )

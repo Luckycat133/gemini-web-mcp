@@ -489,7 +489,10 @@ def test_http_api_defaults_all_chat_models_to_process_session_and_falls_back(mon
         assert r1.json()["choices"][0]["message"]["content"] == "TEMP_PONG"
         assert ps_calls[-1]["temporary"] is True
         assert "c_temp_ps" in deleted
-        assert scheduled == []
+        temp_policies = [options for cid, options in scheduled if cid == "c_temp_ps"]
+        assert temp_policies[0]["retain_chat"] is True
+        assert temp_policies[-1]["retain_chat"] is False
+        assert temp_policies[-1]["delete_after_seconds"] == 0
 
         # 2. Multi-turn Hydrogen -> Turn 1 + Turn 2 sticky continuation via ps: token (native temporary=True by default)
         r2a = tc.post("/v1/messages", json={
