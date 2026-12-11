@@ -20,9 +20,6 @@ from ..constants import (
 from ..domain import ArtifactKind, ArtifactState
 from ..domain.results import classify_exception
 from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.rpc_contracts import (
-    read_completed_music_failure_turn,
-)
 from .artifacts import is_response_queued, observed_backend_from_response, response_chat_id
 from .client_timeouts import client_readback_scope
 from .model_policy import model_selection_from_response
@@ -356,7 +353,7 @@ async def _save_response(
                 try:
                     with client_readback_scope(client):
                         proof = await _media_jobs_mod().await_before_deadline(
-                            read_completed_music_failure_turn(client, cid, rid, rcid, text), timeout=readback_timeout,
+                            _media_jobs_mod().read_completed_music_failure_turn(client, cid, rid, rcid, text), timeout=readback_timeout,
                         )
                     if proof.status == "rejected" and proof.reject_code == 429:
                         raise NativeMediaGenerationError("RATE_LIMITED", submitted=True, chat_id=cid)

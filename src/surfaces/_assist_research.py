@@ -97,6 +97,7 @@ async def _handle_research_report_action(
         artifact_result,
         artifact_save_failure_result,
     )
+    from ..services.research_reports import resolve_research_report
     from ..tools.research import (
         _create_research_report_artifact,
         _fetch_deep_research_immersive_report,
@@ -104,7 +105,7 @@ async def _handle_research_report_action(
         _research_report_actions_payload,
     )
 
-    source, unavailable = await _assist_mod().resolve_research_report(
+    source, unavailable = await resolve_research_report(
         chat_id=None,
         operation_id=operation_id,
         client_provider=get_gemini_client,

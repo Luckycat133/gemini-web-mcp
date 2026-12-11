@@ -124,7 +124,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                         extra_text.append(f"[{item.id}] {item.text}")
                 if extra_text:
                     session_message = f"{prompt.rstrip()}\n\n" + "\n".join(extra_text)
-            response = await _ask_session(
+            response = await _assist_mod()._ask_session(
                 session_message,
                 session_id=session_id,
                 model=resolved_model,
@@ -144,7 +144,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     inputs=_normalize_understand_inputs(cleaned_inputs),
                     model=resolved_model,
                     thinking_level=resolved_thinking,
-                    cleanup_source="_assist_mod().gemini_understand",
+                    cleanup_source="gemini_understand",
                     retain_chat=bool(retain_chat),
                 )
             )
@@ -152,7 +152,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             return _render_understand_response(understand_result, compact=True)
 
         if notebook_ids:
-            response = await _ask_notebook(
+            response = await _assist_mod()._ask_notebook(
                 prompt,
                 model=resolved_model,
                 thinking_level=resolved_thinking,
@@ -164,7 +164,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
 
-        response = await _ask_text(
+        response = await _assist_mod()._ask_text(
             prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
             compact=True,
         )

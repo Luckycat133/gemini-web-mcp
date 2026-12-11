@@ -36,6 +36,7 @@ from ..infrastructure.response_fields import has_ready_research_report
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.account_identity import operation_account_matches
 from ..services.model_policy import model_policy_scope
+from ..services.research_reports import resolve_research_report as resolve_research_report
 from ..services.research import (
     RESEARCH_DEFERRED_CLEANUP_SECONDS,
     ResearchRequest,

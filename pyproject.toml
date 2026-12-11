@@ -79,3 +79,27 @@ warn_unused_configs = true
 # Third-party dependencies that ship no py.typed marker nor PEP 561 stubs.
 module = ["gemini_webapi.*", "browser_cookie3"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Internal extracted mixin and facade helper submodules rely on host-class attributes and dynamic facade lookups.
+module = [
+    "src._client_cache",
+    "src._cookie_browser",
+    "src._cookie_probe",
+    "src._remote_chat_cleanup_ops",
+    "src._thinking_models",
+    "src._thinking_scopes",
+    "src.infrastructure._operation_store_approvals",
+    "src.infrastructure._operation_store_recovery",
+    "src.infrastructure._operation_store_workers",
+    "src.services._chat_helpers",
+    "src.services._chat_session",
+    "src.services._task_schedules_helpers",
+    "src.services._task_schedules_mutations",
+    "src.services._task_schedules_status",
+    "src.services._web_tasks_helpers",
+    "src.surfaces._assist_ask",
+    "src.surfaces._assist_lean",
+    "src.surfaces._assist_research",
+]
+disable_error_code = ["attr-defined", "no-any-return", "arg-type", "misc"]
