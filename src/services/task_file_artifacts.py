@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from ..domain.task_files import TaskFile
+from .artifact_file_io import matches_artifact_bytes
 
 MAX_TASK_FILE_BYTES = 50_000_000
 
@@ -62,16 +63,12 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
         try:
             os.link(temporary, path)
         except FileExistsError:
-            with path.open("rb") as previous:
-                prior_digest = hashlib.file_digest(previous, "sha256").hexdigest()
-            if path.stat().st_size != size or prior_digest != digest:
+            if not matches_artifact_bytes(path, size, digest):
                 raise ValueError("Task file identity conflicts with existing bytes") from None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    with path.open("rb") as saved:
-        saved_digest = hashlib.file_digest(saved, "sha256").hexdigest()
-    if path.stat().st_size != size or saved_digest != digest:
+    if not matches_artifact_bytes(path, size, digest):
         raise ValueError("Task file readback failed")
     return Artifact(id=f"artifact_{identity}", kind=ArtifactKind.FILE, state=ArtifactState.LOCAL,
                     title=item.name, local_path=str(path), mime_type=item.mime_type, size_bytes=size,

@@ -2,13 +2,13 @@
 
 ## Runtime and ownership
 
-Python 3.11+, MCP Python SDK v2. `src/server.py` owns the main surface; `src/skill_server.py` the compact surface; `src/surfaces/assist.py` the five-tool assist surface; `src/onboarding.py` public installation examples. All surfaces stay thin adapters over `src/services/`.
+Python 3.11+, MCP Python SDK v2. `src/surfaces/function.py` owns the eight-tool `gemini-web-mcp` server and `src/cli.py` the `gemini-web-cli` management command. `src/server.py` selects compatibility profiles. The compact, assist and account modules and the onboarding preflight have [installed launch examples](docs/client-examples.md). All surfaces stay thin adapters over `src/services/`.
 
 `src/domain/` defines results/artifacts; `src/adapters/mcp_sdk.py` is the single SDK/protocol-model import boundary; adapters preserve text/structured compatibility. `src/infrastructure/` owns evidence-backed Web RPC contracts and pure parsers. Shared client/session/cookie/cleanup managers remain the lifecycle owners. `src/tools/manage.py` is only a compatibility registration adapter, never a dependency of compact or unrelated services.
 
 ## Change contracts
 
-- Keep `gemini_` tool names stable. Cross-surface workflow logic belongs in services; rendering and argument compatibility belong in adapters.
+- Keep public tool names stable, including the hyphenated function catalog and `gemini_` account/compatibility tools. Cross-surface workflow logic belongs in services; rendering and argument compatibility belong in adapters.
 - Tool changes preserve registration, annotations, result states and relevant primary/compact parity. Update `evaluations/gemini_web_mcp_contract.xml` when capabilities or safety metadata change.
 - RPC changes belong in `src/infrastructure/rpc_contracts.py`, with fixtures for success, empty, rejection and changed shape. Mutation services return read-back status; never turn missing evidence into success.
 - **Task auto-approval invariants (2026-12-08)**: Keep Mac `local_machine` tool cards approved via Mac `Gemini.app` UI (`GEMINI_TASK_MAC_APP_APPROVALS=true` by default), never route Mac local tasks through Web RPC; Web RPC approvals in `src/services/web_task_approvals.py` must preserve each conversation's existing model (`neon`/`carbon`/`auto`) instead of hardcoding `hydrogen`, and keep Web RPC polling decoupled from Mac AX tree walks.
@@ -17,7 +17,7 @@ Python 3.11+, MCP Python SDK v2. `src/server.py` owns the main surface; `src/ski
 ## Commands
 
 - Setup: `python -m venv .venv && . .venv/bin/activate`, then `pip install -e ".[all,dev]"`.
-- Business surfaces: `gemini-mcp-function` for Gemini functionality and `gemini-mcp-account` for explicit account work. `gemini-mcp-server` defaults to the function surface when `GEMINI_TOOLS` is unset.
+- Business surfaces: `gemini-web-mcp` starts the eight-tool function server; `python -I -m src.surfaces.account` starts the six-tool account server. `gemini-web-cli` owns account CLI commands. `python -m src.server` selects compatibility profiles and defaults to function when `GEMINI_TOOLS` is unset.
 - Compatibility profiles: `GEMINI_TOOLS=core python -m src.server`; use `all` only for broader maintenance. The published 0.2.2 interface divergence is documented in `docs/source-update-integration.md`.
 - Static gates: `python -m ruff check src tests scripts` and `python -m mypy src scripts`.
 - Offline suite: `python -m pytest -q`; architecture/distribution gate: `python scripts/run_contract_checklist.py`.

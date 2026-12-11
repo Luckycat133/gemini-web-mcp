@@ -8,12 +8,12 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 from typing import Any
 from urllib.parse import urlsplit
 
 from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from ..infrastructure.account_identity import operation_account_matches
+from .artifact_file_io import link_artifact_bytes
 
 RESEARCH_REPORT_PREVIEW_CHARS = 4000
 MAX_RESEARCH_REPORT_BYTES = 50_000_000
@@ -140,35 +140,24 @@ def save_research_result(store: Any, record: Any, document: Any) -> Artifact:
         research_destination(store, record)
         directory.chmod(0o700)
     research_destination(store, record)
-    temporary: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".research-report-", delete=False) as stream:
-            temporary = Path(stream.name)
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            if hashlib.sha256(_read_report_bytes(path)).hexdigest() != digest:
-                raise ResearchResultUnavailable("The report destination contains different bytes.") from None
-        directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-        if not operation_account_matches(record):
-            raise ResearchResultUnavailable("The report account changed before saving.")
-        artifact = Artifact(id=_report_identity(record, path), kind=ArtifactKind.REPORT,
-            state=ArtifactState.LOCAL, title="Research report", local_path=str(path), mime_type="text/markdown",
-            size_bytes=len(encoded), source_chat_id=record.upstream_chat_id,
-            verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
-                methods=("research_document_readback", "sha256_checked"), details={"sha256": digest}))
-        store.save_research_result_artifact(record, artifact)
+        link_artifact_bytes(path, encoded, prefix=".research-report-", sync_file=True)
+    except FileExistsError:
+        if hashlib.sha256(_read_report_bytes(path)).hexdigest() != digest:
+            raise ResearchResultUnavailable("The report destination contains different bytes.") from None
+    directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fsync(directory_fd)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        os.close(directory_fd)
+    if not operation_account_matches(record):
+        raise ResearchResultUnavailable("The report account changed before saving.")
+    artifact = Artifact(id=_report_identity(record, path), kind=ArtifactKind.REPORT,
+        state=ArtifactState.LOCAL, title="Research report", local_path=str(path), mime_type="text/markdown",
+        size_bytes=len(encoded), source_chat_id=record.upstream_chat_id,
+        verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
+            methods=("research_document_readback", "sha256_checked"), details={"sha256": digest}))
+    store.save_research_result_artifact(record, artifact)
     loaded = load_research_result(store, record, include_text=False)
     if loaded is None:
         raise ResearchResultUnavailable("The report metadata could not be read back.")

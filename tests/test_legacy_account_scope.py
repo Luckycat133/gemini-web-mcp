@@ -74,7 +74,7 @@ def test_no_credential_does_not_expand_or_authenticate_an_old_key(monkeypatch, o
 def test_api_backend_never_accepts_a_cookie_account_alias(monkeypatch, owner):
     monkeypatch.setenv("GEMINI_API_KEY", "synthetic-api-key")
     assert not operation_account_matches(SimpleNamespace(account_key=owner[1], effective_backend=OMNI_VIDEO_API_BACKEND))
-    api_owner = hashlib.sha256(b"gemini-video-api\0synthetic-api-key").hexdigest()
+    api_owner = hashlib.pbkdf2_hmac("sha256", b"synthetic-api-key", b"gemini-video-api", 100_000).hex()
     assert operation_account_matches(SimpleNamespace(account_key=api_owner, effective_backend=OMNI_VIDEO_API_BACKEND))
     monkeypatch.delenv("GEMINI_API_KEY")
     assert not operation_account_matches(SimpleNamespace(account_key=api_owner, effective_backend=OMNI_VIDEO_API_BACKEND))

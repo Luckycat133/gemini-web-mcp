@@ -1,12 +1,27 @@
 # Two Business Surfaces and Shared Services
 
-One repository and distribution expose independent six-tool MCP entries `gemini-mcp-function` and `gemini-mcp-account`. The function surface owns Chat, Task, media, Research and operation status/results. The account surface owns explicit history, chat organization and deletion, Notebook sources and read-only Task metadata. Each previous 17-tool catalog is available as an explicit `function-full` or `account-full` profile. Both use shared services. Function `gemini_ask` handles Chat, current-web questions and natural-language app requests. Assist retains the compatibility `gemini_search`. External app mutations require independent verification.
+The installed `gemini-web-mcp` command exposes eight function tools: `ask-gemini`,
+`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`,
+`get-operation` and `check-quota`. The independent account MCP starts with
+`python -I -m src.surfaces.account` and exposes six `gemini_` tools for explicit
+history, chat organization/deletion, Notebooks and read-only Task metadata.
+`gemini-web-cli` is the account management CLI, not a stdio MCP command.
+These are the entrypoints in the current `pyproject.toml` and client examples.
 
-Function Ask with `notebook_ids` is background ordinary Chat (`execution_mode="chat"`); `gemini_run_task` explicitly starts Task (`execution_mode="task"`). Both use the centralized legacy Notebook attachment contract: deterministic file-reference bytes for ordinary Chat and direct Notebook references for Task. Public ProcessSession probes remain experiments, not a production adapter. Rich Task handoff, permissions, steps, schedules and export are not all adapted; Task schedules are distinct from Chat scheduled actions.
+`ask-gemini` with `notebook_ids` starts background ordinary Chat
+(`execution_mode="chat"`); `run-task` explicitly starts Task
+(`execution_mode="task"`). Both preserve their original operation handle.
+Account `gemini_notebooks` defaults to source-picker metadata;
+`source="gemini"` selects the project view for chat listing and moves.
+Do not guess a conversion between their IDs. Default `gemini_tasks` is read-only.
+External app mutations require independent verification.
 
-Account `gemini_notebooks` defaults to source-picker metadata; `source="gemini"` is the same integrated product's project view for chat listing and moves. Do not guess a conversion between their IDs. Default account `gemini_tasks` exposes read-only list/get/progress. `account-full` adds exact-ID deletion and schedules with a destructive union annotation. `gemini_run_task` also carries a destructive annotation because delegated execution can change connected app data.
-
-The main `gemini-mcp-server` uses the function surface when `GEMINI_TOOLS` is absent. Explicit profile values keep their legacy meaning. `gemini-mcp-assist` and `gemini-mcp-skill-server` remain compatibility entrypoints. Cookie, Doctor and local Prompts are outside both business surfaces.
+`python -I -m src.server` selects the function surface when `GEMINI_TOOLS` is
+absent. Explicit `function-full` and `account-full` retain their previous
+17-tool contracts, including `gemini_ask`, `gemini_run_task` and
+`gemini_create_media` on function-full. Assist (`python -I -m src.surfaces.assist`)
+and compact (`python -I -m src.skill_server`) remain compatibility modules.
+Cookie, Doctor and local Prompts are outside both business MCP catalogs.
 
 Adapters own schemas, annotations and rendering. Shared `src/services/` owns workflows; `src/domain/` owns results and artifacts; `src/infrastructure/` owns evidenced RPC contracts and operation metadata. Neither server imports business behavior from another adapter. Preserve exact model selection, operation identity and cleanup guard across restarts and clients.
 

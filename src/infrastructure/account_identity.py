@@ -53,8 +53,13 @@ def omni_video_api_key() -> str:
     return key if all(33 <= ord(character) < 127 for character in key) else ""
 
 
+@lru_cache(maxsize=4)
+def _derive_omni_video_owner(api_key: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", api_key.encode(), b"gemini-video-api", 100_000).hex()
+
+
 def omni_video_owner(api_key: str) -> str | None:
-    return hashlib.sha256(b"gemini-video-api\0" + api_key.encode()).hexdigest() if api_key else None
+    return _derive_omni_video_owner(api_key) if api_key else None
 
 
 def uses_omni_video_api(record: object) -> bool:

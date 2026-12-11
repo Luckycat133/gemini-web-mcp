@@ -59,14 +59,7 @@ class NotebookLMService:
             verification_status="account_mismatch_or_unbound",
         )
 
-    @staticmethod
-    def _invalid_argument(message: str) -> DomainResult[Any]:
-        return DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
-            message,
-            suggested_action="Correct the arguments and retry.",
-            verification_status="input_rejected",
-        )
+    _invalid_argument = staticmethod(DomainResult[Any].input_rejected)
 
     async def _prepare_client(self) -> DomainResult[tuple[Any, str]]:
         """Bind the owner during init; optional pre-init owner must match post-init owner."""

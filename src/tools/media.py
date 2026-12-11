@@ -3,50 +3,52 @@
 """
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, Optional, cast
-
-from ..adapters.mcp_sdk import MCPServer, TextContent
+from typing import Any, Literal, Optional, cast
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
+from ..adapters.mcp_sdk import MCPServer, TextContent
 from ..client_wrapper import (
     cleanup_due_remote_chats,
+    finalize_remote_chat_cleanup_from_response,
     get_gemini_client,
     initialize_client,
-    finalize_remote_chat_cleanup_from_response,
     schedule_remote_chat_cleanup_from_response,
 )
 from ..constants import resolve_media_request
-from ..domain import Artifact, ArtifactKind, ArtifactResultData, ArtifactState, DomainErrorCode, DomainResult
-from ..services.music_recovery import (
-    fetch_music_media_from_chat as _fetch_music_media_from_chat,
-    media_from_music_card as _media_from_music_card,  # noqa: F401 - compatibility import
-    music_response_identity,
-)
-from ..services.media_generation import (
-    MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, music_option_arguments,
-    music_options_error, video_options_error,
-)
-from ..services.native_media_generation import native_media_enabled
-from ..services.native_media_inline import submit_and_wait_native_media
+from ..domain import Artifact, ArtifactKind, ArtifactResultData, ArtifactState, DomainResult
 from ..services import (
     artifact_exception_result,
     artifact_from_local_path,
     artifact_result,
-    probe_playable_av_tracks,
     extract_response_artifacts,
     is_response_queued,
     merge_artifacts,
     observed_backend_from_response,
+    probe_playable_av_tracks,
     response_chat_id,
     response_image_items,
 )
-from .annotations import MUTATES_REMOTE
-from .utils import parse_response, validate_optional_image_path
-from ..services.media_inputs import image_workflow_options_error
+from ..services.media_generation import (
+    MediaGenerationProgress,
+    MusicDuration,
+    MusicVocals,
+    add_media_cleanup_evidence,
+    compose_media_prompt,
+    generate_media_response,
+    music_option_arguments,
+    music_options_error as music_options_error,  # noqa: F401 - compatibility import
+    persist_interrupted_media_cleanup,
+    settle_media_response_cleanup,
+    video_empty_suggested_action,
+    video_options_error as video_options_error,  # noqa: F401 - compatibility import
+)
+from ..services.media_inputs import (
+    image_workflow_options_error as image_workflow_options_error,  # noqa: F401 - compatibility import
+    validate_media_generation_options,
+)
 from ..services.media_storage import (
     _MediaSaveOutcome,
     _normalize_saved_image_extension as _normalize_saved_image_extension,
@@ -54,19 +56,28 @@ from ..services.media_storage import (
     _probe_duration,
     _response_media_items as _response_media_items,
     _safe_media_filename as _safe_media_filename,
+    _save_generated_media as _shared_save_generated_media,
     _saved_artifact_kind as _saved_artifact_kind,
     _saved_artifact_uri as _saved_artifact_uri,
     _unused_media_filename as _unused_media_filename,
-    _valid_media_filename,
-    _save_generated_media as _shared_save_generated_media,
-    reconcile_remote_media_types,
+    _valid_media_filename as _valid_media_filename,
     classify_generated_media,
+    reconcile_remote_media_types,
 )
+from ..services.music_recovery import (
+    fetch_music_media_from_chat as _fetch_music_media_from_chat,
+    media_from_music_card as _media_from_music_card,  # noqa: F401 - compatibility import
+    music_response_identity,
+)
+from ..services.native_media_generation import native_media_enabled
+from ..services.native_media_inline import submit_and_wait_native_media
+from .annotations import MUTATES_REMOTE
+from .utils import parse_response, validate_optional_image_path
 
 logger = logging.getLogger(__name__)
 
 
-async def _save_generated_media(*args, **kwargs):
+async def _save_generated_media(*args: Any, **kwargs: Any) -> _MediaSaveOutcome:
     return await _shared_save_generated_media(
         *args, **kwargs, duration_probe=_probe_duration, track_probe=probe_playable_av_tracks,
     )
@@ -229,16 +240,10 @@ async def _build_media_outcome(
         source_chat_id=remote_chat_id,
         media_type=job.media_type,
     )
-    video_empty_action = (
-        ("Review the cleanup status before retrying. " if remote_chat_id else "No upstream chat ID was observed. ")
-        + "No usable video was returned. Do not duplicate the request until its state is known."
-        if job.media_type == "video" and artifact_state == ArtifactState.EMPTY
-        else None
-    )
     result = artifact_result(
         data,
         save_failures=save_outcome.failures,
-        empty_suggested_action=video_empty_action,
+        empty_suggested_action=video_empty_suggested_action(job.media_type, artifact_state, remote_chat_id),
         empty_retryable=job.media_type != "video",
     )
     return _MediaOutcome(parsed=parsed, artifacts_data=data, result=result, save_outcome=save_outcome)
@@ -294,11 +299,9 @@ def _finalize_media_content(
 
 def _invalid_image_response(image_error: str | None) -> list[TextContent]:
     return domain_text(
-        DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        DomainResult.input_rejected(
             image_error or "Invalid image path.",
             suggested_action="Correct the image path and retry.",
-            verification_status="input_rejected",
         ),
         f"❌ {image_error}",
     )
@@ -306,11 +309,9 @@ def _invalid_image_response(image_error: str | None) -> list[TextContent]:
 
 def _invalid_media_argument(message: str) -> list[TextContent]:
     return domain_text(
-        DomainResult.failure(
-            DomainErrorCode.INVALID_ARGUMENT,
+        DomainResult.input_rejected(
             message,
             suggested_action="Correct the media request and retry.",
-            verification_status="input_rejected",
         ),
         f"❌ {message}",
     )
@@ -372,26 +373,26 @@ def register_media_tools(mcp: MCPServer):
         网页音乐支持 music_duration（short、standard）及
         music_vocals（instrumental、vocals、auto）。
         """
-        if not background and operation_id is not None:
-            return _invalid_media_argument("operation_id requires background=true.")
-        if not prompt.strip():
-            return _invalid_media_argument("prompt must not be blank.")
-        if not _valid_media_filename(filename):
-            return _invalid_media_argument("filename must be a single non-empty file name.")
-        invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
-                                      duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                      background=background, aspect_ratio=aspect_ratio)
-        if invalid:
-            return _invalid_media_argument(invalid)
-        invalid = music_options_error(media_type=media_type, music_duration=music_duration, music_vocals=music_vocals)
-        if invalid:
-            return _invalid_media_argument(invalid)
-        invalid = image_workflow_options_error(
-            media_type=media_type, image_path=image_path, image_paths=image_paths, background=background,
-            source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
+        validation_error = validate_media_generation_options(
+            prompt=prompt,
+            media_type=media_type,
+            model=model,
+            thinking_level=thinking_level,
+            background=background,
+            operation_id=operation_id,
+            filename=filename,
+            image_path=image_path,
+            duration_seconds=duration_seconds,
+            delete_after_seconds=delete_after_seconds,
+            aspect_ratio=aspect_ratio,
+            image_paths=image_paths,
+            source_operation_id=source_operation_id,
+            source_artifact_id=source_artifact_id,
+            music_duration=music_duration,
+            music_vocals=music_vocals,
         )
-        if invalid:
-            return _invalid_media_argument(invalid)
+        if validation_error is not None:
+            return _invalid_media_argument(validation_error[1])
         valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
         if not valid_image:
             return _invalid_image_response(image_error)
@@ -408,9 +409,13 @@ def register_media_tools(mcp: MCPServer):
         }
         if background:
             from ..services.background import submit_media
+
             result = await submit_media(request, operation="gemini_generate_media", operation_id=operation_id)
-            return domain_text(result, "媒体任务已提交，可用任务句柄查询状态和结果。" if result.ok
-                               else domain_failure_text(result), use_result_data=True)
+            return domain_text(
+                result,
+                "媒体任务已提交，可用任务句柄查询状态和结果。" if result.ok else domain_failure_text(result),
+                use_result_data=True,
+            )
 
         media_request = resolve_media_request(model, media_type, thinking_level)
         job = _MediaJob(
@@ -438,70 +443,82 @@ def register_media_tools(mcp: MCPServer):
             media_request["backend_label"],
         )
         progress = MediaGenerationProgress()
-        try:
-            client = get_gemini_client()
-            if native_media_enabled(client, media_type):
-                waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
-                inline_data = waited.data
-                summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
-                           if inline_data and inline_data.operation_id else "")
-                text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
-                content = domain_text(waited, text, use_result_data=True)
-                return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-            await initialize_client()
-            await cleanup_due_remote_chats(client)
-            response = await generate_media_response(
-                client,
-                arguments=dict(prompt=_generation_prompt(job), files=job.files, model=job.request_model,
-                               thinking_level=thinking_level),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source=f"gemini_generate_media:{job.media_type}",
-                media_type=job.media_type,
-                duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-                progress=progress,
-                **music_option_arguments(music_duration, music_vocals),
-            )
-        except Exception as e:
-            return _media_failure_response(
-                e,
-                job,
-                (
-                    f"后端: {job.backend_label}\n"
-                    f"❌ {job.media_type} 生成失败，请查看结构化错误详情。\n"
-                    "说明: 上游可能中止请求或长时间排队；请检查清理状态再决定是否重试。"
-                ),
-                progress,
-            )
+        source_prefix = f"gemini_generate_media:{job.media_type}"
+        response = None
         cleanup_finalized = False
         try:
+            try:
+                client = get_gemini_client()
+                if native_media_enabled(client, media_type):
+                    waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
+                    inline_data = waited.data
+                    summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
+                               if inline_data and inline_data.operation_id else "")
+                    text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
+                    content = domain_text(waited, text, use_result_data=True)
+                    cleanup_finalized = True
+                    return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
+                await initialize_client()
+                await cleanup_due_remote_chats(client)
+                response = await generate_media_response(
+                    client,
+                    arguments=dict(
+                        prompt=_generation_prompt(job),
+                        files=job.files,
+                        model=job.request_model,
+                        thinking_level=thinking_level,
+                    ),
+                    schedule_cleanup=schedule_remote_chat_cleanup_from_response,
+                    retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds,
+                    source=source_prefix,
+                    media_type=job.media_type,
+                    duration_seconds=duration_seconds,
+                    aspect_ratio=aspect_ratio,
+                    progress=progress,
+                    **music_option_arguments(music_duration, music_vocals),
+                )
+            except Exception as e:
+                return _media_failure_response(
+                    e,
+                    job,
+                    (
+                        f"后端: {job.backend_label}\n"
+                        f"❌ {job.media_type} 生成失败，请查看结构化错误详情。\n"
+                        "说明: 上游可能中止请求或长时间排队；请检查清理状态再决定是否重试。"
+                    ),
+                    progress,
+                )
+
             outcome = await _build_media_outcome(client, response, job, output_dir, filename)
             content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
-            deferred = not retain_chat and (
-                outcome.artifacts_data.state == ArtifactState.QUEUED or bool(outcome.save_outcome.failures)
-            )
-            cleanup = await finalize_remote_chat_cleanup_from_response(
+            settled_result = await settle_media_response_cleanup(
                 response,
-                retain_chat=retain_chat or deferred,
+                state=outcome.artifacts_data.state,
+                has_save_failures=bool(outcome.save_outcome.failures),
+                retain_chat=retain_chat,
                 delete_after_seconds=delete_after_seconds,
-                source=f"gemini_generate_media:{job.media_type}" + (":deferred" if deferred else ""),
+                source=source_prefix,
+                result=outcome.result,
+                progress=progress,
+                finalize_fn=finalize_remote_chat_cleanup_from_response,
             )
-            result = replace(outcome.result, meta=replace(outcome.result.meta, details={**outcome.result.meta.details, "cleanup": cleanup}))
-            result = add_media_cleanup_evidence(result, progress, cleanup)
-            finalized = attach_domain_result(content, result, use_result_data=True)
+            finalized = attach_domain_result(content, settled_result, use_result_data=True)
             cleanup_finalized = True
             return finalized
         finally:
             if not cleanup_finalized:
-                try:
-                    deferred = is_response_queued(response) and not retain_chat
-                    schedule_remote_chat_cleanup_from_response(
-                        response, retain_chat=True,
-                        delete_after_seconds=delete_after_seconds,
-                        source=f"gemini_generate_media:{job.media_type}:interrupted" + (":deferred" if deferred else ""),
-                    )
-                except Exception as cleanup_error:
-                    logger.warning("Could not persist interrupted media cleanup error_type=%s", type(cleanup_error).__name__)
+                persist_interrupted_media_cleanup(
+                    response,
+                    retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds,
+                    source=source_prefix,
+                    schedule_fn=schedule_remote_chat_cleanup_from_response,
+                    is_queued_fn=is_response_queued,
+                    logger=logger,
+                    warning_message="Could not persist interrupted media cleanup",
+                    progress=progress,
+                )
 
     @mcp.tool(annotations=MUTATES_REMOTE)
     async def gemini_generate_music(

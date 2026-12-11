@@ -95,10 +95,12 @@ def test_canvas_and_guided_learning_modes_encode_web_fields():
 
 
 def test_thinking_client_parse_candidate_merges_canvas_immersive_document(monkeypatch):
+    from gemini_webapi import GeminiClient
+
     client = ThinkingLevelGeminiClient()
 
     monkeypatch.setattr(
-        ThinkingLevelGeminiClient.__bases__[0],
+        GeminiClient,
         "_parse_candidate",
         lambda self, candidate_data, cid, rid, rcid: ("Intro line", "", [], [], [], [], []),
     )

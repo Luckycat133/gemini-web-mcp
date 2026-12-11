@@ -165,6 +165,25 @@ class DomainResult(Generic[T]):
         )
 
     @classmethod
+    def input_rejected(
+        cls,
+        message: str,
+        *,
+        data: T | None = None,
+        suggested_action: str | None = "Correct the arguments and retry.",
+        details: Mapping[str, Any] | None = None,
+    ) -> DomainResult[T]:
+        """Report a local argument rejection while preserving service-specific evidence."""
+        return cls.failure(
+            DomainErrorCode.INVALID_ARGUMENT,
+            message,
+            data=data,
+            suggested_action=suggested_action,
+            verification_status="input_rejected",
+            details=details,
+        )
+
+    @classmethod
     def failure(
         cls,
         code: DomainErrorCode,
@@ -319,12 +338,12 @@ def result_from_exception(
         except Exception:
             pass
     if code == DomainErrorCode.AUTH_REQUIRED:
-        for field in ("auth_reason", "browser_auth_reason"):
-            reason = getattr(error, field, None)
+        for reason_field in ("auth_reason", "browser_auth_reason"):
+            reason = getattr(error, reason_field, None)
             if isinstance(reason, str) and reason in _WEB_AUTH_REASONS:
-                details[field] = reason
+                details[reason_field] = reason
                 description, suggested_action = _WEB_AUTH_REASONS[reason]
-                message = description if field == "auth_reason" else f"{message} {description}"
+                message = description if reason_field == "auth_reason" else f"{message} {description}"
     logger.error(
         "Domain operation failed operation=%s request_id=%s diagnostic_id=%s error_type=%s code=%s",
         operation,

@@ -4,13 +4,13 @@ These examples install the stable `main` branch through `uvx`, which creates an 
 
 ## One-command offline proof
 
-With uv installed, run this command to start `gemini-mcp-function` from the development source, check its six-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. [uv installation](https://docs.astral.sh/uv/)
+With uv installed, run this command to start `gemini-web-mcp` from the development source, check its eight-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. [uv installation](https://docs.astral.sh/uv/)
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main python -I -m src.onboarding
 ```
 
-The command removes Gemini Cookie variables from the child process and makes no Gemini request. Check for `mode=offline`, `credentials_accessed=false`, `profile=function`, `enabled_tools=6`, and `text_tool=gemini_ask`.
+The command removes Gemini Cookie variables from the child process and makes no Gemini request. Check for `mode=offline`, `credentials_accessed=false`, `profile=function`, `enabled_tools=8`, and `text_tool=ask-gemini`.
 
 ## Authentication
 
@@ -21,7 +21,7 @@ For browser discovery, install the browser dependencies too. A full desktop entr
 ```json
 {
   "command": "uvx",
-  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-mcp-function"]
+  "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-web-mcp"]
 }
 ```
 
@@ -50,7 +50,7 @@ Authoritative configuration references: [Codex MCP](https://developers.openai.co
 
 ## Choose a surface
 
-The supplied client configurations connect only `gemini-mcp-function` by default. Its six tools cover Chat, Task, media, Research, status and result retrieval. Use `gemini_ask` for ordinary questions, current web information and mixed inputs. Name an available app naturally when needed. Flash is the default. Notebook IDs start background Chat, while `gemini_run_task` starts Task. Keep the original operation handle for either workflow. [Notebook, Chat and Task workflows](notebook-task-workflows.md)
+The default client configurations connect to `gemini-web-mcp`. Its eight tools cover Chat, Task, media, Research, quota and operation retrieval. Use `ask-gemini` for ordinary questions, current web information and mixed inputs. Name an available app naturally when needed. Flash is the default. Notebook IDs start background Chat, while `gemini_run_task` starts Task. Keep the original operation handle for either workflow. [Notebook, Chat and Task workflows](notebook-task-workflows.md)
 
 For explicitly requested account management, configure a separate server entry. This optional entry is not enabled by the supplied default files. For Codex, copy the account-only TOML as a standalone entry. [Optional Codex account config](../examples/clients/codex.account.config.toml)
 
@@ -59,7 +59,7 @@ For explicitly requested account management, configure a separate server entry. 
   "mcpServers": {
     "gemini-account": {
       "command": "uvx",
-      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-mcp-account"]
+      "args": ["--from", "gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main", "python", "-I", "-m", "src.surfaces.account"]
     }
   }
 }
@@ -67,9 +67,9 @@ For explicitly requested account management, configure a separate server entry. 
 
 Configure the account entry's authentication as you do for the function entry, or use browser discovery. Its six tools cover history, chat organization and deletion, Notebooks, and read-only native Task metadata and progress. You can connect just this entry for conversation management. Enable the function entry for generation. Host controls for enabling servers vary by client.
 
-Use `gemini-mcp-server` with the server entry's `env.GEMINI_TOOLS` set to `function-full` or `account-full` when a workflow needs the corresponding prior 17-tool catalog. The latter includes schedules, Skills, preferences and explicit browser inputs. Its `gemini_cleanup` acts only on MCP-owned ledger records, never title matches.
+Use `python -I -m src.server` with the server entry's `env.GEMINI_TOOLS` set to `function-full` or `account-full` when a workflow needs the corresponding prior 17-tool catalog. The latter includes schedules, Skills, preferences and explicit browser inputs. Its `gemini_cleanup` acts only on MCP-owned ledger records, never title matches.
 
-The older `gemini-mcp-assist` and `gemini-mcp-skill-server` entrypoints remain compatibility options. Explicit `GEMINI_TOOLS=model` or `GEMINI_TOOLS=core` still selects the corresponding legacy profile when running `gemini-mcp-server`. Do not set that variable for the default function entry.
+The older `python -I -m src.surfaces.assist` and `python -I -m src.skill_server` entrypoints remain compatibility options. Explicit `GEMINI_TOOLS=model` or `GEMINI_TOOLS=core` still selects the corresponding legacy profile when running `python -I -m src.server`. Do not set that variable for the default function entry.
 
 ## Explicit live examples
 
@@ -77,7 +77,7 @@ Live examples require the flag as well as Cookie configuration. Text uses the fu
 
 ```bash
 uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
-  gemini-mcp-onboarding chat \
+  python -I -m src.onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
 ```
@@ -87,7 +87,7 @@ The image example installs the image-verification extra, starts the function sur
 ```bash
 uvx \
   --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-mcp-onboarding image \
+  python -I -m src.onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \
   --output-dir ./gemini-artifacts \
@@ -113,7 +113,7 @@ Install the runtime workflow skill when an agent should operate the MCP tools:
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#main" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp \
   --agent codex --copy --yes
 ```
@@ -122,7 +122,7 @@ Contributors changing this repository should install the separate development wo
 
 ```bash
 npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#main" \
+  "https://github.com/Luckycat133/gemini-web-mcp#chore/refactor-redundancy-gemini-web-mcp-20261128-08aac21" \
   --skill gemini-web-mcp-development \
   --agent codex --copy --yes
 ```

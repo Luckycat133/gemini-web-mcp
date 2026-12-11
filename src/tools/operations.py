@@ -1,7 +1,7 @@
 """Explicit, restart-safe recovery of operations started by Gemini tools."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, Any, Awaitable, Callable
 
 from pydantic import Field
 
@@ -19,8 +19,51 @@ from .annotations import READS_PRIVATE_REMOTE, DESTRUCTIVE_REMOTE
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_OPERATION_SERVICE = OperationService
+
+
 def _service() -> OperationService:
     return OperationService(OperationStore(), get_gemini_client, initialize_client, finalize_remote_chat_cleanup)
+
+
+async def read_and_present_operation_result(
+    operation_id: str,
+    *,
+    status_only: bool,
+    include_text: bool = True,
+    client_provider: Callable[[], Any] = get_gemini_client,
+    client_initializer: Callable[[], Awaitable[Any]] = initialize_client,
+    cleanup_finalizer: Callable[..., Awaitable[Any]] = finalize_remote_chat_cleanup,
+    delegate_task_presentation: bool = False,
+    failure_fallback: str | None = None,
+    omitted_label: str = "result",
+) -> list[TextContent]:
+    """Shared status/result lookup and preview-omission presentation for compatibility surfaces."""
+    from ..services import operations as _operations_service_mod
+
+    service_cls = (
+        OperationService
+        if OperationService is not _DEFAULT_OPERATION_SERVICE
+        else _operations_service_mod.OperationService
+    )
+    service = service_cls(OperationStore(), client_provider, client_initializer, cleanup_finalizer)
+    result = await (service.get_status(operation_id) if status_only else service.get_result(operation_id))
+    if delegate_task_presentation and result.data is not None and result.data.operation == "gemini_run_task":
+        return _present(result, include_text=include_text)
+    omitted = False
+    if not status_only and not include_text:
+        result, omitted = omit_saved_preview(result)
+    data = result.data
+    if result.ok and data is not None:
+        text = f"Operation {data.operation_id}: {data.state.value}."
+    else:
+        text = failure_fallback if failure_fallback is not None else domain_failure_text(result)
+    if data and data.report:
+        text += f"\n\n{data.report}"
+    elif omitted:
+        text += f"\nFull {omitted_label} in verified local artifact."
+    content = domain_text(result, text, use_result_data=True)
+    return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
 
 
 def _present_compact(

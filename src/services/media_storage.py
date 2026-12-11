@@ -3,31 +3,33 @@
 from __future__ import annotations
 
 import logging
-import hashlib
 import os
 import re
-import shutil
-import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING, Optional
 
 from ..constants import OMNI_VIDEO_MODEL
 from ..domain import Artifact, ArtifactKind, ArtifactState
 from .artifacts import (artifact_from_local_path, classify_artifact_state, detect_av_mime_type,
                         detect_image_mime_type, probe_playable_av_tracks, response_image_items, reusable_artifact_uri)
+from .media_verification import (
+    ImageDecoderUnavailable as ImageDecoderUnavailable,
+    _decode_generated_image,
+    _ImageVerificationError,
+    _mark_image_decoded,
+    _probe_duration,
+    _playable_music_format,
+    require_image_decoder as require_image_decoder,
+    verify_saved_media_file as verify_saved_media_file,
+)
 
 logger = logging.getLogger(__name__)
 OMNI_ARTIFACT_MODEL_VERIFIED = "omni_model_and_artifact_verified"
 
 if TYPE_CHECKING:
     from ..infrastructure.operation_store import OperationRecord, OperationStore
-
-
-class _ImageVerificationError(ValueError):
-    pass
 
 
 async def _fallback_save_media_on_403(
@@ -111,53 +113,6 @@ async def _fallback_save_media_on_403(
             except Exception:
                 continue
     return None
-
-
-class ImageDecoderUnavailable(_ImageVerificationError):
-    pass
-
-
-def require_image_decoder() -> ModuleType:
-    """Fail before generation when the optional decoder is unavailable."""
-    try:
-        from PIL import Image
-    except ImportError:
-        raise ImageDecoderUnavailable("image_decoder_unavailable") from None
-    return Image
-
-
-def _decode_generated_image(path: str) -> tuple[int, int]:
-    mime = detect_image_mime_type(path)
-    if mime is None:
-        raise _ImageVerificationError("image_signature_unrecognized")
-    decoder = require_image_decoder()
-    try:
-        with decoder.open(path) as image:
-            if decoder.MIME.get(image.format) != mime:
-                raise _ImageVerificationError("image_signature_mismatch")
-            image.verify()
-        # verify() validates the container without decoding its pixels.
-        with decoder.open(path) as image:
-            image.load()
-            return int(image.width), int(image.height)
-    except _ImageVerificationError:
-        raise
-    except (OSError, ValueError, SyntaxError, decoder.DecompressionBombError):
-        raise _ImageVerificationError("image_decode_failed") from None
-
-
-def _mark_image_decoded(artifact: Artifact) -> Artifact:
-    return replace(artifact, verification=replace(
-        artifact.verification, methods=(*artifact.verification.methods, "image_pixels_decoded"),
-    ))
-
-
-def verify_saved_media_file(path: Path, *, size_bytes: int, sha256: str) -> None:
-    if not path.is_file() or path.stat().st_size != size_bytes:
-        raise ValueError("saved artifact changed")
-    with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
-            raise ValueError("saved artifact changed")
 
 
 def read_verified_media_artifacts(
@@ -317,31 +272,6 @@ def _normalize_saved_image_extension(path: str) -> str:
         return path
 
 
-def _probe_duration(path: str) -> Optional[float]:
-    if not shutil.which("ffprobe"):
-        return None
-    try:
-        completed = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                path,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        return float(completed.stdout.strip())
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-
-
 async def _save_generated_media(
     response,
     *,
@@ -497,15 +427,11 @@ async def _save_generated_media(
                         continue
                     if expected_kind not in tracks:
                         failures.append(f"{kind}:track_missing")
-                    if container == "audio/mpeg" and "audio" in tracks:
-                        mime_type, suffix, artifact_kind = "audio/mpeg", ".mp3", ArtifactKind.AUDIO
-                    elif container == "video/mp4" and "video" in tracks:
-                        mime_type, suffix, artifact_kind = "video/mp4", ".mp4", ArtifactKind.VIDEO
-                    elif container == "video/mp4" and "audio" in tracks:
-                        mime_type, suffix, artifact_kind = "audio/mp4", ".m4a", ArtifactKind.AUDIO
-                    else:
+                    media_format = _playable_music_format(container, tracks)
+                    if media_format is None:
                         failures.append(f"{kind}:content_signature")
                         continue
+                    mime_type, suffix, artifact_kind = media_format
                     try:
                         previous_path = Path(path).absolute()
                         path = _rename_music_suffix(path, suffix)

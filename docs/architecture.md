@@ -289,6 +289,8 @@ ArtifactResultData
 primary / compact MCP adapters
 ```
 
+本地媒体文件的哈希、图片解码与音视频探测在 `src/services/media_verification.py`。操作记录的 SQLite 结构识别和迁移在 `src/infrastructure/operation_schema.py`，连接和事务由 `OperationStore` 管理。
+
 `src/domain/artifacts.py` 定义 `Artifact`、`ArtifactResultData`、artifact 类型、状态与验证状态。
 `src/services/artifacts.py` 是唯一的身份、响应提取、合并、文件验证和结果分类实现；两个 MCP
 入口不再各自猜测媒体 URI。相同类型和远端 URI 会生成相同 `artifact_<sha256-prefix>` ID，因此

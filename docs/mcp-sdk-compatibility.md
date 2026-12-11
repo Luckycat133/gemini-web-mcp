@@ -54,3 +54,8 @@ into one MCP tool result.
 
 See the official [MCP Python SDK migration guide](https://py.sdk.modelcontextprotocol.io/migration/)
 for upstream v1-to-v2 API changes.
+
+The eight public tools set `isError=true` when their existing domain result has
+`ok=false`, including authentication and rate-limit failures. Text, metadata and
+structured output stay intact. Accepted or pending successful results keep
+`isError=false`; legacy compatibility profiles keep their existing error flags.

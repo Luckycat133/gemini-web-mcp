@@ -54,7 +54,7 @@ DEFAULT_TASK_GET_CHARS = 800
 MAX_TASK_GET_CHARS = 4000
 MAX_TASK_TITLE_LENGTH = 200
 
-_TRUNCATION_INDICATOR = "…"  # "…"; keeps every preview within its limit
+_TRUNCATION_INDICATOR = "…"
 
 TaskState = Literal["completed", "failed", "input_required", "unknown"]
 TaskMetadataAction = Literal["rename", "pin", "unpin"]
@@ -62,11 +62,10 @@ TaskMetadataField = Literal["description", "pinned"]
 
 
 def truncate_text(text: str, limit: int) -> tuple[str, bool]:
-    """Return ``text`` truncated to at most ``limit`` characters.
+    """Return a task preview and whether it was shortened.
 
-    When truncated, the truncation indicator is appended and the result never
-    exceeds ``limit`` characters. The flag reports whether truncation
-    happened.
+    A shortened preview reserves one code point for the ellipsis. A nonpositive
+    limit still yields the ellipsis when truncation is necessary.
     """
     if len(text) <= limit:
         return text, False

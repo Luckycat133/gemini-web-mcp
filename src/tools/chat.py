@@ -38,13 +38,7 @@ from .utils import parse_response, validate_image_paths
 logger = logging.getLogger(__name__)
 
 
-def _invalid_argument(message: str) -> DomainResult[None]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-    )
+_invalid_argument = DomainResult[None].input_rejected
 
 
 def _build_chat_service() -> ChatService:

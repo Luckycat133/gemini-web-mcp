@@ -21,6 +21,7 @@ from ..domain import (
     OperationState,
     result_from_exception,
 )
+from ..infrastructure.response_fields import is_http_url, response_text
 from ..tools.utils import (
     IMAGE_ATTACHMENT_EXTENSIONS,
     MAX_IMAGE_ATTACHMENT_BYTES,
@@ -147,7 +148,7 @@ class UnderstandService:
             return _input_rejected("image must not be blank.")
         single_input = (
             UnderstandInput(id=DEFAULT_IMAGE_INPUT_ID, kind=UnderstandInputKind.IMAGE, url=image)
-            if _is_http_url(image)
+            if is_http_url(image)
             else UnderstandInput(id=DEFAULT_IMAGE_INPUT_ID, kind=UnderstandInputKind.IMAGE, path=image)
         )
         task = (request.task or "").strip() or DEFAULT_UNDERSTAND_IMAGE_TASK
@@ -183,12 +184,10 @@ class UnderstandService:
                 prepared.append(contribution)
 
         if not prepared:
-            return DomainResult.failure(
-                DomainErrorCode.INVALID_ARGUMENT,
+            return DomainResult.input_rejected(
                 "No usable inputs were provided; every input was skipped.",
                 data=UnderstandOperationData(task=task, inputs=tuple(outcomes), requested_model=request.model),
                 suggested_action="Fix the reported inputs (paths, URLs, or text) and retry.",
-                verification_status="input_rejected",
                 details=_operation_details(outcomes),
             )
 
@@ -229,7 +228,7 @@ class UnderstandService:
 
         chat_data = chat_result.data
         assert chat_data is not None
-        analysis = _response_text(chat_data.response).strip()
+        analysis = response_text(chat_data.response).strip()
         if is_generation_failure_reply(analysis):
             return _understand_failure(
                 task, outcomes, DomainErrorCode.UPSTREAM_REJECTED, "Gemini did not analyze the submitted inputs.",
@@ -328,7 +327,7 @@ def _prepare_input(
 
     if kind is UnderstandInputKind.URL:
         url = (raw_input.url or "").strip()
-        if not _is_http_url(url):
+        if not is_http_url(url):
             return _skipped_outcome(raw_input, "url input must be an absolute http(s) URL."), None
         return (
             _accepted_outcome(
@@ -354,7 +353,7 @@ def _prepare_input(
     if not location:
         return _skipped_outcome(raw_input, f"{kind.value} input requires a path or url."), None
 
-    if _is_http_url(location):
+    if is_http_url(location):
         return (
             _accepted_outcome(
                 raw_input,
@@ -576,13 +575,7 @@ def _understand_failure(
 
 
 def _input_rejected(message: str) -> DomainResult[UnderstandOperationData]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-        details={"service": "understanding"},
-    )
+    return DomainResult.input_rejected(message, details={"service": "understanding"})
 
 
 def _kind_label(kind: UnderstandInputKind | str) -> str:
@@ -595,21 +588,8 @@ def _artifact_kind(kind: UnderstandInputKind) -> ArtifactKind:
     return ArtifactKind.FILE
 
 
-def _response_text(response: Any) -> str:
-    text = getattr(response, "text", "")
-    return text if isinstance(text, str) else ""
-
-
 def _is_empty_local_file(path: str) -> bool:
     try:
         return Path(path).stat().st_size == 0
     except OSError:
         return False
-
-
-def _is_http_url(url: str) -> bool:
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)

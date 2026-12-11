@@ -92,6 +92,7 @@ class _InspectClient:
 
 def _patch_seams(monkeypatch, client):
     """统一 patch manage 模块的 client_wrapper 接缝。"""
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-test-account")
     monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: client)
 
     async def fake_init():

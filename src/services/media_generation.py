@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import inspect
+from types import SimpleNamespace
 from typing import Any, Callable, Literal, TypedDict
 
 from ..constants import OMNI_VIDEO_MODEL, normalize_model_alias
@@ -338,8 +339,6 @@ async def generate_media_response(
         chat = factory(client)
         arguments["chat"] = chat
     if callable(factory) or checkpoint is not None:
-        # SDK 2.1.1's decorated _generate defaults to five retries, which can
-        # duplicate a request after its CID has already been observed.
         arguments.setdefault("current_retry", 0)
     try:
         with scope, observe_cleanup_frames(observe), model_policy_scope("media"):
@@ -362,8 +361,6 @@ async def generate_media_response(
                 observe(response)
                 responses.append(response)
     except BaseException:
-        # Preserve the original failure or cancellation even if the final
-        # best-effort observation cannot be durably registered.
         if chat is not None:
             try:
                 observe(chat)
@@ -379,3 +376,74 @@ async def generate_media_response(
     if not matches and (response_chat_id(final) or not metadata):
         return final
     return _ResponseView(final, matches, metadata)
+
+
+def video_empty_suggested_action(media_type: str, state: Any, source_chat_id: str | None) -> str | None:
+    """Build consistent empty-video guidance across primary and compact MCP adapters."""
+    from ..domain import ArtifactState
+
+    if media_type != "video" or state != ArtifactState.EMPTY:
+        return None
+    prefix = "Review the cleanup status before retrying. " if source_chat_id else "No upstream chat ID was observed. "
+    return prefix + "No usable video was returned. Do not duplicate the request until its state is known."
+
+
+async def settle_media_response_cleanup(
+    response: Any,
+    *,
+    state: Any,
+    has_save_failures: bool,
+    retain_chat: bool,
+    delete_after_seconds: int | None,
+    source: str,
+    result: DomainResult[Any],
+    progress: MediaGenerationProgress,
+    finalize_fn: Callable[..., Any],
+) -> DomainResult[Any]:
+    """Finalize remote chat cleanup for a completed synchronous media turn and attach evidence."""
+    from dataclasses import replace
+    from ..domain import ArtifactState
+
+    deferred = not retain_chat and (state == ArtifactState.QUEUED or has_save_failures)
+    cleanup = await finalize_fn(
+        response,
+        retain_chat=retain_chat or deferred,
+        delete_after_seconds=delete_after_seconds,
+        source=source + (":deferred" if deferred else ""),
+    )
+    updated = replace(result, meta=replace(result.meta, details={**result.meta.details, "cleanup": cleanup}))
+    return add_media_cleanup_evidence(updated, progress, cleanup)
+
+
+def persist_interrupted_media_cleanup(
+    response: Any,
+    *,
+    retain_chat: bool,
+    delete_after_seconds: int | None,
+    source: str,
+    schedule_fn: Callable[..., Any],
+    is_queued_fn: Callable[[Any], bool],
+    logger: Any,
+    warning_message: str,
+    log_exception: bool = False,
+    progress: MediaGenerationProgress | None = None,
+) -> None:
+    """Persist protective ``:interrupted`` cleanup registration even if cancelled mid-stream."""
+    target = response
+    if target is None and progress is not None and progress.last_chat_id:
+        target = SimpleNamespace(metadata=[progress.last_chat_id])
+    if target is None:
+        return
+    try:
+        deferred = is_queued_fn(target) and not retain_chat
+        schedule_fn(
+            target,
+            retain_chat=True,
+            delete_after_seconds=delete_after_seconds,
+            source=f"{source}:interrupted" + (":deferred" if deferred else ""),
+        )
+    except Exception as cleanup_error:
+        if log_exception:
+            logger.exception(warning_message)
+        else:
+            logger.warning("%s error_type=%s", warning_message, type(cleanup_error).__name__)
