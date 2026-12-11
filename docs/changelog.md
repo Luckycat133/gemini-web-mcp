@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.16] - 2026-12-11
+
+### Fixed
+
+- Preserve the original upstream 1095 message in HTTP and SSE errors, while retaining HTTP 429 and Retry-After. Remove the automatic model-switch suggestion; the selected model is unchanged.
+- Serialize native Chat attachments with StreamGenerate's shared SDK lane, so another request's SDK close cannot interrupt a Hydrogen text upload. Fileless Hydrogen Chat retains its independent concurrency.
+
 ## [0.25.15] - 2026-12-11
 
 ### Fixed

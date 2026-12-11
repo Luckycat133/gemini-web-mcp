@@ -1778,6 +1778,72 @@ def test_concurrency_limiter_serializes_neon_while_allowing_parallel_hydrogen():
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("has_attachment", [False, True])
+def test_hydrogen_upload_waits_for_shared_sdk_generation(monkeypatch, tmp_path, has_attachment):
+    from contextlib import asynccontextmanager
+    from src.services.process_session_transport import ProcessSessionChunk
+
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+
+    async def run():
+        lane_requested = asyncio.Event()
+        upload_entered = asyncio.Event()
+        client = SimpleNamespace(_running=True, build_label="boq_ready")
+
+        class Limiter(http_api._ConcurrencyLimiter):
+            @asynccontextmanager
+            async def slot(self, **kwargs):
+                if kwargs.get("model") == "hydrogen":
+                    lane_requested.set()
+                async with super().slot(**kwargs) as slot_id:
+                    yield slot_id
+
+        limiter = Limiter(max_concurrent=2, max_queued=2)
+
+        async def initialize():
+            client._running = True
+            return client
+
+        async def native(**kwargs):
+            assert client._running, "another SDK generation must not close an active upload"
+            assert bool(kwargs["files"]) is has_attachment
+            upload_entered.set()
+            yield ProcessSessionChunk(text="UPLOAD_SAFE", is_final=True)
+
+        monkeypatch.setattr(http_api, "initialize_client", initialize)
+        monkeypatch.setattr(http_api, "_materialize_attachments", AsyncMock(return_value=[str(tmp_path / "message.txt")] if has_attachment else []))
+        monkeypatch.setattr(http_api, "_stream_process_session", native)
+
+        async def consume():
+            _, _, _, stream = await http_api._execute_gemini_stream(
+                store=http_api.StickyChatStore(), limiter=limiter, endpoint="/v1/messages",
+                model="hydrogen", thinking_level="medium", effective_system="",
+                messages=[http_api._PreparedMessage(role="user", fingerprint="upload", text="Read the attachment")],
+                allowed_tools=set(), media_dir=tmp_path, base_url="http://testserver",
+            )
+            return [event async for event in stream]
+
+        worker = None
+        try:
+            async with limiter.slot(serialized=True, check_sg_cooldown=False):
+                worker = asyncio.create_task(consume())
+                await asyncio.wait_for(lane_requested.wait(), timeout=2)
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                assert upload_entered.is_set() is not has_attachment
+                # SDK error handling closes its shared session before releasing the lane.
+                client._running = False
+            events = await asyncio.wait_for(worker, timeout=2)
+            assert ("text", "UPLOAD_SAFE") in events
+            assert upload_entered.is_set()
+        finally:
+            if worker is not None and not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_code_1095_retries_once_and_preserves_sticky_on_first_hit(monkeypatch, tmp_path):
     """Single transient 1095 retries once while preserving sticky metadata."""
     from gemini_webapi.exceptions import APIError
@@ -1879,6 +1945,7 @@ def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp
         assert r.status_code == 429
         assert r.headers.get("retry-after") == "20"
         assert r.json()["error"]["type"] == "rate_limit_error"
+        assert r.json()["error"]["message"] == "Failed to generate contents (stream). Unknown API error code: 1095."
         assert "c_orphan_1095" in deleted
 
         # Streaming SSE also emits proper rate_limit_error (not generic api_error)
@@ -1889,6 +1956,8 @@ def test_code_1095_exhausted_returns_429_and_cleans_orphan_chat(monkeypatch, tmp
         })
         assert r_sse.status_code == 200
         assert '"type": "rate_limit_error"' in r_sse.text
+        error_events = [json.loads(line[6:]) for line in r_sse.text.splitlines() if line.startswith("data: ")]
+        assert next(event["error"]["message"] for event in error_events if event.get("type") == "error") == r.json()["error"]["message"]
 
 
 def test_hydrogen_high_uses_process_session_and_serialized_lane_enforces_cooldown(monkeypatch):

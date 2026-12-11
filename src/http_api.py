@@ -760,7 +760,7 @@ class _StreamGenerateRateLimitedError(RuntimeError):
 
     def __init__(
         self,
-        message: str = "Gemini Web StreamGenerate is temporarily rate-limited (code 1095); retry after cooldown or switch to gemini-4-hydrogen.",
+        message: str = "Gemini Web StreamGenerate cooldown is active after upstream error code 1095.",
         *,
         retry_after: int = int(_CODE_1095_COOLDOWN_SECONDS),
     ) -> None:
@@ -1947,7 +1947,11 @@ async def _execute_gemini_stream(
                             async with limiter.slot(
                                 reserved=use_reserved,
                                 model=model,
-                                serialized=(not use_ps_hint) or (model in _SERIALIZED_STREAM_MODELS),
+                                # Native text uploads borrow the shared SDK session.
+                                # SG error handling may close it, so uploads must
+                                # share its lane even for Hydrogen. Fileless PS
+                                # retains its independent WebChannel concurrency.
+                                serialized=(not use_ps_hint) or bool(file_paths) or (model in _SERIALIZED_STREAM_MODELS),
                                 check_sg_cooldown=not use_ps_hint,
                             ) as slot_id:
                                 if not getattr(client, "_running", True):
@@ -2232,7 +2236,7 @@ async def _execute_gemini_stream(
                                         if "code: 1095" in err_text:
                                             if not os.environ.get("PYTEST_CURRENT_TEST"):
                                                 limiter.note_stream_generate_1095()
-                                            raise _StreamGenerateRateLimitedError() from error
+                                            raise _StreamGenerateRateLimitedError(err_text) from error
                                         raise
                     finally:
                         if ctx_temp_dir is not None:
