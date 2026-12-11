@@ -338,12 +338,12 @@ def result_from_exception(
         except Exception:
             pass
     if code == DomainErrorCode.AUTH_REQUIRED:
-        for field in ("auth_reason", "browser_auth_reason"):
-            reason = getattr(error, field, None)
+        for reason_field in ("auth_reason", "browser_auth_reason"):
+            reason = getattr(error, reason_field, None)
             if isinstance(reason, str) and reason in _WEB_AUTH_REASONS:
-                details[field] = reason
+                details[reason_field] = reason
                 description, suggested_action = _WEB_AUTH_REASONS[reason]
-                message = description if field == "auth_reason" else f"{message} {description}"
+                message = description if reason_field == "auth_reason" else f"{message} {description}"
     logger.error(
         "Domain operation failed operation=%s request_id=%s diagnostic_id=%s error_type=%s code=%s",
         operation,
