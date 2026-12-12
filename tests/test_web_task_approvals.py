@@ -500,7 +500,7 @@ def test_web_watcher_always_scans_page_one_and_caps_completed_parent_scans(tmp_p
 
 
 def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(tmp_path, monkeypatch):
-    from gemini_web_core import client_wrapper
+    from gemini_web_core import client_manager, client_wrapper
     from gemini_web_core.client_manager import ClientRateLimited
     from gemini_web_core.services.web_context_transport import WebContextUnavailable
 
@@ -521,6 +521,11 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     recover_calls: list[bool] = []
     sleeps: list[float] = []
 
+    private = SimpleNamespace(init=AsyncMock())
+    manager = SimpleNamespace(get_client=lambda: private, reset_async=AsyncMock())
+    monkeypatch.setattr(client_manager, "ClientManager", lambda: manager)
+    scan_clients = []
+
     async def fake_init():
         return SimpleNamespace()
 
@@ -528,6 +533,7 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
         recover_calls.append(refresh_browser_cookie)
 
     async def fake_scan(self, _client, _store):
+        scan_clients.append(_client)
         action = outcomes.pop(0)
         if isinstance(action, Exception):
             raise action
@@ -547,20 +553,13 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
 
-    # 1) Single transient TimeoutError backs off without resetting the shared client;
-    # 2) Second consecutive TimeoutError triggers transport recovery (refresh_browser_cookie=False);
-    # 3-4) Transient WebContextUnavailable hiccups (failures 3-4) do not churn the shared client;
-    # 5) Persistent WebContextUnavailable (failures==5) triggers transport-only recovery;
-    # 6) ClientRateLimited backs off without resetting the client;
-    # 7) Success resets backoff back to default 3.0s.
-    assert recover_calls == [False, False]
-    assert sleeps[0] == 3.0
-    assert sleeps[1] == 6.0
-    assert sleeps[2] == 12.0
-    assert sleeps[3] == 24.0
-    assert sleeps[4] == 24.0
-    assert sleeps[5] == 12.0
-    assert sleeps[6] == 3.0
+    # Only the second timeout resets the idle shared client. Three metadata
+    # failures move the next scan to an isolated connection, closed on a 429.
+    assert recover_calls == [False]
+    assert [i for i, c in enumerate(scan_clients) if c is private] == [5]
+    private.init.assert_awaited_once()
+    manager.reset_async.assert_awaited_once()
+    assert sleeps == [3.0, 6.0, 12.0, 24.0, 24.0, 12.0, 3.0]
 
 
 def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cookies(monkeypatch):
@@ -755,7 +754,10 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
             return {
                 "snapshot_id": "s00000002",
                 "tree_markdown": (
+                    '- [0] AXWindow "Gemini - Local tool" [actions=[raise]]\n'
+                    '  - [1] AXButton (Local tool) [id=sidebar.conversation.c_local_mac actions=[press]]\n'
                     '- AXGroup (要运行“Blender Execute Python”吗？)\n'
+                    '  - AXStaticText = "在您的电脑上运行"\n'
                     '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),
@@ -1000,7 +1002,7 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
                     "snapshot_id": "s_side",
                     "tree_markdown": (
                         '- [0] AXWindow "Gemini - Blender 项目渲染制作" [actions=[raise]]\n'
-                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_parent_other actions=[press]]'
+                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]'
                     ),
                 }
             if q == "Blender 项目渲染制作":
@@ -1015,7 +1017,10 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
                 return {
                     "snapshot_id": "s_other",
                     "tree_markdown": (
+                        '- [0] AXWindow "Gemini - Luckycat133 仓库重构与同步" [actions=[raise]]\n'
+                        '  - [28] AXButton (Luckycat133 仓库重构与同步) [id=sidebar.conversation.c_other actions=[press]]\n'
                         '- AXGroup (要运行“Terminal”吗？)\n'
+                        '  - AXStaticText = "Allow Gemini to run Terminal on your machine?"\n'
                         '  - [194] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                         '  - [195] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                     ),
@@ -1287,7 +1292,7 @@ def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_de
     assert mac_calls == 2
 
 
-def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled(tmp_path, monkeypatch):
+def test_local_machine_card_remains_pending_when_mac_ax_explicitly_disabled(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
@@ -1327,7 +1332,7 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     }
     card = approvals.pending_web_task_card(pending_turn)
     assert card is not None and card.local_machine is True
-    assert card.summary.state == "auto_approval_available"
+    assert card.summary.state == "native_review_required"
 
     turn_reads = 0
 
@@ -1341,7 +1346,7 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     async def fail_cua(*_a, **_kw):
         nonlocal cua_called
         cua_called = True
-        raise AssertionError("Mac AX must stay paused by default")
+        raise AssertionError("Mac AX is explicitly disabled")
 
     async def fake_page(_client, _limit, _token):
         return {"items": [{"chat_id": "c_web_local", "upstream_status": 5}], "next_page_token": None}
@@ -1364,11 +1369,9 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     asyncio.run(watcher_inst.scan(client, store))
 
     assert cua_called is False
-    assert client.generate_content.await_count == 1
-    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
-    assert watcher_inst.last_scan_summary["approved"] == ["c_web_local"]
-    with sqlite3.connect(store.path) as db:
-        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+    client.generate_content.assert_not_awaited()
+    assert watcher_inst.last_scan_summary["approved"] == []
+    assert approvals._card_option(card.confirmation) is None
 
 
 def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkeypatch):
@@ -1495,6 +1498,9 @@ def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cro
                 "snapshot_id": "s_chatA",
                 "tree_markdown": (
                     '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                    '  - [11] AXButton (任务A) [id=sidebar.conversation.c_chat_A actions=[press]]\n'
+                    '- AXGroup (要运行工具吗？)\n'
+                    '  - AXStaticText = "在您的电脑上运行"\n'
                     '  - [50] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [51] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),
@@ -1576,6 +1582,9 @@ def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp
                 "snapshot_id": f"s_{attempt['n']}",
                 "tree_markdown": (
                     '- [0] AXWindow "Gemini - 重试任务" [actions=[raise]]\n'
+                    '  - [7] AXButton (重试任务) [id=sidebar.conversation.c_retry_mac actions=[press]]\n'
+                    '- AXGroup (要运行工具吗？)\n'
+                    '  - AXStaticText = "在您的电脑上运行"\n'
                     '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),

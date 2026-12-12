@@ -299,3 +299,31 @@ def test_has_task_input_is_read_only_and_separates_accounts(waiting, monkeypatch
     assert not store.has_task_input(record.operation_id)
     monkeypatch.setenv('GEMINI_PSID', 'synthetic-task-input-account')
     assert store.has_task_input(record.operation_id)
+
+
+@pytest.mark.parametrize(("local", "first", "expected"), [
+    (False, "在此对话中允许", "在此对话中允许"),
+    (False, "始终允许", "允许一次"),
+    (True, "在此对话中允许", None),
+])
+def test_task_worker_respects_shared_approval_policy(monkeypatch, local, first, expected):
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
+    native = [None] * 13
+    native[11] = [["terminal" if local else "terminal_rond100"]]
+    for slot, label in enumerate((first, "允许一次", "不允许"), start=6):
+        native[slot] = [[label, [None, None, None, label]]]
+    record = SimpleNamespace(upstream_chat_id="c_task", upstream_response_id="r_card", upstream_candidate_id="rc_card")
+    turn = parse_confirmation_replies(native, chat_id="c_task", response_id="r_card", candidate_id="rc_card")
+    turn.update(chat_id="c_task", rid="r_card", rcid="rc_card", input_required=True)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(task_inputs, "operation_account_matches", lambda _: True)
+    monkeypatch.setattr(task_inputs, "input_handle", lambda _: "handle")
+    monkeypatch.setattr(task_inputs, "_dispatch_task_input", dispatch)
+    asyncio.run(task_inputs.auto_approve_task_input(None, record, turn, worker_token="test"))
+    if expected is None:
+        dispatch.assert_not_awaited()
+    else:
+        dispatch.assert_awaited_once()
+        sent = dispatch.await_args.args[3]
+        assert sent["prompt"] == expected
+        assert sent["input_option_id"] == next(o["input_option_id"] for o in turn["input_options"] if o["label"] == expected)

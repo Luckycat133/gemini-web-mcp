@@ -6,6 +6,13 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.30] - 2026-12-12
+
+### Fixed
+
+- Require `gemini-web-core>=0.1.2,<0.2` in the split MCP package. Both Task workers and the watcher leave local approvals to Gemini.app, including when Mac approval is disabled.
+- Verify conversation-scoped Web grants and one-time fallback through the worker. Count background Mac checks as scheduled until a verified response arrives.
+
 ## [0.25.19] - 2026-12-12
 
 ### Fixed

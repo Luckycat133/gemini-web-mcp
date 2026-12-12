@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (0.25.19)</h1>
+<h1 align="center">Gemini Web MCP (0.25.30)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
@@ -22,7 +22,7 @@
 
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Hydrogen Chat can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> **Status: Local Source / Unreleased Fix (`0.25.19`; verified releases on `main`, active development on `dev`)**
+> **Status: Local Source / Unreleased Fix (`0.25.30`; verified releases on `main`, active development on `dev`)**
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
 
@@ -30,7 +30,7 @@ HTTP Chat preserves upstream 1095 error text and the selected model. Text attach
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes.
 
-Current local source/fix version is `0.25.19` (unreleased). Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Current local source/fix version is `0.25.30` (unreleased). Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
 Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
@@ -56,7 +56,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.19` (unreleased). Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.30` (unreleased). Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
@@ -127,6 +127,14 @@ Key optional gateway environment variables:
 - `GEMINI_API_CORS_ORIGINS=*` (default `*` for browser UIs; set comma-separated origins or `off`)
 
 ## Install The MCP Server
+
+For this split checkout, install `gemini-web-core` 0.1.2 and `gemini-auto-approver` 0.1.1 alongside MCP from matching local wheels or source checkouts.
+
+```bash
+uv pip install -e ../gemini-auto-approver -e ../gemini-web-core -e '.[all,dev]'
+```
+
+Set `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` on the watcher to prefer “Allow in this conversation” on verified permission cards and otherwise choose “Allow once”. Local Mac actions require Gemini.app. Keep one watcher active across the gateway and MCP.
 
 One-command, credential-free proof (requires [uv](https://docs.astral.sh/uv/)):
 
