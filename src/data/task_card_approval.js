@@ -21,7 +21,7 @@ async ({taskId, responseId}) => {
     const buttonSelector = ".button-group button, gem-button button, button";
     const denyLabels = new Set([
         "deny", "do not allow", "don't allow", "cancel", "reject", "no", "decline", "skip", "stop",
-        "不允许", "拒绝", "取消", "否", "不允許", "拒絕",
+        "不允许", "拒绝", "取消", "否", "不允許", "拒絕", "跳过", "跳過", "略过", "略過", "停止",
     ]);
     const preferredLabels = [
         "始终允许", "always allow", "一律允許",
@@ -31,7 +31,7 @@ async ({taskId, responseId}) => {
         "继续", "continue", "proceed",
         "批准", "approve",
         "同意", "accept", "agree",
-        "确定", "ok", "yes", "是",
+        "确定", "確定", "ok", "yes", "是",
         "执行", "run", "submit", "提交", "authorize", "授权",
     ];
 

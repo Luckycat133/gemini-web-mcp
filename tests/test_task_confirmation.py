@@ -164,3 +164,93 @@ def test_button_slot9_post_click_label_is_accepted_and_prefers_always_allow():
     clarify_cand[0], clarify_cand[8], clarify_cand[12] = 'rc_clarify', [2], clarify_details
     assert native_confirmation_card(clarify_cand) is None
     assert native_clarification_card(clarify_cand) is not None
+
+
+def test_historical_card_shapes_traditional_chinese_two_button_browser_and_rond100_suppress():
+    from src.infrastructure.task_confirmation import (
+        native_confirmation_card,
+        one_time_browser_option,
+        select_auto_approve_option,
+    )
+
+    # 1. Traditional Chinese suggestion edit card (確定 / 略過)
+    tc_card = [
+        None,
+        '對共用文件提出的建議編輯（變更歸屬於您）',
+        'agent.md',
+        None,
+        None,
+        None,
+        [_button('確定', '確定')],
+        None,
+        [_button('略過', '略過')],
+        1,
+    ]
+    tc_parsed = _parse(tc_card)
+    assert select_auto_approve_option(tc_parsed) == {
+        'input_option_id': tc_parsed['input_options'][0]['input_option_id'],
+        'prompt': '確定',
+    }
+
+    # 2. Two-button browser card without choice selector (slots 6 and 8)
+    browser_two_btn = [
+        None,
+        '浏览器',
+        '要允许 Gemini 共享信息来完成任务吗？',
+        None,
+        None,
+        None,
+        [_button('允许', '允许')],
+        None,
+        [_button('不允许', '不允许')],
+        1,
+    ]
+    browser_parsed = _parse(browser_two_btn)
+    expected_allow = {
+        'input_option_id': browser_parsed['input_options'][0]['input_option_id'],
+        'prompt': '允许',
+    }
+    assert one_time_browser_option(browser_parsed) == expected_allow
+    assert select_auto_approve_option(browser_parsed) == expected_allow
+
+    # 3. shield_lock_rond100 warning with slot 16 suppression text is accepted; non-rond100 still fails closed
+    rond_card = [
+        None,
+        '无法备份已关联的文件夹。要继续执行吗？',
+        'Cannot backup folder',
+        None,
+        None,
+        None,
+        [_button('继续', '继续')],
+        None,
+        [_button('停止', '停止')],
+        1,
+        None,
+        None,
+        None,
+        None,
+        None,
+        'shield_lock_rond100',
+        '不再显示。当无法备份文件时，Gemini 将不会在继续任务前请求批准。',
+    ]
+    rond_parsed = _parse(rond_card)
+    assert rond_parsed['input_card'].get('unsupported') is not True
+    assert select_auto_approve_option(rond_parsed) == {
+        'input_option_id': rond_parsed['input_options'][0]['input_option_id'],
+        'prompt': '继续',
+    }
+    non_rond_with_slot16 = deepcopy(rond_card)
+    non_rond_with_slot16[15] = 'other_badge'
+    assert _parse(non_rond_with_slot16)['input_card']['unsupported'] is True
+
+    # 4. Multi-card candidate[12][34]: prefer parent card over subagent mirror card carrying key '8'
+    sub_card = [None, 'Subagent Card', 'Sub body', None, None, None, [_button('允许', '允许')], None, [_button('不允许', '不允许')]]
+    parent_card = [None, 'Parent Card', 'Parent body', None, None, None, [_button('允许', '允许')], None, [_button('不允许', '不允许')]]
+    details = [None] * 35
+    details[34] = [
+        [[''], {'8': ['c_1122334455667788', 'r_sub', 'rc_sub', False], '154': sub_card}],
+        [[''], {'154': parent_card}],
+    ]
+    cand = [None] * 13
+    cand[0], cand[8], cand[12] = 'rc_parent', [2], details
+    assert native_confirmation_card(cand) == parent_card

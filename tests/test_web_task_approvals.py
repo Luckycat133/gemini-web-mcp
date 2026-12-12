@@ -2013,3 +2013,88 @@ def test_mac_app_approval_prefers_always_allow_and_matches_expanded_group_prefix
     assert approvals._find_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
     assert approvals._find_local_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
 
+    tc_tree = (
+        '- AXGroup (確認編輯)\n'
+        '  - [40] AXButton (略過) [actions=[press]]\n'
+        '  - [41] AXButton (確定) [actions=[press]]\n'
+    )
+    assert approvals._find_mac_app_approval_button(tc_tree, "s_tc") == ("s_tc:41", "確定")
+
+
+def test_buttonless_skill_display_card_is_ignored_and_two_button_browser_card_uses_web_rpc(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    # 1. Buttonless skill display card in slot 154 must return None (never trigger DOM fallback).
+    skill_card = [None, "writing-for-agents", "Skill instructions text", None, None, None, None, None, None, 2]
+    skill_details = [None] * 35
+    skill_details[34] = [[[""], {"154": skill_card}]]
+    skill_cand = ["rc_skill", ["loaded"], None, None, None, None, None, None, [2], None, None, None, skill_details]
+    assert approvals.pending_web_task_card({
+        "chat_id": "c_skill1",
+        "response_id": "r_skill1",
+        "candidate": skill_cand,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }) is None
+
+    # 2. Two-button browser card without choice selector classifies as browser and dispatches via Web RPC.
+    browser_card = [
+        None,
+        "浏览器",
+        "要允许 Gemini 共享信息来完成任务吗？",
+        None,
+        None,
+        None,
+        [["允许", [None, None, None, "允许"]]],
+        None,
+        [["不允许", [None, None, None, "不允许"]]],
+        1,
+    ]
+    browser_details = [None] * 35
+    browser_details[34] = [[[""], {"154": browser_card}]]
+    browser_cand = ["rc_br2", ["browse"], None, None, None, None, None, None, [2], None, None, None, browser_details]
+    pending_turn = {
+        "chat_id": "c_br2",
+        "response_id": "r_br2_1",
+        "candidate": browser_cand,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_br2",
+        "response_id": "r_br2_2",
+        "candidate": ["rc_br2_2", ["done"]],
+        "latest_verified": True,
+        "upstream_status": 3,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None and card.summary.kind == "browser"
+
+    reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal reads
+        reads += 1
+        return pending_turn if reads <= 2 else continued_turn
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", AsyncMock(return_value={
+        "items": [{"chat_id": "c_br2", "upstream_status": 5}], "next_page_token": None,
+    }))
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
+        start_chat=lambda metadata=None: metadata,
+        task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    assert client.generate_content.await_count == 1
+    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
+    assert watcher_inst.last_scan_summary["approved"] == ["c_br2"]
+

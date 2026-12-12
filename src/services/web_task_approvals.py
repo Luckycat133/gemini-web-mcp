@@ -101,7 +101,7 @@ _AX_DELETE_GROUP_RE = re.compile(r"AXGroup\s+\([^)]*(?:删除|delete)[^)]*\)", r
 _MAC_APPROVAL_QUERY = (
     "tab_stop_允许|tab_stop_取消|tab_stop_不允许|tab_stop_拒绝|"
     "tab_stop_Allow|tab_stop_Cancel|tab_stop_Deny|"
-    "允许一次|始终允许|Allow once|Always allow|允许|取消|不允许|Allow|Cancel|Deny"
+    "允许一次|始终允许|Allow once|Always allow|允许|确认|確定|确定|继续|取消|不允许|拒绝|跳过|略過|Allow|Confirm|Continue|Cancel|Deny"
 )
 _MAC_COMBINED_QUERY = f"{_MAC_APPROVAL_QUERY}|sidebar.conversation.|需要注意|needs attention"
 _MAC_LOCAL_CARD_QUERY = f"{_MAC_COMBINED_QUERY}|on your|在你|在您|在本机上"
@@ -112,11 +112,16 @@ _AX_SIDEBAR_CONV_RE = re.compile(
     r"^\s*-\s*\[(\d+)\]\s+AXButton\s+\((.+)\)\s+\[[^\]]*id=sidebar\.conversation\.(c_[A-Za-z0-9_-]+)\b",
 )
 _MAC_NEEDS_ATTENTION_RE = re.compile(r"(?:需要注意|needs attention)", re.IGNORECASE)
-_MAC_DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
+_MAC_DENY_LABELS = frozenset({
+    "取消", "不允许", "拒绝", "跳过", "跳過", "略过", "略過", "停止",
+    "cancel", "deny", "don't allow", "do not allow", "skip", "stop",
+})
 _MAC_AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
     frozenset({"始终允许", "always allow", "一律允許"}),
     frozenset({"允许一次", "allow once", "允許一次"}),
     frozenset({"允许", "allow", "允許"}),
+    frozenset({"确认", "確定", "确定", "confirm"}),
+    frozenset({"继续", "continue", "proceed"}),
 )
 
 
@@ -283,6 +288,11 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         return None
     native = native_confirmation_card(candidate)
     if native is None or (len(native) > 14 and native[14] not in (None, "", [])):
+        return None
+    if (
+        not any(len(native) > slot and native[slot] not in (None, "", []) for slot in (6, 7, 8))
+        and not (len(native) > 13 and native[13] not in (None, "", []))
+    ):
         return None
     confirmation = parse_confirmation_replies(native, chat_id=chat_id, response_id=rid, candidate_id=candidate[0])
     url = "https://gemini.google.com/app/" + quote(chat_id.removeprefix("c_"), safe="")

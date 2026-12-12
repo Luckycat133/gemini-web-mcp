@@ -13,7 +13,8 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 ### Fixed
 
 - Detect and isolate field `151` multi-question clarification cards (`clarification_required`) so they remain human-answered and are never auto-approved or misclassified as unparsed Mac tasks.
-- Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
+- Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`, including cards carrying slot `16` suppression text.
+- Support Traditional Chinese confirmation/skip labels (`確定` / `略過`), two-button `requires_option_id=false` browser cards in slots `[6, 8]`, and skip buttonless skill display cards while preferring parent confirmation cards over subagent mirrors.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
 ## [0.25.25] - 2026-12-12
