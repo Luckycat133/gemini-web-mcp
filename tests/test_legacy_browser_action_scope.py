@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from src.infrastructure import browser_action_store as module
-from src.infrastructure.account_identity import current_account_keys
+from gemini_web_core.infrastructure.account_identity import current_account_keys
 from src.infrastructure.browser_action_store import BrowserActionStore
 
 

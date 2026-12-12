@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src import client_wrapper
-from src.client_manager import ClientAuthenticationRequired
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core import client_wrapper
+from gemini_web_core.client_manager import ClientAuthenticationRequired
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services.task_jobs import execute_task_job
 
 

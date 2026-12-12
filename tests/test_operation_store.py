@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from src.infrastructure.operation_store import SCHEMA_VERSION, OperationStore
+from gemini_web_core.infrastructure.operation_store import SCHEMA_VERSION, OperationStore
 from src.services.task_result_storage import save_task_result
 
 

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from src.error_handler import format_error_response, handle_error, wrap_tool_error
 from src.services.cleanup import _CleanupScanOptions, _cleanup_matching_chats, _cleanup_matching_scheduled
 from src.services.doctor import _collect_profiles
-from src.services.history import export_chat_result, search_chats_result
+from gemini_web_core.services.history import export_chat_result, search_chats_result
 
 SECRET = 'https://example.test/download?signature=synthetic-secret'
 

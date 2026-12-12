@@ -10,15 +10,15 @@ from gemini_webapi.types import Candidate, ModelOutput, WebImage
 
 from src.domain import CleanupObservation, CleanupState
 from src.services.chat import ChatService, ChatServiceDependencies, SessionMessageRequest
-from src.services.cleanup_scope import observe_upstream_identity
-from src.session_manager import SessionData, SessionOperationResult
+from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+from gemini_web_core.session_manager import SessionData, SessionOperationResult
 
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("ready", [False, True])
 @pytest.mark.parametrize("outcome", ["timeout", "blank"])
 def test_unverified_reply_requires_exact_completed_turn_without_regeneration(monkeypatch, stream, ready, outcome):
-    from src.services import web_context_transport
+    from gemini_web_core.services import web_context_transport
 
     client = SimpleNamespace(timeout=30, watchdog_timeout=30)
     session = SimpleNamespace(geminiclient=client, cid="", metadata=[])
@@ -93,7 +93,7 @@ def test_session_only_counts_selected_content_from_the_same_reply(monkeypatch, o
         return SessionOperationResult.success(state, [earlier, terminal])
 
     read = AsyncMock(return_value=None)
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", read)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", read)
     service = ChatService(ChatServiceDependencies(
         client_provider=lambda: client, client_initializer=AsyncMock(), cleanup_due_remote_chats=AsyncMock(),
         create_session=lambda *_a, **_k: None, lookup_session=lambda *_a, **_k: SessionOperationResult.success(state),
@@ -119,9 +119,9 @@ def test_session_only_counts_selected_content_from_the_same_reply(monkeypatch, o
 
 
 def test_unverified_session_reset_keeps_durable_cleanup_pending():
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
-    from src.services.lifecycle import ConversationLifecycleService
-    from src.session_manager import SessionService
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.services.lifecycle import ConversationLifecycleService
+    from gemini_web_core.session_manager import SessionService
 
     sessions = SessionService()
     sessions.store_session("sess_one", SimpleNamespace(cid=""), model="flash")
@@ -156,7 +156,7 @@ def test_new_session_turn_does_not_reuse_previous_candidate_id():
 
 @pytest.mark.parametrize("outcome", ["timeout", "absent"])
 def test_unverified_reply_without_new_identity_does_not_recover_previous_reply(monkeypatch, outcome):
-    from src.services import web_context_transport
+    from gemini_web_core.services import web_context_transport
 
     client = SimpleNamespace(timeout=30, watchdog_timeout=30)
     session = SimpleNamespace(geminiclient=client, cid="c_one", metadata=["c_one", "r_old", "rc_old"])
@@ -183,7 +183,7 @@ def test_unverified_reply_without_new_identity_does_not_recover_previous_reply(m
 
 @pytest.mark.parametrize("change", ["other_chat", "other_rid", "other_candidate", "confirmation", "blank"])
 def test_recovery_rejects_mismatched_or_unusable_reply(monkeypatch, change):
-    from src.services import web_context_transport
+    from gemini_web_core.services import web_context_transport
 
     client = SimpleNamespace(timeout=30, watchdog_timeout=30)
     session = SimpleNamespace(geminiclient=client, metadata=[])
@@ -216,7 +216,7 @@ def test_recovery_rejects_mismatched_or_unusable_reply(monkeypatch, change):
 
 
 def test_recovery_fences_account_switch_during_read(monkeypatch):
-    from src.services import web_context_transport
+    from gemini_web_core.services import web_context_transport
 
     account = ["original"]
     client = SimpleNamespace(timeout=30, watchdog_timeout=30)

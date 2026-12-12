@@ -21,14 +21,14 @@ from ..domain import (
     cleanup_observation_for_policy,
     is_valid_remote_chat_id,
 )
-from ..session_manager import SessionData, SessionOperationResult
-from ..infrastructure.account_identity import current_account_key
-from ..constants import DEFAULT_SESSION_MAX_AGE_SECONDS, is_generation_failure_reply
+from gemini_web_core.session_manager import SessionData, SessionOperationResult
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.constants import DEFAULT_SESSION_MAX_AGE_SECONDS, is_generation_failure_reply
 from .artifacts import extract_response_artifacts
-from .cleanup_scope import observe_cleanup_frames
-from .deadlines import await_before_deadline
-from .streams import StreamTextAccumulator
-from .model_policy import ModelSelection, model_policy_scope, model_selection_from_response
+from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
+from gemini_web_core.services.deadlines import await_before_deadline
+from gemini_web_core.services.streams import StreamTextAccumulator
+from gemini_web_core.services.model_policy import ModelSelection, model_policy_scope, model_selection_from_response
 
 
 
@@ -242,7 +242,7 @@ class ChatService:
                         observer.observe(response)
                 except Exception as error:
                     if attempt == 0 and not observer.registered and not isinstance(error, TimeoutError):
-                        from .resilience import is_transient_error, try_auto_refresh_auth
+                        from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
 
                         if is_transient_error(error) or await try_auto_refresh_auth(error):
                             client = self._dependencies.client_provider()
@@ -365,7 +365,7 @@ class ChatService:
                     break
                 except Exception as error:
                     if attempt == 0 and not observer.registered and not responses and not isinstance(error, TimeoutError):
-                        from .resilience import is_transient_error, try_auto_refresh_auth
+                        from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
 
                         if is_transient_error(error) or await try_auto_refresh_auth(error):
                             client = self._dependencies.client_provider()
@@ -685,7 +685,7 @@ class ChatService:
         send: Callable[..., Awaitable[SessionOperationResult]], session_id: str, arguments: dict[str, Any],
         *, observe: Callable[[Any], None],
     ) -> SessionOperationResult:
-        from ..thinking_client import strict_session_recovery_scope
+        from gemini_web_core.thinking_client import strict_session_recovery_scope
 
         async def send_once() -> SessionOperationResult:
             # The transport may report identity while acknowledging cancellation.
@@ -766,7 +766,7 @@ class ChatService:
         self, request: SessionMessageRequest, state: SessionData,
     ) -> DomainResult[ChatOperationData]:
         from gemini_webapi.types import Candidate, ModelOutput
-        from .web_context_transport import fetch_workflow_turn
+        from gemini_web_core.services.web_context_transport import fetch_workflow_turn
 
         pending = state.pending_turn
         if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
@@ -808,7 +808,7 @@ class ChatService:
         try:
             await self._dependencies.client_initializer()
         except Exception as error:
-            from .resilience import is_transient_error, try_auto_refresh_auth
+            from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
 
             if is_transient_error(error):
                 await asyncio.sleep(0.5)

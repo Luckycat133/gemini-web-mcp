@@ -14,8 +14,8 @@ from gemini_webapi.types import AvailableModel, Candidate, ModelOutput
 
 from src.domain import CleanupObservation, CleanupState
 from src.services.chat import ChatService, ChatServiceDependencies, SessionMessageRequest
-from src.session_manager import SessionService
-from src.thinking_client import ThinkingLevelGeminiClient, strict_session_recovery_scope
+from gemini_web_core.session_manager import SessionService
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, strict_session_recovery_scope
 
 
 class Response:
@@ -51,7 +51,7 @@ class Transport:
 def offline_sdk(monkeypatch):
     policy = SimpleNamespace(clock=time.time, flash_exhausted=lambda *_args: False,
                              clear_flash_exhausted=lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("src.thinking_client.ModelPolicyStore", lambda: policy)
+    monkeypatch.setattr("gemini_web_core.thinking_client.ModelPolicyStore", lambda: policy)
     monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
     monkeypatch.setattr(GeminiClient, "_fetch_usage_info", AsyncMock())
     monkeypatch.setattr(GeminiClient, "_check_account_status", lambda _client: True)
@@ -136,7 +136,7 @@ def test_real_sdk_latest_reply_recovery_cannot_replace_observed_turn(monkeypatch
     monkeypatch.setattr(GeminiClient, "read_chat", native)
     exact = AsyncMock(return_value={"chat_id": "c_one", "rid": "r_expected", "rcid": "rc_expected",
         "completed": ready, "text": "EXACT SYNTHETIC REPLY" if ready else None})
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", exact)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", exact)
     service = _service(client, sessions)
     method = service.send_session_stream if stream else service.send_session
     result = asyncio.run(method(SessionMessageRequest(session_id="sess_one", message="synthetic original request")))

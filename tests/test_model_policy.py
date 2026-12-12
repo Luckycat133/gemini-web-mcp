@@ -10,10 +10,10 @@ from gemini_webapi.constants import AccountStatus, MODEL_HEADER_KEY, Model
 from gemini_webapi.exceptions import UsageLimitExceededError
 from gemini_webapi.types import AvailableModel, Candidate, ModelOutput
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.model_policy_store import ModelPolicyStore
-from src.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.model_policy_store import ModelPolicyStore
+from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def test_explicit_lite_without_evidence_is_rejected_before_generation(monkeypatc
     with pytest.raises(ModelPolicyError) as failure:
         asyncio.run(run())
     assert calls == []
-    from src.domain.results import _classify_exception
+    from gemini_web_core.domain.results import _classify_exception
     assert _classify_exception(failure.value)[0].value == "CAPABILITY_UNAVAILABLE"
 
 
@@ -294,7 +294,7 @@ def test_newer_concurrent_quota_evidence_is_not_cleared_by_older_success(tmp_pat
 
 @pytest.mark.parametrize("variant", ["extended", "learning"])
 def test_extended_or_learning_flash_success_does_not_clear_base_quota(monkeypatch, variant):
-    from src.thinking_client import WebRequestOptions, _web_request
+    from gemini_web_core.thinking_client import WebRequestOptions, _web_request
 
     async def fake(_client, **_kwargs):
         yield ModelOutput(metadata=["c_fixture", "r_fixture"], candidates=[Candidate(rcid="rc", text="answer")])

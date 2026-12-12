@@ -42,9 +42,9 @@ from gemini_webapi.constants import AccountStatus, Endpoint
 from gemini_webapi.exceptions import APIError
 from gemini_webapi.types import AvailableModel
 
-from src.infrastructure.rpc_contracts import VIDEO_GENERATION_TRANSPORT, VideoTransportChanged, apply_video_generation_transport
+from gemini_web_core.infrastructure.rpc_contracts import VIDEO_GENERATION_TRANSPORT, VideoTransportChanged, apply_video_generation_transport
 
-from src.thinking_client import (
+from gemini_web_core.thinking_client import (
     ThinkingLevelGeminiClient,
     WebRequestOptions,
     _encode_learning_goa,
@@ -122,7 +122,7 @@ def test_media_history_preserves_http_429_through_the_real_sdk_parser(monkeypatc
     from curl_cffi.requests import Cookies
     from gemini_webapi import client as sdk_client
 
-    from src.domain.results import classify_exception
+    from gemini_web_core.domain.results import classify_exception
 
     transport = SimpleNamespace(
         cookies=Cookies(), post=AsyncMock(return_value=SimpleNamespace(status_code=429)), close=AsyncMock(),
@@ -233,7 +233,7 @@ def test_image_scope_sets_only_the_image_tool_selector_and_keeps_reference_order
 
 
 def test_image_transport_does_not_overwrite_another_tool_selector():
-    from src.infrastructure.rpc_contracts import WebWorkflowTransportChanged
+    from gemini_web_core.infrastructure.rpc_contracts import WebWorkflowTransportChanged
 
     inner = [None] * 81
     inner[0] = ["image prompt", 0, None, None, None, None, 0]
@@ -263,7 +263,7 @@ def test_video_transport_rejects_malformed_json_as_upstream_change():
 
 
 def test_video_transport_is_not_in_batch_rpc_probe_registry():
-    from src.infrastructure.rpc_contracts import RPC_CONTRACTS, WEB_FEATURE_PROBE_KEYS
+    from gemini_web_core.infrastructure.rpc_contracts import RPC_CONTRACTS, WEB_FEATURE_PROBE_KEYS
 
     assert VIDEO_GENERATION_TRANSPORT.key not in RPC_CONTRACTS
     assert VIDEO_GENERATION_TRANSPORT.key not in WEB_FEATURE_PROBE_KEYS
@@ -1210,7 +1210,7 @@ def test_native_level_propagates_through_video_and_learning_without_leaking(monk
 
 def test_sdk_transport_observes_metadata_before_any_model_output(monkeypatch):
     """Use the installed SDK frame parser with synthetic bytes and no network."""
-    from src.services.cleanup_scope import observe_cleanup_frames
+    from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 
     inner = json.dumps([None, ["c_first_frame", "r_first_frame"]], separators=(",", ":"))
     body = json.dumps([[None, None, inner]], separators=(",", ":"))
@@ -1259,7 +1259,7 @@ def test_sdk_research_plan_never_replays_failed_generation(monkeypatch, early_id
     """Exercise native research and the installed retry decorator without network."""
     from unittest.mock import AsyncMock
     from gemini_webapi.exceptions import APIError
-    from src.services.cleanup_scope import observe_cleanup_frames
+    from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 
     inner = json.dumps([None, ["c_synthetic", "r_synthetic"]], separators=(",", ":"))
     body = json.dumps([[None, None, inner]], separators=(",", ":"))

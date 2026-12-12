@@ -10,9 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from src.domain import CleanupObservation, CleanupState, OperationState
-from src.infrastructure.cleanup_store import CleanupStore
-from src.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.operations import OperationService
 from src.services.research import ResearchRequest, ResearchService, ResearchServiceDependencies
 
@@ -619,7 +619,7 @@ def test_operation_recognizes_confirmed_running_research_from_bounded_rpc(tmp_pa
 
 
 def test_research_progress_requires_running_status_and_document_on_latest_turn():
-    from src.infrastructure.rpc_parsers import parse_contract_body
+    from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
 
     def candidate(status, document):
         row = [None] * 31
@@ -670,7 +670,7 @@ def test_late_chat_attach_preserves_timed_out_state_and_checks_identity(tmp_path
 
 def test_existing_unknown_plan_is_claimed_once_without_resending_query(tmp_path, monkeypatch):
     import src.services.research as research
-    from src.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
 
     path = tmp_path / "resume.sqlite"
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(path))
@@ -741,7 +741,7 @@ def test_two_stores_cannot_claim_one_confirmation(tmp_path):
 @pytest.mark.parametrize("case", ["empty", "rejected", "changed_shape", "missing", "legacy_metadata", "already_confirming"])
 def test_resume_never_confirms_without_proven_unclaimed_plan(tmp_path, monkeypatch, case):
     import src.services.research as research
-    from src.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / f"{case}.sqlite"))
     handle = "op_" + "e" * 32
@@ -773,7 +773,7 @@ def test_resume_never_confirms_without_proven_unclaimed_plan(tmp_path, monkeypat
 
 
 def test_account_binding_blocks_cross_account_and_legacy_remote_reads(monkeypatch, tmp_path):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-account-a")
     store = OperationStore(tmp_path / "ops.sqlite")
@@ -810,7 +810,7 @@ def test_account_binding_blocks_cross_account_and_legacy_remote_reads(monkeypatc
 
 
 def test_new_unbound_operation_can_be_bound_once_by_owning_worker(monkeypatch, tmp_path):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.delenv("GEMINI_PSID", raising=False)
     store = OperationStore(tmp_path / "ops.sqlite")

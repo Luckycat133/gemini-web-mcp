@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.domain.web_tasks import (
+from gemini_web_core.domain.web_tasks import (
     TASK_STATUS_COMPLETED,
     TASK_STATUS_FAILED,
     TASK_STATUS_INPUT_REQUIRED,

@@ -5,14 +5,14 @@ from types import SimpleNamespace
 from gemini_webapi.constants import AccountStatus
 import pytest
 
-from src.constants import (
+from gemini_web_core.constants import (
     gemini_4_model_family,
     is_auto_model_name,
     normalize_model_alias,
     resolve_model_name,
     resolve_media_request,
 )
-from src.services.model_policy import (
+from gemini_web_core.services.model_policy import (
     ModelPolicyError,
     account_model_tier,
     membership_restriction,

@@ -9,7 +9,7 @@ from mcp import Client
 
 from src.adapters.mcp_sdk import MCPServer
 from src.onboarding import domain_result_from_call
-from src.services.history import compact_history_payload
+from gemini_web_core.services.history import compact_history_payload
 from src.tools import manage
 
 

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import is_valid_remote_chat_id
-from src.domain.web_tasks import (
+from gemini_web_core.domain.web_tasks import (
     DEFAULT_TASK_GET_CHARS,
     DEFAULT_TASK_LIST_LIMIT,
     MAX_TASK_DESCRIPTION_PREVIEW,

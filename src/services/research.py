@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
-from ..constants import (
+from gemini_web_core.constants import (
     gemini_4_model_family, is_research_refusal_reply, resolve_model_name,
 )
 from ..domain import (
@@ -37,13 +37,13 @@ from ..domain import (
     new_operation_id,
     result_from_exception,
 )
-from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .cleanup_scope import observe_cleanup_frames
-from .deadlines import await_before_deadline, consume_finished_task as consume_finished_task
-from .model_policy import model_policy_scope
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
+from gemini_web_core.services.deadlines import await_before_deadline, consume_finished_task as consume_finished_task
+from gemini_web_core.services.model_policy import model_policy_scope
 
 logger = logging.getLogger(__name__)
 
@@ -593,8 +593,8 @@ def native_research_enabled(client: Any) -> bool:
         return True
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return False
-    from ..client_manager import get_extra_cookies
-    from ..thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.client_manager import get_extra_cookies
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     return isinstance(client, ThinkingLevelGeminiClient) and bool(get_extra_cookies().get("__Secure-1PSID"))
 
@@ -640,8 +640,8 @@ async def _run_native_research_start(
     early_checkpoint: Callable[[Any], None] | None = None,
     claim_confirmation: Callable[[], bool] | None = None,
 ) -> DeepResearchStart:
-    from ..client_manager import get_extra_cookies
-    from ..infrastructure.account_identity import current_account_key
+    from gemini_web_core.client_manager import get_extra_cookies
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     from ..infrastructure.native_research_browser import run_native_research_browser
 
     expected_account = current_account_key()

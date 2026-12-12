@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.services import process_session_transport as ps
-from src.services.streams import StreamTextAccumulator
+from gemini_web_core.services import process_session_transport as ps
+from gemini_web_core.services.streams import StreamTextAccumulator
 
 
 @pytest.mark.parametrize("drift", [None, "account", "session", "closed", "push_id", "reference", "exception", "account_exception"])
@@ -105,7 +105,7 @@ def test_init_frame_encodes_text_file_alongside_continuation():
 
 @pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
 def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
-    from src import client_manager
+    from gemini_web_core import client_manager
     from curl_cffi import requests
 
     monkeypatch.setenv("GEMINI_PSID", "upload-owner")
@@ -276,9 +276,9 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     "recovery_owner_changed", "invalid_cid", "terminal_short_text", "terminal_short_thoughts", "observed_continuation",
 ])
 def test_expired_sid_recovers_only_the_observed_original_request(monkeypatch, tmp_path, phase):
-    from src import client_manager
+    from gemini_web_core import client_manager
     from curl_cffi import requests
-    from src.services.cleanup_scope import observe_cleanup_frames
+    from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 
     monkeypatch.setenv("GEMINI_PSID", "sid-owner")
     cookies = {"__Secure-1PSID": "sid-owner", "SAPISID": "synthetic-auth"}

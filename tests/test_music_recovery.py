@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
 from src.services.music_recovery import fetch_music_media_from_chat, media_from_music_card, music_response_identity
 
 

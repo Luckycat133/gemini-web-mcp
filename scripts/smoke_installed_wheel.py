@@ -32,9 +32,11 @@ def _assert_installed_import() -> Path:
 
 
 def _check_package_data() -> dict[str, Any]:
-    for browser_script in ("task_delete_approval.js", "task_card_approval.js", "native_media_browser.js"):
-        if not files("src").joinpath("data", browser_script).is_file():
-            raise RuntimeError(f"Installed wheel is missing src/data/{browser_script}")
+    for browser_script in ("task_delete_approval.js", "task_card_approval.js"):
+        if not files("gemini_web_core").joinpath("data", browser_script).is_file():
+            raise RuntimeError(f"Installed gemini-web-core is missing data/{browser_script}")
+    if not files("src").joinpath("data", "native_media_browser.js").is_file():
+        raise RuntimeError("Installed wheel is missing src/data/native_media_browser.js")
     resource = files("src").joinpath("data", "prompts_default.json")
     if not resource.is_file():
         raise RuntimeError("Installed wheel is missing src/data/prompts_default.json")

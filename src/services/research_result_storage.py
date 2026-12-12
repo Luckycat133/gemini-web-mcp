@@ -12,8 +12,8 @@ import tempfile
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
-from ..infrastructure.account_identity import operation_account_matches
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
 
 RESEARCH_REPORT_PREVIEW_CHARS = 4000
 MAX_RESEARCH_REPORT_BYTES = 50_000_000

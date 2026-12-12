@@ -105,9 +105,9 @@ def test_real_sdk_media_waits_for_a_silent_first_frame(monkeypatch):
     import json
     from unittest.mock import AsyncMock
     from gemini_webapi import GeminiClient
-    from src.services.cleanup_scope import observe_cleanup_frames
-    from src.services.model_policy import model_policy_scope
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
+    from gemini_web_core.services.model_policy import model_policy_scope
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     inner = json.dumps([None, ["c_synthetic", "r_synthetic"]], separators=(",", ":"))
     body = json.dumps([[None, None, inner]], separators=(",", ":"))

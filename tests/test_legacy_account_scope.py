@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState, DomainResult
-from src.infrastructure.account_identity import (
+from gemini_web_core.infrastructure.account_identity import (
     account_key_scope,
     account_matches,
     canonical_account_key,
@@ -18,8 +18,8 @@ from src.infrastructure.account_identity import (
     current_account_keys,
     operation_account_matches,
 )
-from src.infrastructure.cleanup_store import CleanupStore
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 
 
 @pytest.fixture
@@ -160,7 +160,7 @@ def test_protected_legacy_cleanup_remains_pending_without_network_or_duplicate(t
     )
     seed(manager._store, owner[1])
     delete = AsyncMock()
-    monkeypatch.setattr("src.services.history.delete_chat_result", delete)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete)
 
     result = asyncio.run(manager.delete_chat_result("c_owned", client=object(), _expected_account=owner[1]))
 
@@ -181,7 +181,7 @@ def test_legacy_cleanup_executes_with_current_network_fence_and_finishes_origina
         return DomainResult.success({}, verification_status="verified_absent")
 
     send = AsyncMock(side_effect=delete)
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     result = asyncio.run(manager.delete_chat_result("c_owned", client=object(), _expected_account=owner[1]))
     assert result.state is CleanupState.COMPLETED
     send.assert_awaited_once()
@@ -199,7 +199,7 @@ def test_legacy_cleanup_fails_when_account_changes_during_network_readback(tmp_p
         monkeypatch.setenv("GEMINI_PSID", "synthetic-account-beta")
         return DomainResult.success({}, verification_status="verified_absent")
 
-    monkeypatch.setattr("src.services.history.delete_chat_result", AsyncMock(side_effect=delete))
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", AsyncMock(side_effect=delete))
     result = asyncio.run(manager.delete_chat_result("c_owned", client=object(), _expected_account=owner[1]))
     assert result.state is CleanupState.FAILED
     assert raw_rows(manager._store)[0]["state"] == "pending"
@@ -212,7 +212,7 @@ def test_foreign_or_empty_expected_binding_never_dispatches_legacy_cleanup(tmp_p
     seed(manager._store, owner[1])
     before = raw_rows(manager._store)
     send = AsyncMock()
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     for expected in ("", "unknown"):
         result = asyncio.run(manager.delete_chat_result("c_owned", client=object(), _expected_account=expected))
         assert result.state is CleanupState.FAILED
@@ -224,7 +224,7 @@ def test_foreign_or_empty_expected_binding_never_dispatches_legacy_cleanup(tmp_p
 
 
 def test_cleanup_facade_accepts_only_current_credential_legacy_binding(tmp_path, owner, monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     manager = RemoteChatCleanupManager(
         store_path=tmp_path / "cleanup.sqlite", cleanup_guard=lambda _cid: False, account_key_provider=current_account_key,

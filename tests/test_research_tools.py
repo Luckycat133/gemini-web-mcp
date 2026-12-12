@@ -384,7 +384,7 @@ def test_fallback_default_retain_chat_false_delete_none(monkeypatch):
     assert schedule_calls[0]["retain_chat"] is False
     assert schedule_calls[0]["delete_after_seconds"] == 1800
     assert content[0].meta["domain_result"]["data"]["operation_id"].startswith("op_")
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     assert OperationStore().is_cleanup_protected("c_fb1")
 
 
@@ -617,7 +617,7 @@ def test_native_returns_report_heading_when_done(monkeypatch):
 
 def test_native_waits_for_ready_report_before_finalizing_own_chat(monkeypatch):
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     client = _FakeNativeResearchClient(plan_cid="c_owned")
     events = []
@@ -703,7 +703,7 @@ def test_native_includes_model_note_in_status(monkeypatch):
 ])
 def test_research_model_alias_resolves_exact_discovered_family(alias, expected):
     from gemini_webapi.types import AvailableModel
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     client = ThinkingLevelGeminiClient()
     models = [AvailableModel(model_id=str(index), model_name=name, display_name=name,
@@ -716,9 +716,9 @@ def test_research_model_alias_resolves_exact_discovered_family(alias, expected):
 
 
 def test_research_model_missing_family_does_not_resolve_another_discovered_family():
-    from src.constants import resolve_model_name
+    from gemini_web_core.constants import resolve_model_name
     from gemini_webapi.types import AvailableModel
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     client = ThinkingLevelGeminiClient()
     lite = AvailableModel(model_id="lite", model_name="gemini-flash-lite", display_name="Lite",
@@ -970,7 +970,7 @@ def test_native_can_return_running_without_waiting_for_completion(monkeypatch):
     assert payload["data"]["upstream_chat_id"] == "c_running"
     # 兼容面也持久化 handle，供后续读取或恢复。
     assert payload["data"]["operation_id"].startswith("op_")
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     assert OperationStore().is_cleanup_protected("c_running")
     assert client.captured_wait_plan is None
     assert "本次调用未等待最终报告" in content.text
@@ -1001,7 +1001,7 @@ def test_native_refuses_to_confirm_when_plan_has_no_chat_id(monkeypatch):
 
 
 def test_native_plan_timeout_preserves_observed_chat_under_guard(monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     class _TimeoutPlanClient(_FakeNativeResearchClient):
         async def create_deep_research_plan(self, query, chat=None, model=None):
@@ -1122,7 +1122,7 @@ def test_native_wait_exception_timeout_keeps_ids_and_schedules_cleanup(monkeypat
 
 
 def test_deadline_ignores_a_completion_returned_after_cancellation() -> None:
-    from src.services.deadlines import await_before_deadline as _await_before_deadline
+    from gemini_web_core.services.deadlines import await_before_deadline as _await_before_deadline
 
     async def late_completion():
         try:
@@ -1139,7 +1139,7 @@ def test_deadline_ignores_a_completion_returned_after_cancellation() -> None:
 
 
 def test_deadline_propagates_caller_cancellation_and_cancels_child() -> None:
-    from src.services.deadlines import await_before_deadline as _await_before_deadline
+    from gemini_web_core.services.deadlines import await_before_deadline as _await_before_deadline
 
     started = asyncio.Event()
     child_cancelled = asyncio.Event()
@@ -1190,7 +1190,7 @@ def test_native_plan_turn_ready_report_is_rendered_without_confirmation(monkeypa
 
 def test_native_plan_missing_with_chat_is_unknown_and_never_deleted(monkeypatch):
     from gemini_webapi.exceptions import GeminiError
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     class UnknownPlan(_FakeNativeResearchClient):
         async def create_deep_research_plan(self, query, chat=None, model=None):
@@ -1210,7 +1210,7 @@ def test_native_plan_missing_with_chat_is_unknown_and_never_deleted(monkeypatch)
 
 
 def test_native_unknown_plan_transport_error_keeps_chat_protected(monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     class DisconnectedPlan(_FakeNativeResearchClient):
         async def create_deep_research_plan(self, query, chat=None, model=None):

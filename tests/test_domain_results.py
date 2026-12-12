@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gemini_webapi.exceptions import APIError, TemporarilyBlockedError
-from src.domain.results import classify_exception
+from gemini_web_core.domain.results import classify_exception
 from src.adapters.mcp_sdk import MCPServer, TextContent
 
-import src.client_wrapper as client_wrapper
+import gemini_web_core.client_wrapper as client_wrapper
 import src.server as server
 import src.skill_server as skill_server
 import src.tools.chat as chat_tools
@@ -27,7 +27,7 @@ from src.domain import (
     ResultMeta,
     result_from_exception,
 )
-from src.session_manager import SessionData, SessionOperationResult, SessionService
+from gemini_web_core.session_manager import SessionData, SessionOperationResult, SessionService
 
 
 def _payload(content: TextContent) -> dict[str, Any]:

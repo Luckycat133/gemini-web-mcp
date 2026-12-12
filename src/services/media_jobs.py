@@ -13,21 +13,21 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
-from ..constants import (
+from gemini_web_core.constants import (
     is_generation_failure_reply, is_image_tool_unavailable_reply, is_music_notation_reply,
     is_music_text_blueprint_reply, is_music_tool_unavailable_reply, resolve_media_request,
 )
-from ..client_manager import ClientAuthenticationRequired
+from gemini_web_core.client_manager import ClientAuthenticationRequired
 from ..domain import ArtifactKind, ArtifactState, result_from_exception
-from ..domain.results import classify_exception
-from ..infrastructure.account_identity import current_account_key, operation_account_matches
-from ..infrastructure.rpc_contracts import (
+from gemini_web_core.domain.results import classify_exception
+from gemini_web_core.infrastructure.account_identity import current_account_key, operation_account_matches
+from gemini_web_core.infrastructure.rpc_contracts import (
     VideoTransportChanged, WebWorkflowTransportChanged, read_completed_empty_media_turn, read_completed_music_failure_turn,
 )
 from ..tools.utils import validate_image_paths
 from .artifacts import is_response_queued, observed_backend_from_response, response_chat_id
-from .client_timeouts import client_readback_scope
-from .deadlines import await_before_deadline
+from gemini_web_core.services.client_timeouts import client_readback_scope
+from gemini_web_core.services.deadlines import await_before_deadline
 from .media_generation import (
     VideoModeUnavailable, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error,
@@ -35,10 +35,10 @@ from .media_generation import (
 from .media_inputs import MediaSourceUnavailable, source_image_upload
 from .media_cleanup import reconcile_owned_media_cleanup
 from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
-from .model_policy import model_selection_from_response
+from gemini_web_core.services.model_policy import model_selection_from_response
 from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
 from .native_media_generation import NativeMediaGenerationError, native_media_enabled, read_native_media_response
-from .web_context_transport import fetch_workflow_turn
+from gemini_web_core.services.web_context_transport import fetch_workflow_turn
 
 MEDIA_READBACK_TIMEOUT_SECONDS = 60.0
 MEDIA_READBACK_MAX_ATTEMPTS = 3
@@ -246,7 +246,7 @@ async def _finish_media_rejection(
         return
     if not operation_account_matches(record) or not store.release_failed_media_cleanup(record.operation_id, worker_token=token):
         return
-    from ..client_wrapper import finalize_remote_chat_cleanup_from_response
+    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
 
     try:
         cleanup = await finalize_remote_chat_cleanup_from_response(
@@ -440,7 +440,7 @@ async def _save_response(
         return
     if not operation_account_matches(record) or not store.release_media_cleanup(record.operation_id, worker_token=token):
         return
-    from ..client_wrapper import finalize_remote_chat_cleanup_from_response
+    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
 
     try:
         cleanup = await finalize_remote_chat_cleanup_from_response(
@@ -458,7 +458,7 @@ async def _save_response(
 
 async def execute_media_job(request: dict, *, operation_id: str, store: Any, worker_token: str) -> None:
     """Generate once; record turn identity as soon as the stream provides it."""
-    from ..client_wrapper import get_gemini_client, initialize_client, schedule_remote_chat_cleanup_from_response
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client, schedule_remote_chat_cleanup_from_response
 
     media_type = request["media_type"]
     settings = resolve_media_request(request.get("model", "flash"), media_type, request.get("thinking_level", "standard"))
@@ -502,7 +502,7 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                     break
                 except ClientAuthenticationRequired as error:
                     if init_attempt == 0:
-                        from .resilience import try_auto_refresh_auth
+                        from gemini_web_core.services.resilience import try_auto_refresh_auth
 
                         if await try_auto_refresh_auth(error):
                             continue
@@ -519,7 +519,7 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                         _unknown(store, operation_id, worker_token, phase="media_initialize_timeout", code="TIMED_OUT")
                     return
                 except Exception as error:
-                    from .resilience import is_transient_error
+                    from gemini_web_core.services.resilience import is_transient_error
 
                     if init_attempt == 0 and is_transient_error(error) and not isinstance(error, TimeoutError):
                         await asyncio.sleep(0.05)
@@ -611,7 +611,7 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
 
 async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> None:
     """Read one exact turn and candidate; never send a generation request again."""
-    from ..client_wrapper import get_gemini_client, initialize_client
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 
     if not operation_account_matches(record):
         return

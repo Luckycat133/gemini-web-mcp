@@ -11,14 +11,14 @@ from typing import Literal, Optional, cast
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
-from ..client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     get_gemini_client,
     initialize_client,
     finalize_remote_chat_cleanup_from_response,
     schedule_remote_chat_cleanup_from_response,
 )
-from ..constants import resolve_media_request
+from gemini_web_core.constants import resolve_media_request
 from ..domain import Artifact, ArtifactKind, ArtifactResultData, ArtifactState, DomainErrorCode, DomainResult
 from ..services.music_recovery import (
     fetch_music_media_from_chat as _fetch_music_media_from_chat,

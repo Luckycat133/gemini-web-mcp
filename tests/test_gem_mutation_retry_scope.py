@@ -7,7 +7,7 @@ from gemini_webapi.constants import AccountStatus
 from gemini_webapi.exceptions import APIError
 
 from src.services.gems import create_gem, delete_gem, update_gem
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.mark.parametrize("action", ["create", "update", "delete"])
@@ -33,7 +33,7 @@ def test_sdk_gem_mutation_does_not_retry_ambiguous_failure(action, monkeypatch):
 def test_scope_does_not_change_other_concurrent_sdk_requests(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-test-account")
     from gemini_webapi import GeminiClient
-    from src.thinking_client import gem_mutation_scope
+    from gemini_web_core.thinking_client import gem_mutation_scope
     observed = []
     async def parent(_client, *_args, **kwargs):
         await asyncio.sleep(0)

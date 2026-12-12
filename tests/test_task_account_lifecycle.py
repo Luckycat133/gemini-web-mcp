@@ -7,12 +7,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import DomainErrorCode, DomainResult
-from src.domain.conversations import CleanupState
-from src.domain.web_tasks import WebTask, WebTaskDeleteData
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.task_schedule_store import TaskScheduleGuardStore
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.domain.conversations import CleanupState
+from gemini_web_core.domain.web_tasks import WebTask, WebTaskDeleteData
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.task_account_lifecycle import delete_task_and_reconcile
 from src.services.task_result_storage import save_task_result
 

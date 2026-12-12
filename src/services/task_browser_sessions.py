@@ -10,7 +10,7 @@ import time
 from typing import Any, AsyncIterator
 from weakref import WeakKeyDictionary
 
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..infrastructure.task_browser import browser_identity
 from .task_browser_transport import task_browser_connection
 

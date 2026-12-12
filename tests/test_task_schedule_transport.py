@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain.task_schedules import TaskSchedule, TaskSchedulePage
-from src.infrastructure.rpc_contracts import build_remy_schedule_create
+from gemini_web_core.infrastructure.rpc_contracts import build_remy_schedule_create
 from src.services import task_schedule_transport as transport
 
 

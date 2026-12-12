@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from src.adapters.mcp_sdk import TextContent
 
-from src.constants import (
+from gemini_web_core.constants import (
     describe_model_name,
     normalize_model_alias,
     resolve_media_request,

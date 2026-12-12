@@ -21,7 +21,7 @@ from .artifacts import (artifact_from_local_path, classify_artifact_state, detec
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from ..infrastructure.operation_store import OperationRecord, OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore
 
 
 class _ImageVerificationError(ValueError):
@@ -49,8 +49,8 @@ async def _fallback_save_media_on_403(
         return None
     try:
         from curl_cffi.requests import AsyncSession
-        from ..client_manager import browser_cookie_auto_load_enabled, get_configured_proxy, get_extra_cookies
-        from ..cookie_manager import CookieManager, _bounded_macos_keychain_reader, gemini_cookie_jar
+        from gemini_web_core.client_manager import browser_cookie_auto_load_enabled, get_configured_proxy, get_extra_cookies
+        from gemini_web_core.cookie_manager import CookieManager, _bounded_macos_keychain_reader, gemini_cookie_jar
     except Exception:
         return None
     target_path = destination / save_name

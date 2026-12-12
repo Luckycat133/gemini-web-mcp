@@ -1,6 +1,6 @@
 from gemini_webapi.types import Candidate, ModelOutput
 
-from src.infrastructure.rpc_parsers import (
+from gemini_web_core.infrastructure.rpc_parsers import (
     CandidateSourceEvidence, attribution_matches_answer, parse_candidate_attribution_sources,
 )
 from src.services.search import (
@@ -9,7 +9,7 @@ from src.services.search import (
     _classify_grounding,
     observed_sources_from_frames,
 )
-from src.thinking_client import ThinkingLevelGeminiClient, _candidate_evidence
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, _candidate_evidence
 
 
 def candidate(url="https://www.python.org/downloads/release/python-3140/"):

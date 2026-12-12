@@ -9,8 +9,8 @@ import sqlite3
 import time
 from typing import Any
 
-from .account_identity import account_key_scope, account_matches, canonical_account_key, current_account_key
-from .operation_store import default_operation_db_path
+from gemini_web_core.infrastructure.account_identity import account_key_scope, account_matches, canonical_account_key, current_account_key
+from gemini_web_core.infrastructure.operation_store import default_operation_db_path
 
 _ACTION_ID = re.compile(r'[A-Za-z0-9_-]{20,128}\Z')
 _HASH = re.compile(r'[0-9a-f]{64}\Z')

@@ -10,13 +10,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure import rpc_contracts
-from src.infrastructure.rpc_parsers import parse_completed_empty_media_turn
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure import rpc_contracts
+from gemini_web_core.infrastructure.rpc_parsers import parse_completed_empty_media_turn
 from src.services import background, media_jobs
 from src.services.native_media_generation import NativeMediaGenerationError
-from src.constants import is_media_generation_error_reply, is_music_tool_unavailable_reply
+from gemini_web_core.constants import is_media_generation_error_reply, is_music_tool_unavailable_reply
 
 _NO_TOOL = ("I can't generate or output an audio file directly right now, as the music generation tool "
             "isn't available in this session.")
@@ -73,7 +73,7 @@ def test_native_account_change_keeps_original_cid_without_new_turn_metadata(ledg
 
 @pytest.mark.parametrize("submitted", [False, True])
 def test_native_failure_releases_only_proven_not_dispatched_work(ledger, monkeypatch, submitted):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     store, _ = ledger
     monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace(timeout=30, watchdog_timeout=30))
@@ -93,7 +93,7 @@ def test_native_failure_releases_only_proven_not_dispatched_work(ledger, monkeyp
 
 
 def test_cid_only_native_checkpoint_survives_timeout_and_enters_read_only_recovery(ledger, monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     store, now = ledger
     cid = "c_0123456789abcdef"
@@ -131,7 +131,7 @@ def test_cid_only_native_checkpoint_survives_timeout_and_enters_read_only_recove
 
 
 def test_native_cid_recovery_refuses_multiple_turns_and_keeps_provenance(ledger, monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     store, _ = ledger
     cid = "c_0123456789abcdef"
@@ -203,7 +203,7 @@ def _notice_rpc(response, *, state=2, cid=None, rcid=None, rich=None, empty=Fals
 def test_observed_native_notices_require_exact_completed_empty_read_for_submission_and_recovery(
     ledger, monkeypatch, recovery, media_type, text, code,
 ):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     store, response = _owned_notice(ledger, media_type=media_type, text=text)
     candidate = SimpleNamespace(rcid=response.rcid, text=response.text, generated_media=[], generated_videos=[])
@@ -281,7 +281,7 @@ def test_playable_audio_notice_does_not_match_pending_quote_history_or_changed_s
 def test_known_audio_notice_finishes_original_handle_and_cleans_only_after_exact_proof(
     ledger, monkeypatch, recovery, notice,
 ):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     store, response = _owned_notice(ledger, text=notice + _MUSIC_NOTICE_FIXTURE["synthetic_followup"])
     candidate = SimpleNamespace(rcid=response.rcid, text=response.text, generated_media=[], generated_videos=[])
@@ -347,7 +347,7 @@ _NOTATION_ONLY = "An original instrumental score.\n\n```abc\nX:1\nT:Synthetic\nM
 def test_completed_music_alternatives_end_only_with_independent_exact_failed_or_empty_turn(
     ledger, monkeypatch, change, reply_kind,
 ):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     from src.domain import CleanupObservation, CleanupState
 
     text = _NOTATION_ONLY if reply_kind == "notation" else _SCORE_NO_TOOL
@@ -390,7 +390,7 @@ def test_completed_music_alternatives_end_only_with_independent_exact_failed_or_
 
 @pytest.mark.parametrize("proof_kind", ["empty", "failure_card"])
 def test_typed_failure_proof_throttling_retains_original_media_guard(ledger, monkeypatch, proof_kind):
-    from src.infrastructure.rpc_parsers import RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCParseResult
     from src.services.music_recovery import MusicErrorCardObserved
 
     store, response = _owned_notice(ledger, text=_NOTATION_ONLY if proof_kind == "empty" else _SCORE_NO_TOOL)

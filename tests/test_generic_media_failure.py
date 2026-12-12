@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 import pytest
 from gemini_webapi.exceptions import APIError
 
-from src.constants import GEMINI_GENERIC_FAILURE_REPLY, is_generation_failure_reply
+from gemini_web_core.constants import GEMINI_GENERIC_FAILURE_REPLY, is_generation_failure_reply
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
 from src.services import media_jobs
 
 CID, RID, RCID = "c_0123456789abcdef", "r_synthetic", "rc_synthetic"
@@ -44,7 +44,7 @@ def _wire(text, *, change=None):
 
 
 def _prepare(tmp_path, monkeypatch, text, *, media_type="video", change=None, has_media=False):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-generic-failure-owner")
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", str(tmp_path / "cleanup.sqlite"))

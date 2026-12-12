@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 from src.adapters.mcp_sdk import MCPServer
 
-import src.client_wrapper as client_wrapper
+import gemini_web_core.client_wrapper as client_wrapper
 import src.skill_server as skill_server
 import src.tools.chat as chat_tools
-from src.session_manager import SessionService
+from gemini_web_core.session_manager import SessionService
 
 
 class _FakeSession:
@@ -158,6 +158,6 @@ def test_unknown_single_reset_never_clears_other_adapter_sessions(monkeypatch):
 @pytest.fixture(autouse=True)
 def _synthetic_chat_account(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-chat-test-account")
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setattr(client_wrapper._cleanup_manager, "_account_key_provider", current_account_key)

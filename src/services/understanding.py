@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..constants import is_generation_failure_reply
+from gemini_web_core.constants import is_generation_failure_reply
 from ..domain import (
     Artifact,
     ArtifactKind,

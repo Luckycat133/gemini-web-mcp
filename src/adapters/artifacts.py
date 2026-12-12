@@ -8,8 +8,8 @@ from dataclasses import replace
 from .mcp_sdk import TextContent
 
 from ..domain import Artifact, DomainResult
-from ..domain.artifacts import ArtifactKind, ArtifactState, ArtifactVerificationStatus
-from ..domain.operations import OperationReadData
+from gemini_web_core.domain.artifacts import ArtifactKind, ArtifactState, ArtifactVerificationStatus
+from gemini_web_core.domain.operations import OperationReadData
 
 
 def omit_saved_preview(

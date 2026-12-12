@@ -7,11 +7,11 @@ from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 from typing import Any
 
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..infrastructure.task_browser import browser_identity
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.services.deadlines import await_before_deadline
 
 
 class TaskBrowserTransportError(RuntimeError):
@@ -50,7 +50,7 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
         from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer, RTCSessionDescription
         from aiortc.rtcicetransport import parse_stun_turn_uri
         from aiortc.sdp import SessionDescription, candidate_from_sdp, candidate_to_sdp
-        from ..infrastructure.rfb import RFBClient
+        from gemini_web_core.infrastructure.rfb import RFBClient
     except ImportError:
         raise BrowserDependencyUnavailable('Install gemini-web-mcp[browser-control] for Task browser access.') from None
 

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import RPCEnvelope, parse_contract_body
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope, parse_contract_body
 from src.services import gems
 
 
@@ -48,7 +48,7 @@ def test_exact_empty_custom_catalog_confirms_only_target_absence(monkeypatch):
 
 def test_gem_does_not_read_back_after_account_switch(monkeypatch):
     account = ["a"]
-    monkeypatch.setattr("src.thinking_client.current_account_key", lambda: account[0])
+    monkeypatch.setattr("gemini_web_core.thinking_client.current_account_key", lambda: account[0])
     async def delete(_id):
         account[0] = "b"
     client = SimpleNamespace(delete_gem=AsyncMock(side_effect=delete))

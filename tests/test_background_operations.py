@@ -11,7 +11,7 @@ from PIL import Image
 import pytest
 
 from src.domain import ArtifactKind, CleanupObservation, CleanupState
-from src.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
+from gemini_web_core.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
 from src.services import background
 from src.services.artifacts import artifact_from_local_path
 from src.services.operations import OperationService
@@ -51,8 +51,8 @@ def test_submission_returns_handle_without_initializing_or_waiting_for_gemini(st
 
 
 def test_web_video_with_unreadable_browser_fails_before_queueing(tmp_path, monkeypatch):
-    from src import client_wrapper
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
 
     monkeypatch.delenv("GEMINI_PSID", raising=False)
 
@@ -237,7 +237,7 @@ def test_complete_authentication_is_transferred_only_in_the_anonymous_pipe(store
         assert cookie not in repr(args)
         assert kwargs["stdin"] == subprocess.PIPE and kwargs["stdout"] == subprocess.DEVNULL
         return Process()
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": cookie})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": cookie})
     monkeypatch.setattr(background.subprocess, "Popen", popen)
     result = asyncio.run(background.submit_media(request(tmp_path), operation="media"))
     assert result.ok and cookie.encode() in writes[0]
@@ -269,7 +269,8 @@ def test_repeated_results_do_not_extend_an_existing_cleanup_delay(store, tmp_pat
 
 def test_worker_keeps_driving_delayed_cleanup_after_media_is_saved(store, tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from src import client_wrapper, operation_worker
+    from gemini_web_core import client_wrapper
+    from src import operation_worker
 
     completed_media(store, tmp_path)
     store.release_media_cleanup("job", worker_token="worker")
@@ -287,7 +288,8 @@ def test_worker_keeps_driving_delayed_cleanup_after_media_is_saved(store, tmp_pa
 
 def test_research_worker_keeps_observing_a_late_plan_without_replaying_query(store, monkeypatch):
     from types import SimpleNamespace
-    from src import client_wrapper, operation_worker
+    from gemini_web_core import client_wrapper
+    from src import operation_worker
 
     # Keep this offline worker test away from process-global live client and cleanup state.
     monkeypatch.setattr(client_wrapper, "init_startup_infrastructure", lambda: None)
@@ -318,7 +320,8 @@ def test_detached_worker_survives_call_loop_and_deleted_caller_directory(store, 
 import asyncio, json
 from pathlib import Path
 from PIL import Image
-from src import client_wrapper, operation_worker
+from gemini_web_core import client_wrapper
+from src import operation_worker
 from src.services import media_jobs
 from types import SimpleNamespace
 from src.services.artifacts import artifact_from_local_path
@@ -351,7 +354,7 @@ asyncio.run(operation_worker.run_worker(json.load(__import__('sys').stdin)))
         launched.append(process)
         return process
     monkeypatch.setattr(background.subprocess, "Popen", popen)
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {})
     caller = tmp_path / "temporary-caller"
     caller.mkdir()
     monkeypatch.chdir(caller)
@@ -394,7 +397,7 @@ def test_worker_paths_are_absolute_before_changing_cwd(store, tmp_path, monkeypa
         return Process()
 
     monkeypatch.setattr(background.subprocess, "Popen", popen)
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {})
     background._launch_detached_worker({"kind": "media"}, store)
     env = captured["env"]
     assert env["GEMINI_OPERATION_DB_PATH"] == str(store.path.resolve())
@@ -406,7 +409,8 @@ def test_worker_paths_are_absolute_before_changing_cwd(store, tmp_path, monkeypa
 
 def test_worker_without_identifiable_account_never_generates(store, tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from src import client_wrapper, operation_worker
+    from gemini_web_core import client_wrapper
+    from src import operation_worker
     from src.services import media_jobs
 
     monkeypatch.delenv("GEMINI_PSID", raising=False)
@@ -427,7 +431,7 @@ def test_worker_without_identifiable_account_never_generates(store, tmp_path, mo
 
 
 def test_missing_operation_queue_entries_reconciled_only_for_same_account(store, monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     store.create("protected", "research")
     store.update("protected", state="running", phase="start_returned", upstream_chat_id="c_protected")
@@ -486,7 +490,8 @@ def test_interrupted_workflow_resumes_readback_with_no_prompt(store, monkeypatch
 
 def test_completed_workflow_worker_saves_answer_without_caller_result_read(store, monkeypatch):
     from types import SimpleNamespace
-    from src import client_wrapper, operation_worker
+    from gemini_web_core import client_wrapper
+    from src import operation_worker
     from src.services import task_jobs
     handle = "op_" + "c" * 32
     store.create(handle, "gemini_run_task")

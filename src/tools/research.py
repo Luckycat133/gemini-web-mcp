@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
-from ..client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     finalize_remote_chat_cleanup,
     get_gemini_client,
@@ -25,7 +25,7 @@ from ..client_wrapper import (
     schedule_remote_chat_cleanup,
     schedule_remote_chat_cleanup_from_response,
 )
-from ..constants import resolve_model_name
+from gemini_web_core.constants import resolve_model_name
 from ..domain import (
     ArtifactKind,
     ArtifactResultData,
@@ -39,15 +39,15 @@ from ..domain import (
     OperationState,
     new_operation_id,
 )
-from ..infrastructure.operation_store import OperationStore
-from ..infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
 from ..services import (
     artifact_exception_result,
     artifact_from_local_path,
     artifact_result,
     artifact_save_failure_result,
 )
-from ..services.model_policy import model_policy_scope
+from gemini_web_core.services.model_policy import model_policy_scope
 from ..services.research import (
     RESEARCH_DEFERRED_CLEANUP_SECONDS,
     ResearchRequest,

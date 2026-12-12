@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from src.infrastructure.webchannel import decode_frames, parse_protobuf
+from gemini_web_core.infrastructure.webchannel import decode_frames, parse_protobuf
 
 
 def frame(value):

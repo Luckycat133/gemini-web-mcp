@@ -11,12 +11,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState, DomainErrorCode, OperationState
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.task_confirmation import parse_confirmation_replies
-from src.remote_chat_cleanup_manager import extract_remote_chat_id
-import src.client_wrapper as wrapper
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.task_confirmation import parse_confirmation_replies
+from gemini_web_core.remote_chat_cleanup_manager import extract_remote_chat_id
+import gemini_web_core.client_wrapper as wrapper
 import src.services.task_jobs as task_jobs
-from src.services.cleanup_scope import observe_upstream_identity
+from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 from src.services.task_inputs import input_handle
 
 
@@ -101,7 +101,7 @@ class TaskClient:
         return self.history
 
     async def _batch_execute(self, calls, **kwargs):
-        from src.infrastructure.rpc_contracts import get_contract
+        from gemini_web_core.infrastructure.rpc_contracts import get_contract
         payload = json.loads(calls[0].payload)
         cid, limit = payload[:2]
         history = await self.read_chat(cid, limit=limit)
@@ -281,7 +281,7 @@ def test_execute_account_switch_before_start_touches_nothing(store, monkeypatch)
     handle = "op_" + "s" * 32
     store.create(handle, "gemini_run_task", requested_model="flash", thinking_level="standard")
     assert store.claim_worker(handle, "worker")
-    monkeypatch.setattr("src.infrastructure.account_identity.current_account_key", lambda: "switched-account")
+    monkeypatch.setattr("gemini_web_core.infrastructure.account_identity.current_account_key", lambda: "switched-account")
     monkeypatch.setattr(wrapper, "get_gemini_client", lambda: TaskClient())
     monkeypatch.setattr(wrapper, "initialize_client", AsyncMock())
     monkeypatch.setattr(wrapper, "schedule_remote_chat_cleanup_from_response", lambda *a, **k: None)
@@ -723,7 +723,7 @@ def test_read_result_without_cleanup_callback_remains_unverified(store, monkeypa
 def test_read_account_switch_during_init_refused(store, monkeypatch):
     record = _read_record(store)
     keys = ["synthetic-offline-test-account"]
-    monkeypatch.setattr("src.infrastructure.account_identity.current_account_key", lambda: keys[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.account_identity.current_account_key", lambda: keys[0])
 
     async def switch_during_init():
         keys[0] = "switched-account"
@@ -1512,8 +1512,8 @@ def test_cached_task_result_retries_unknown_schedule_guard_before_cleanup(store,
 
 
 def test_associated_schedule_retains_owned_task_chat_with_a_persistent_account_guard(store, monkeypatch):
-    from src.infrastructure.task_schedule_store import TaskScheduleGuardStore
-    from src.services import web_context_transport
+    from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
+    from gemini_web_core.services import web_context_transport
 
     record = _read_record(store, state="partial")
     client = TaskClient(history=_history(_model_turn("c_one", "r_one", "rc_id", "scheduled result")), raise_on_generate=True)

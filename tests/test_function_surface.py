@@ -11,8 +11,8 @@ from mcp import Client
 from src.domain import CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
 from src.onboarding import domain_result_from_call
 from src.services import ChatOperationData, ChatService, ChatServiceDependencies
-from src.services.cleanup_scope import observe_upstream_identity
-from src.session_manager import SessionService
+from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+from gemini_web_core.session_manager import SessionService
 from src.surfaces import assist, function
 
 
@@ -330,7 +330,7 @@ def test_function_ask_recovers_the_original_turn_only_for_its_owner(monkeypatch)
         account_key_provider=lambda: account[0],
     ))
     monkeypatch.setattr(assist, "_chat_service", service)
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", read)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", read)
 
     async def run():
         async with Client(function.mcp, mode="auto", cache=None) as client:

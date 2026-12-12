@@ -8,8 +8,8 @@ from mcp import Client
 
 from src.adapters.mcp_sdk import MCPServer
 from src.domain import DomainErrorCode, DomainResult, OperationState
-from src.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
-from src.domain.operations import OperationReadData
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+from gemini_web_core.domain.operations import OperationReadData
 from src.tools import operations
 from src.tools import register_tools
 

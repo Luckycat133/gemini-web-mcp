@@ -6,11 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import client_wrapper
+from gemini_web_core import client_wrapper
 from src.domain import OperationState
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.task_confirmation import parse_confirmation_replies
-from src.services import background, task_inputs, web_context_transport
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.task_confirmation import parse_confirmation_replies
+from gemini_web_core.services import web_context_transport
+from src.services import background, task_inputs
 
 
 @pytest.fixture

@@ -13,14 +13,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 REQUIRED_IMPORTS = {
-    "anyio": "anyio",
     "curl_cffi": "curl-cffi",
+    "gemini_web_core": "gemini-web-core",
     "gemini_webapi": "gemini-webapi",
     "jsonschema": "jsonschema",
-    "loguru": "loguru",
     "mcp": "mcp",
     "mcp_types": "mcp-types",
-    "orjson": "orjson",
     "pydantic": "pydantic",
 }
 
@@ -38,14 +36,12 @@ OPTIONAL_IMPORTS = {
 }
 
 EXPECTED_REQUIREMENTS = {
-    "anyio": "anyio>=4.9,<5",
     "curl-cffi": "curl-cffi>=0.16.2,<0.18",
+    "gemini-web-core": "gemini-web-core>=0.1.0",
     "gemini-webapi": "gemini-webapi>=2.1.1,<3",
     "jsonschema": "jsonschema>=4.0.0,<5",
-    "loguru": "loguru>=0.7.3,<1",
     "mcp": "mcp>=2.0.0,<3",
     "mcp-types": "mcp-types>=2.0.0,<3",
-    "orjson": "orjson>=3.11.7,<4",
     "pydantic": "pydantic>=2.0.0,<3",
 }
 

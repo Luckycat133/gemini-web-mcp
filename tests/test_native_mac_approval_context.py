@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from src.infrastructure.macos_ax import _NativeAXRuntime
-from src.services.web_task_approvals import _find_local_mac_app_approval_button
+from gemini_web_core.infrastructure.macos_ax import _NativeAXRuntime
+from gemini_web_core.services.web_task_approvals import _find_local_mac_app_approval_button
 
 
 def _runtime():

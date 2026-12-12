@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .artifacts import Artifact
+from gemini_web_core.domain.artifacts import Artifact
 
 
 @dataclass(frozen=True)

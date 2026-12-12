@@ -132,7 +132,7 @@ def test_file_response_interruption_persists_cleanup(monkeypatch, tmp_path, tool
 
 
 def test_cancelled_file_result_leaves_durable_cleanup_after_loop_exit(monkeypatch, tmp_path):
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 
     db = tmp_path / "interrupted.sqlite3"
     manager = RemoteChatCleanupManager(store_path=db, account_key_provider=lambda: "test-account")
@@ -661,8 +661,8 @@ def test_file_tools_initializer_error_is_typed(monkeypatch, tmp_path, tool):
 @pytest.mark.parametrize('failure', [RuntimeError, asyncio.CancelledError])
 @pytest.mark.parametrize('retain', [False, True])
 def test_early_identity_survives_sdk_rollback_and_failure(monkeypatch, tmp_path, tool, failure, retain):
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
-    from src.thinking_client import _ObservedChatSession
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.thinking_client import _ObservedChatSession
     db = tmp_path / 'early.sqlite3'
     manager = RemoteChatCleanupManager(store_path=db, account_key_provider=lambda: 'test-account')
     target = tmp_path / 'input.txt'
@@ -701,7 +701,7 @@ def test_early_identity_survives_sdk_rollback_and_failure(monkeypatch, tmp_path,
 
 
 def test_early_identity_remains_bound_to_request_account_after_switch(monkeypatch):
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
     account = ['account-a']
     records = []
     class Client:
@@ -728,7 +728,7 @@ def test_early_identity_remains_bound_to_request_account_after_switch(monkeypatc
 
 
 def test_early_cleanup_registration_failure_is_reported(monkeypatch):
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
     class Client:
         def create_cleanup_chat(self):
             return SimpleNamespace(cid='', metadata=[])

@@ -3,8 +3,8 @@ from typing import Literal
 
 from ..adapters import domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
-from ..infrastructure.notebook_admin import request
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.infrastructure.notebook_admin import request
 from ..services.notebook_admin import NotebookAdminDependencies, NotebookAdminService
 from ..services.notebooks import fetch_native_notebooks
 from .annotations import DESTRUCTIVE_REMOTE

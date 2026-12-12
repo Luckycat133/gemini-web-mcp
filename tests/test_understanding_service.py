@@ -13,7 +13,7 @@ MCP presentation layer.
 import asyncio
 from types import SimpleNamespace
 
-from src.constants import GEMINI_GENERIC_FAILURE_REPLY
+from gemini_web_core.constants import GEMINI_GENERIC_FAILURE_REPLY
 from src.domain import DomainErrorCode, DomainResult
 from src.services import (
     ChatOperationData,

@@ -22,7 +22,7 @@ from scripts.run_live_canary import (
     load_dependency_matrix,
     load_report_validator,
 )
-from src.infrastructure.rpc_contracts import WEB_FEATURE_PROBE_CONTRACTS, get_contract
+from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBE_CONTRACTS, get_contract
 from src.services.compatibility import (
     assess_probe_response,
     build_canary_report,
@@ -242,7 +242,7 @@ def test_cli_without_explicit_opt_in_refuses_network_and_writes_sanitized_report
 
 
 def test_initialization_failure_is_sanitized_and_retires_the_client(monkeypatch) -> None:
-    import src.client_wrapper as client_wrapper
+    import gemini_web_core.client_wrapper as client_wrapper
 
     private_message = "private-cookie and private-account-content"
     retired = False

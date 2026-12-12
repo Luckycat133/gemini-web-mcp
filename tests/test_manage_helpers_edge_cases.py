@@ -27,7 +27,7 @@ mock 边界：helper 直接调用，不经 MCP 分发。
 import asyncio
 from types import SimpleNamespace
 
-from src.services import history as history_service
+from gemini_web_core.services import history as history_service
 
 import src.tools.manage as manage_tools
 

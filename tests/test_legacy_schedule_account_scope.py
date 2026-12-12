@@ -3,8 +3,8 @@ from contextlib import contextmanager
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_keys
-from src.infrastructure.task_schedule_store import TaskScheduleGuardStore
+from gemini_web_core.infrastructure.account_identity import current_account_keys
+from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
 
 
 @pytest.fixture

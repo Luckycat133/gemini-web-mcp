@@ -6,13 +6,13 @@ import os
 import stat
 from typing import Any, Awaitable, Callable
 
-from ..client_manager import ClientAuthenticationRequired
-from ..client_manager import ClientRateLimited
+from gemini_web_core.client_manager import ClientAuthenticationRequired
+from gemini_web_core.client_manager import ClientRateLimited
 from ..domain import DomainErrorCode, DomainResult
-from ..domain.results import classify_exception, OperationState
+from gemini_web_core.domain.results import classify_exception, OperationState
 from ..domain.notebook_admin import NotebookChange, NotebookFileSourceChange, NotebookRegisteredSourceChange, NotebookURLSourceChange
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.notebook_admin import (
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.notebook_admin import (
     NOTEBOOK_FILE_MAX_BYTES,
     NOTEBOOK_FILE_MIME,
     create_payload,
@@ -23,7 +23,7 @@ from ..infrastructure.notebook_admin import (
     source_url_create_payload,
     upload_source_file,
 )
-from ..services.deadlines import await_before_deadline
+from gemini_web_core.services.deadlines import await_before_deadline
 from ..tools.utils import validate_local_file_path
 
 

@@ -48,8 +48,8 @@ from ..domain.task_schedules import (
     truncate_text,
     validate_create_spec,
 )
-from ..infrastructure.account_identity import current_account_key
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.deadlines import await_before_deadline
 
 _logger = logging.getLogger(__name__)
 

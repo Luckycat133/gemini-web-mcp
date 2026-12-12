@@ -9,9 +9,9 @@ import uuid
 from typing import Any
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperationData
-from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.task_confirmation import one_time_browser_option, select_auto_approve_option
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.task_confirmation import one_time_browser_option, select_auto_approve_option
+from gemini_web_core.services.deadlines import await_before_deadline
 
 TASK_INPUT_INITIALIZE_SECONDS = 60.0
 TASK_INPUT_READ_SECONDS = 60.0
@@ -29,10 +29,10 @@ def input_handle(record: Any) -> str:
 
 async def submit_task_input(request: dict[str, Any], *, operation_id: str) -> DomainResult[LongOperationData]:
     """Send one new explicit instruction; a duplicate card token never sends it twice."""
-    from ..client_wrapper import get_gemini_client, initialize_client
-    from ..infrastructure.operation_store import OperationStore
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from .background import _accepted
-    from .web_context_transport import fetch_task_metadata, fetch_workflow_turn
+    from gemini_web_core.services.web_context_transport import fetch_task_metadata, fetch_workflow_turn
 
     token = request.get("input_id")
     if not isinstance(token, str) or not re.fullmatch(r"input_[0-9a-f]{32}", token):

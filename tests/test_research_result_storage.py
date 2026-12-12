@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState, OperationState
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services.operations import OperationService
 from src.services.research_result_storage import (
     RESEARCH_REPORT_PREVIEW_CHARS, ResearchResultUnavailable, load_research_result,

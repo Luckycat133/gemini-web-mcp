@@ -10,7 +10,7 @@ from typing import Any, TypeVar
 import pytest
 from PIL import Image
 
-from src.infrastructure.rfb import RFBClient, RFBError
+from gemini_web_core.infrastructure.rfb import RFBClient, RFBError
 
 _T = TypeVar("_T")
 

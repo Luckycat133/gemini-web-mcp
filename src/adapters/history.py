@@ -3,7 +3,7 @@
 import json
 
 from .mcp_sdk import TextContent
-from ..services.history import compact_history_payload
+from gemini_web_core.services.history import compact_history_payload
 
 
 def compact_history_content(action: str, content: list[TextContent]) -> list[TextContent]:

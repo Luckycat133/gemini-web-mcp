@@ -18,8 +18,8 @@ from src.error_handler import (
     handle_error,
     wrap_tool_error,
 )
-from src.remote_chat_cleanup_manager import extract_remote_chat_id as _extract_from_cleanup
-from src.session_manager import SESSION_NOT_FOUND, SessionManager, SessionService
+from gemini_web_core.remote_chat_cleanup_manager import extract_remote_chat_id as _extract_from_cleanup
+from gemini_web_core.session_manager import SESSION_NOT_FOUND, SessionManager, SessionService
 from src.tools.utils import extract_remote_chat_id as _extract_from_utils
 
 # ---------------------------------------------------------------------------

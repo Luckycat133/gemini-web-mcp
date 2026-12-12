@@ -8,12 +8,12 @@ import re
 import zipfile
 from typing import Any, Awaitable, Callable
 
-from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
+from gemini_web_core.client_manager import ClientAuthenticationRequired, ClientRateLimited
 from ..domain import DomainErrorCode, DomainResult
-from ..domain.results import classify_exception
-from ..domain.managed_skills import ManagedSkill, ManagedSkillMutation, ManagedSkillPage
-from ..infrastructure.account_identity import current_account_key
-from ..services.deadlines import await_before_deadline
+from gemini_web_core.domain.results import classify_exception
+from gemini_web_core.domain.managed_skills import ManagedSkill, ManagedSkillMutation, ManagedSkillPage
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.deadlines import await_before_deadline
 from ..services.managed_skill_transport import SkillMutationRejected
 
 

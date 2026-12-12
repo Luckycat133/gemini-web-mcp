@@ -9,11 +9,11 @@ from typing import Any
 
 from ..adapters import append_artifact_block, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import ImageContent, MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult
-from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerificationStatus
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerificationStatus
 from ..services.task_browser import TaskBrowserDependencies, TaskBrowserService
-from ..services.web_context_transport import fetch_task_metadata, fetch_task_browser_turn
+from gemini_web_core.services.web_context_transport import fetch_task_metadata, fetch_task_browser_turn
 from .annotations import DESTRUCTIVE_REMOTE
 
 _MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024

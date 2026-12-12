@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 from gemini_webapi import GeminiClient
 import pytest
 
-from src.infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     WebWorkflowTransportChanged, apply_image_generation_transport, apply_music_generation_transport,
 )
-from src.services.model_policy import model_policy_scope
-from src.thinking_client import WebRequestOptions, _web_request, inject_web_request_options
+from gemini_web_core.services.model_policy import model_policy_scope
+from gemini_web_core.thinking_client import WebRequestOptions, _web_request, inject_web_request_options
 from tests.test_web_model_selection import discovered_client
 
 
@@ -76,7 +76,7 @@ def test_music_cannot_dispatch_as_another_generation_workflow(other):
 
 def test_video_request_mirrors_current_account_companions_and_mp4_format(monkeypatch):
     from types import MappingProxyType
-    from src.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
+    from gemini_web_core.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
 
     client = discovered_client()
     client._mcp_media_companions = MediaCompanionCatalog(MappingProxyType({11: (

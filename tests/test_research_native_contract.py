@@ -44,7 +44,7 @@ class _NativeContractClient(GeminiClient):
 @pytest.mark.parametrize("blocked_phase", ["initialize", "read_plan"])
 def test_existing_plan_readback_transport_failure_never_confirms(monkeypatch, tmp_path, blocked_phase):
     import src.services.research as research
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     handle = "op_" + "a" * 32
     store = OperationStore(tmp_path / "operations.sqlite")
@@ -74,7 +74,7 @@ def test_existing_plan_readback_transport_failure_never_confirms(monkeypatch, tm
 @pytest.mark.parametrize("protected", [False, True])
 def test_expired_plan_only_recovers_when_protected(monkeypatch, tmp_path, protected):
     import src.services.research as research
-    from src.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
+    from gemini_web_core.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
 
     handle = "op_" + "b" * 32
     store = OperationStore(tmp_path / "operations.sqlite", clock=lambda: 100.0)
@@ -101,7 +101,7 @@ def test_expired_plan_only_recovers_when_protected(monkeypatch, tmp_path, protec
 @pytest.mark.parametrize("identity", ["matching", "missing", "different", "claimed"])
 def test_research_rejection_only_finalizes_exact_unclaimed_turn(monkeypatch, tmp_path, identity):
     import src.services.research as research
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     handle = "op_" + "c" * 32
     store = OperationStore(tmp_path / "operations.sqlite")
@@ -137,7 +137,7 @@ def test_research_rejection_only_finalizes_exact_unclaimed_turn(monkeypatch, tmp
 
 
 def test_research_rejection_and_confirmation_claim_are_mutually_exclusive(tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     first = OperationStore(tmp_path / "operations.sqlite")
     second = OperationStore(first.path)
@@ -227,7 +227,7 @@ def test_installed_read_chat_drops_structured_plan_from_a_synthetic_candidate(mo
 def test_installed_sdk_ready_document_without_plan_is_preserved_and_never_confirmed(tmp_path, monkeypatch):
     from gemini_webapi.types import DeepResearchDocument
     from src.domain import OperationState
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.operations import OperationService
 
     for has_text in (False, True):
@@ -275,7 +275,7 @@ def test_installed_sdk_ready_document_without_plan_is_preserved_and_never_confir
 def test_installed_sdk_plan_missing_does_not_promote_ordinary_or_empty_document(tmp_path, monkeypatch):
     from gemini_webapi.types import DeepResearchDocument
     import src.services.research as research
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     read_plan = AsyncMock(return_value=None)
     monkeypatch.setattr(research, "read_existing_research_plan", read_plan)
@@ -311,7 +311,7 @@ def test_installed_sdk_plan_missing_does_not_promote_ordinary_or_empty_document(
 
 
 def test_late_plan_cid_is_checkpointed_after_caller_cancellation_without_replay(tmp_path, monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "late.sqlite"))
     client = _NativeContractClient()
@@ -367,7 +367,7 @@ def test_explicit_plan_rejection_cleans_up_without_claiming_unknown(tmp_path, mo
 
 
 def test_cancelled_plan_late_cid_gets_protected_without_restart(tmp_path, monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "cancel-late.sqlite"))
     client = _NativeContractClient()
@@ -408,7 +408,7 @@ def test_cancelled_plan_late_cid_gets_protected_without_restart(tmp_path, monkey
 def test_plan_missing_reads_original_plan_then_confirms_once(tmp_path, monkeypatch):
     import src.services.research as research
     from src.domain import OperationState
-    from src.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "recover-plan.sqlite"))
     class MissingSDKPlan(_NativeContractClient):
@@ -445,7 +445,7 @@ def test_plan_missing_reads_original_plan_then_confirms_once(tmp_path, monkeypat
 
 def test_plan_missing_without_verified_readback_never_confirms(tmp_path, monkeypatch):
     import src.services.research as research
-    from src.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope, RPCParseResult
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "empty-plan.sqlite"))
     client = _NativeContractClient()
@@ -469,7 +469,7 @@ def test_plan_missing_without_verified_readback_never_confirms(tmp_path, monkeyp
 
 
 def test_confirmation_timeout_never_reopens_plan_confirmation(tmp_path, monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "confirmation-timeout.sqlite"))
     client = _NativeContractClient()
@@ -499,7 +499,7 @@ def test_confirmation_timeout_never_reopens_plan_confirmation(tmp_path, monkeypa
 
 def test_unknown_plan_errors_with_observed_chat_remain_recoverable(tmp_path, monkeypatch):
     from gemini_webapi.exceptions import APIError
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     for index, error in enumerate((APIError("synthetic parse failure"), ConnectionError("synthetic disconnect"),
                                    RuntimeError("unknown upstream failure"),
@@ -534,7 +534,7 @@ def test_unknown_plan_errors_with_observed_chat_remain_recoverable(tmp_path, mon
 @pytest.mark.parametrize("chat_id", ["c_0123456789abcdef", None])
 def test_native_browser_observation_timeout_after_send_preserves_original_handle(monkeypatch, tmp_path, chat_id):
     from src.infrastructure import native_research_browser
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_WEB_RESEARCH_TRANSPORT", "native")
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite"))

@@ -31,7 +31,7 @@ from ..domain import (
     is_valid_remote_chat_id,
     result_from_exception,
 )
-from ..domain.web_tasks import (
+from gemini_web_core.domain.web_tasks import (
     DEFAULT_TASK_GET_CHARS,
     DEFAULT_TASK_LIST_LIMIT,
     MAX_TASK_DESCRIPTION_PREVIEW,
@@ -56,8 +56,8 @@ from ..domain.web_tasks import (
     WebTaskSummary,
     truncate_text,
 )
-from ..infrastructure.account_identity import current_account_key
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.deadlines import await_before_deadline
 
 _logger = logging.getLogger(__name__)
 
@@ -326,7 +326,7 @@ class WebTaskService:
         if matches(before):
             return success(False)
 
-        from ..thinking_client import mutation_scope
+        from gemini_web_core.thinking_client import mutation_scope
 
         try:
             with mutation_scope(owner=owner, account_key_provider=self._account_identity):

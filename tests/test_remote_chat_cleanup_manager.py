@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import DomainErrorCode, DomainResult
-from src.remote_chat_cleanup_manager import (
+from gemini_web_core.remote_chat_cleanup_manager import (
     CleanupTask,
     RemoteChatCleanupManager,
     extract_remote_chat_id,
@@ -38,15 +38,15 @@ from src.remote_chat_cleanup_manager import (
 def fake_verified_delete(monkeypatch, tmp_path):
     """Legacy manager tests model a verified read-back, without external RPCs."""
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", str(tmp_path / "cleanup.sqlite3"))
-    monkeypatch.setattr("src.remote_chat_cleanup_manager.default_account_key", lambda: "test-account")
+    monkeypatch.setattr("gemini_web_core.remote_chat_cleanup_manager.default_account_key", lambda: "test-account")
     async def verified(client, cid, *, expected_account, account_key_provider):
         assert expected_account == account_key_provider()
         if not hasattr(client, "delete_chat"):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "missing delete")
         await client.delete_chat(cid)
         return DomainResult.success({}, verification_status="verified_absent")
-    monkeypatch.setattr("src.services.history.delete_chat_result", verified)
-    monkeypatch.setattr("src.services.history.observe_chat_absence", AsyncMock(return_value=(False, {})))
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verified)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", AsyncMock(return_value=(False, {})))
 
 
 def _run(coro):

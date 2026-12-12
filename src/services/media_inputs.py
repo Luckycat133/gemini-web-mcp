@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from ..tools.utils import MAX_IMAGE_ATTACHMENT_BYTES
 from .media_storage import _decode_generated_image, verify_saved_media_file
 

@@ -12,8 +12,8 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from ..constants import resolve_thinking_level_id
-from .task_approval_browser import (
+from gemini_web_core.constants import resolve_thinking_level_id
+from gemini_web_core.infrastructure.task_approval_browser import (
     TaskApprovalBrowserUnavailable, _DevToolsPipe, _chrome_executable, _cookie_parameters, _open_browser, _ready_context,
 )
 

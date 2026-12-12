@@ -561,7 +561,7 @@ def test_resolve_deep_research_transport_model_preserves_explicit_flash():
 
 
 def test_resolve_deep_research_transport_model_preserves_named_alias_families():
-    from src.constants import resolve_model_name
+    from gemini_web_core.constants import resolve_model_name
     for alias in ("flash-lite", "lite", "pro", "thinking", "fast", "FLASH", "Pro"):
         model, note = _resolve_deep_research_transport_model(alias)
         assert model == note == resolve_model_name(alias.lower()), alias

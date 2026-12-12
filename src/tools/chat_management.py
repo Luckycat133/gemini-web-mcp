@@ -5,10 +5,10 @@ from typing import Any, Literal
 
 from ..adapters import domain_error_boundary, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult, is_valid_remote_chat_id
 from ..domain.chat_management import ChatAction, ChatMetadata, ChatMutationRequest
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..services.chat_management import ChatManagementDependencies, ChatManagementService
 from ..services.chat_metadata import mutate_chat_metadata, read_chat_metadata
 from ..services.notebooks import move_chat_to_notebook

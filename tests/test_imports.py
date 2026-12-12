@@ -9,8 +9,8 @@ def test_imports():
     import src
     print("✓ src imported")
 
-    import src.client_wrapper
-    print("✓ src.client_wrapper imported")
+    import gemini_web_core.client_wrapper  # noqa: F401
+    print("✓ gemini_web_core.client_wrapper imported")
 
     import src.server
     print("✓ src.server imported")

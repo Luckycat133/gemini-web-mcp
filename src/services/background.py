@@ -14,14 +14,14 @@ import threading
 import uuid
 from typing import Any
 
-from ..constants import resolve_media_request, resolve_thinking_level_id
+from gemini_web_core.constants import resolve_media_request, resolve_thinking_level_id
 from ..domain import CleanupState
-from ..domain.operations import LongOperationData, operation_failure_code
-from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
-from ..infrastructure.account_identity import (
+from gemini_web_core.domain.operations import LongOperationData, operation_failure_code
+from gemini_web_core.domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
+from gemini_web_core.infrastructure.account_identity import (
     current_account_key, operation_account_matches,
 )
-from ..infrastructure.operation_store import OperationRecord, OperationStore, RETENTION_SECONDS
+from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore, RETENTION_SECONDS
 from ..tools.utils import validate_image_paths
 from .media_cleanup import reconcile_owned_media_cleanup
 from .media_generation import music_options_error, video_options_error
@@ -75,8 +75,8 @@ def _launch_detached_worker(
     try:
         # The same anonymous pipe also preserves the parent's complete cookie
         # context. Neither authentication nor request content enters the ledger.
-        from ..client_manager import get_extra_cookies
-        from ..cookie_manager import get_cookie_manager
+        from gemini_web_core.client_manager import get_extra_cookies
+        from gemini_web_core.cookie_manager import get_cookie_manager
 
         cookie_data = get_cookie_manager().get_cookie()
         source = "browser_worker" if cookie_data and cookie_data.source.startswith("browser_") else "worker_inherited"
@@ -189,8 +189,8 @@ async def submit_media(request: dict[str, Any], *, operation: str,
         return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                                     "Use Flash for multiple image references or editing a previous result.")
     if not current_account_key():
-        from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
-        from ..client_wrapper import ensure_web_cookie
+        from gemini_web_core.client_manager import ClientAuthenticationRequired, ClientRateLimited
+        from gemini_web_core.client_wrapper import ensure_web_cookie
 
         try:
             await asyncio.to_thread(ensure_web_cookie)
@@ -374,7 +374,7 @@ async def resume_media_worker(store: OperationStore, record: OperationRecord) ->
 
 async def maintain_background_operations() -> None:
     """Restart at most one due read-back/finalization worker when not rate-limited."""
-    from ..client_wrapper import _client_manager
+    from gemini_web_core.client_wrapper import _client_manager
 
     if getattr(_client_manager, "is_rate_limited", lambda: False)():
         return

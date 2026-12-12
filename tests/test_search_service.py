@@ -24,7 +24,7 @@ from src.services import (
     observed_sources_from_response,
 )
 from src.services.search import observed_sources_from_frames
-from src.infrastructure.rpc_parsers import CandidateSourceEvidence
+from gemini_web_core.infrastructure.rpc_parsers import CandidateSourceEvidence
 
 
 def _response(text="answer text", citations=()):

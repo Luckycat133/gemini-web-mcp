@@ -11,8 +11,8 @@ from mcp import Client
 from src import skill_server
 from src.adapters import MCPServer
 from src.domain import Artifact, ArtifactKind, ArtifactState, DomainResult, OperationState
-from src.domain.operations import OperationReadData
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.domain.operations import OperationReadData
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.onboarding import domain_result_from_call
 from src.services import background
 from src.tools import media

@@ -10,10 +10,10 @@ from gemini_webapi import GeminiClient
 from gemini_webapi.exceptions import APIError
 
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services import research
-from src.services.cleanup_scope import observe_upstream_identity
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.fixture(autouse=True)

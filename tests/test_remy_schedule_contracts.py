@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from src.infrastructure.rpc_contracts import build_remy_schedule_create, build_remy_schedule_update, get_contract
-from src.infrastructure.rpc_parsers import parse_remy_schedule_list, parse_remy_schedule_object, parse_remy_schedule_reply
+from gemini_web_core.infrastructure.rpc_contracts import build_remy_schedule_create, build_remy_schedule_update, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_remy_schedule_list, parse_remy_schedule_object, parse_remy_schedule_reply
 
 
 BASE = {'title': 'Synthetic schedule', 'instructions': 'Return marker', 'timezone': 'Asia/Shanghai'}

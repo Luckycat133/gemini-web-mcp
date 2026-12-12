@@ -8,10 +8,10 @@ from pydantic import Field
 from ..adapters import Context, domain_error_boundary, domain_failure_text, domain_text, append_artifact_block, make_progress_callback
 from ..adapters.artifacts import omit_saved_preview
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
 from ..domain import CleanupState, DomainErrorCode, DomainResult, OperationState
-from ..domain.operations import OperationReadData
-from ..infrastructure.operation_store import OperationStore
+from gemini_web_core.domain.operations import OperationReadData
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from ..services.operations import MAX_RESULT_WAIT_SECONDS, OperationService
 from ..services.task_inputs import task_auto_approve_enabled
 from .annotations import READS_PRIVATE_REMOTE, DESTRUCTIVE_REMOTE

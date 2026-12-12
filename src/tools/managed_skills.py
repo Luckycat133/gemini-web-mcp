@@ -4,9 +4,9 @@ from typing import Any, Literal
 
 from ..adapters import domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult
-from ..infrastructure.managed_skills import read_skills
+from gemini_web_core.infrastructure.managed_skills import read_skills
 from ..services.managed_skills import ManagedSkillDependencies, ManagedSkillService
 from ..services.managed_skill_transport import upload_skill, mutate_skill
 from .annotations import DESTRUCTIVE_REMOTE

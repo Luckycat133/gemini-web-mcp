@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from src.infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     VIDEO_FORMAT_CODES,
     VideoTransportChanged,
     apply_video_generation_transport,

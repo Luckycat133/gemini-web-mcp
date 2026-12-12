@@ -13,13 +13,13 @@ from gemini_webapi.types import Candidate, ModelOutput
 import pytest
 
 from src.domain import ArtifactKind, ArtifactState, CleanupObservation, CleanupState
-from src.constants import GEMINI_GENERIC_FAILURE_REPLY
+from gemini_web_core.constants import GEMINI_GENERIC_FAILURE_REPLY
 from src.infrastructure.native_media_browser import NativeMediaObservation
 from src.services import native_media_generation as native
 from src.services.artifacts import artifact_from_remote, artifact_id, extract_response_artifacts
 from src.services.media_generation import generate_media_response, music_option_arguments, music_options_error
 from src.services.media_storage import _save_generated_media
-from src.services.model_policy import ModelPolicyError, model_selection_from_response
+from gemini_web_core.services.model_policy import ModelPolicyError, model_selection_from_response
 from tests.test_web_model_selection import discovered_client
 
 # monkeypatch asyncio.sleep 时用来让出控制权的原始实现。
@@ -761,7 +761,7 @@ def test_completed_music_score_or_known_failure_card_can_end_only_local_observat
 
 @pytest.mark.parametrize("limited_read", ["empty", "failure_card"])
 def test_typed_http_429_stops_failure_proof_fallback_and_preserves_rate_limit(monkeypatch, limited_read):
-    from src.infrastructure.rpc_parsers import RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCParseResult
 
     text = "I can't generate an audio track directly right now, but here is an original, synthetic score."
     empty = AsyncMock(return_value=RPCParseResult("rejected", reject_code=429) if limited_read == "empty"

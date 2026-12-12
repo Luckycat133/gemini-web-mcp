@@ -2,7 +2,7 @@
 import asyncio
 import struct
 
-from src.infrastructure.rfb import RFBClient
+from gemini_web_core.infrastructure.rfb import RFBClient
 
 
 def queue_reader(data):
@@ -73,7 +73,7 @@ def test_key_success_does_not_emit_duplicate_key_releases():
 
 def test_capture_rejects_cumulative_overlapping_raw_budget(monkeypatch):
     import pytest
-    from src.infrastructure import rfb
+    from gemini_web_core.infrastructure import rfb
 
     monkeypatch.setattr(rfb, '_MAX_CAPTURE_BYTES', 4)
     header = b'\x00\x00\x00\x02'
@@ -136,7 +136,7 @@ def test_typed_key_released_after_interrupted_press():
 
 def test_invalid_full_text_is_rejected_before_any_key():
     import pytest
-    from src.infrastructure.rfb import RFBError
+    from gemini_web_core.infrastructure.rfb import RFBError
 
     events = []
     client = RFBClient(queue_reader(b''), events.append)

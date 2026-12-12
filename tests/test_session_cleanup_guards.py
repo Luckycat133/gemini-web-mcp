@@ -9,13 +9,13 @@ import pytest
 from gemini_webapi.exceptions import TimeoutError as SDKTimeoutError
 from gemini_webapi.exceptions import APIError, AuthError, GeminiError, ModelInvalidError, TemporarilyBlockedError, UsageLimitExceededError
 
-from src.constants import DEFAULT_SESSION_MAX_AGE_SECONDS
+from gemini_web_core.constants import DEFAULT_SESSION_MAX_AGE_SECONDS
 from src.domain import CleanupObservation, CleanupState, DomainResult
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.chat import ChatService, ChatServiceDependencies, SessionMessageRequest
-from src.services.cleanup_scope import observe_upstream_identity
-from src.services.lifecycle import ConversationLifecycleService
-from src.session_manager import SessionData, SessionOperationResult, SessionService, session_cleanup_protected
+from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+from gemini_web_core.services.lifecycle import ConversationLifecycleService
+from gemini_web_core.session_manager import SessionData, SessionOperationResult, SessionService, session_cleanup_protected
 
 
 @pytest.fixture(autouse=True)
@@ -41,8 +41,8 @@ def test_default_manager_guard_protects_send_before_first_frame_and_pending_turn
                         session_id="sess_one", account_key="account")
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: "account")
     delete = AsyncMock(return_value=DomainResult.success(None, verification_status="verified_absent"))
-    monkeypatch.setattr("src.services.history.delete_chat_result", delete)
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", AsyncMock(return_value=None))
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", AsyncMock(return_value=None))
     async def send(*_args, **_kwargs):
         # Cross the pre-existing timer before any new CID or response frame.
         await asyncio.sleep(0.06)
@@ -119,7 +119,7 @@ def test_success_callback_cannot_clear_an_observed_different_turn(monkeypatch, c
         metadata[{"cid": 0, "rid": 1, "rcid": 2}[change]] = "unrelated"
         return SessionOperationResult.success(state, SimpleNamespace(metadata=metadata, text="unrelated reply"))
     read = AsyncMock(return_value=None)
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", read)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", read)
     service = _service(state, send, lambda cid, **_kwargs: CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid))
     result = asyncio.run(service.send_session(SessionMessageRequest(session_id="sess_one", message="synthetic")))
     assert not result.ok and state.pending_turn == ("c_one", "r_expected", "rc_expected")
@@ -132,7 +132,7 @@ def test_ambiguous_sdk_errors_with_only_old_identity_never_recover_old_reply_or_
                         session_id="sess_one", account_key="account")
     send = AsyncMock(side_effect=error)
     read = AsyncMock(side_effect=AssertionError("The previous reply is not the unknown new turn"))
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", read)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", read)
     service = _service(state, send, lambda *_args, **_kwargs: None)
     async def run():
         first = await service.send_session(SessionMessageRequest(session_id="sess_one", message="synthetic request"))
@@ -163,7 +163,7 @@ def test_cancellation_preserves_unknown_turn_and_propagates_without_recovery(mon
             observe_upstream_identity(SimpleNamespace(cid="c_one", metadata=["c_one", "r_one", "rc_one"]))
         raise asyncio.CancelledError()
     read = AsyncMock(side_effect=AssertionError("Cancellation must not start another read or generation"))
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", read)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", read)
     service = _service(state, send, lambda *_args, **_kwargs: None)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(service.send_session(SessionMessageRequest(session_id="sess_new", message="synthetic request")))

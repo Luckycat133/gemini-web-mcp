@@ -6,7 +6,7 @@ import logging
 
 from .. import __version__
 from ..adapters import MCPServer
-from ..client_wrapper import init_startup_infrastructure, server_lifespan
+from gemini_web_core.client_wrapper import init_startup_infrastructure, server_lifespan
 from ..tools.chat_management import register_chat_management_tools
 from ..tools.manage import register_history_tools, register_notebook_tools
 from ..tools.notebook_admin import register_notebook_admin_tools

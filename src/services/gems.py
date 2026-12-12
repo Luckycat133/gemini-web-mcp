@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 
 
 class GemMutationNotVerified(RuntimeError):
@@ -181,7 +181,7 @@ async def create_gem(
     if not clean_name:
         raise ValueError("Gem name must not be empty.")
 
-    from ..thinking_client import gem_mutation_scope
+    from gemini_web_core.thinking_client import gem_mutation_scope
 
     with gem_mutation_scope():
         created = await client.create_gem(name=clean_name, prompt=instructions, description=description or "")
@@ -280,7 +280,7 @@ async def update_gem(
             "missing_fields": missing_fields,
         }
 
-    from ..thinking_client import gem_mutation_scope
+    from gemini_web_core.thinking_client import gem_mutation_scope
 
     with gem_mutation_scope():
         await client.update_gem(
@@ -325,7 +325,7 @@ async def delete_gem(client: Any, *, gem_id: str, expected_account: str | None =
     if not clean_gem_id:
         raise ValueError("Gem ID must not be empty.")
 
-    from ..thinking_client import gem_mutation_scope
+    from gemini_web_core.thinking_client import gem_mutation_scope
 
     with gem_mutation_scope():
         await client.delete_gem(clean_gem_id)

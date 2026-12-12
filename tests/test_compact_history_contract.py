@@ -6,7 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import src.client_wrapper as client_wrapper
+import gemini_web_core.client_wrapper as client_wrapper
 import src.skill_server as skill_server
 
 

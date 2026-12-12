@@ -9,12 +9,12 @@ from gemini_webapi.types import Candidate, ModelOutput
 from gemini_webapi.types.image import GeneratedImage
 from gemini_webapi.types.video import GeneratedMedia, GeneratedVideo
 
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.artifacts import response_image_items
 from src.services.media_generation import (
     MediaGenerationProgress, VideoModeUnavailable, compose_media_prompt, generate_media_response,
 )
-from src.client_wrapper import ScheduledCleanupChatId
+from gemini_web_core.client_wrapper import ScheduledCleanupChatId
 from src.domain import CleanupObservation, CleanupState
 from src.adapters.mcp_sdk import MCPServer
 import src.skill_server as skill_server
@@ -347,7 +347,7 @@ def test_sdk_metadata_before_first_media_output_is_checkpointed_once(monkeypatch
     """Exercise installed SDK framing with synthetic bytes; no network is used."""
     import json
     from gemini_webapi import GeminiClient
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     inner = json.dumps([None, ["c_early_media", "r_early_media"]], separators=(",", ":"))
     body = json.dumps([[None, None, inner]], separators=(",", ":"))

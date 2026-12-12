@@ -35,7 +35,7 @@ import asyncio
 from src.adapters.mcp_sdk import MCPServer
 
 import src.tools.chat as chat_tools
-from src.session_manager import SessionData, SessionOperationResult
+from gemini_web_core.session_manager import SessionData, SessionOperationResult
 
 # ---------------------------------------------------------------------------
 # 辅助：注册工具并返回可直接 await 的工具函数

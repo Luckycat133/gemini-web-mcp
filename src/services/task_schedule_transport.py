@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from ..domain.task_schedules import TaskSchedule, TaskSchedulePage, TaskScheduleTransportError, build_update_spec, validate_create_spec
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.services.deadlines import await_before_deadline
 
 
 class ScheduleTransportError(TaskScheduleTransportError):

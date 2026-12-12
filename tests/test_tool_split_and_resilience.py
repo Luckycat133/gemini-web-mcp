@@ -16,8 +16,8 @@ from gemini_webapi.types import AvailableModel
 from mcp import Client
 import pytest
 
-from src.client_manager import ClientManager, ClientRateLimited
-from src.constants import is_music_text_blueprint_reply, is_music_tool_unavailable_reply
+from gemini_web_core.client_manager import ClientManager, ClientRateLimited
+from gemini_web_core.constants import is_music_text_blueprint_reply, is_music_tool_unavailable_reply
 from src.domain import (
     CleanupObservation,
     CleanupState,
@@ -26,13 +26,13 @@ from src.domain import (
     OperationState,
     result_from_exception,
 )
-from src.domain.operations import OperationReadData
-from src.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
-from src.infrastructure.model_policy_store import ModelPolicyStore
+from gemini_web_core.domain.operations import OperationReadData
+from gemini_web_core.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
+from gemini_web_core.infrastructure.model_policy_store import ModelPolicyStore
 from src.services.chat import ChatRequest, ChatService, ChatServiceDependencies
 from src.services.operations import _next_wait_poll_seconds, _operation_read_result
-from src.services.quota import fetch_initialized_quota_summary, fetch_quota_summary
-from src.services.resilience import (
+from gemini_web_core.services.quota import fetch_initialized_quota_summary, fetch_quota_summary
+from gemini_web_core.services.resilience import (
     extract_quota_reset_from_quotas,
     format_rate_limit_guidance,
     is_transient_error,
@@ -41,7 +41,7 @@ from src.services.resilience import (
 )
 from src.surfaces import assist, function
 from src.tools import operations as op_tools
-from src.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions
 
 
 def test_split_function_catalog_has_8_unprefixed_lean_tools_and_lower_token_budget():
@@ -199,7 +199,7 @@ def test_quota_reset_extraction_persistence_and_scheduled_retry_guidance(monkeyp
     assert "/schedule" not in (domain_fail.error.suggested_action or "")
 
     # Worker UPSTREAM_LIMIT_EXCEEDED read-back uses persisted snapshot too
-    monkeypatch.setattr("src.infrastructure.account_identity.current_account_key", lambda: "acct_quota")
+    monkeypatch.setattr("gemini_web_core.infrastructure.account_identity.current_account_key", lambda: "acct_quota")
     op_fail = _operation_read_result(
         OperationReadData(
             operation_id="op_" + "a" * 32,
@@ -223,7 +223,7 @@ def test_quota_reset_extraction_persistence_and_scheduled_retry_guidance(monkeyp
 def test_quota_window_with_credits_or_unknown_balance_does_not_explain_429(monkeypatch, tmp_path, remaining):
     db = tmp_path / "operations.sqlite3"
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(db))
-    monkeypatch.setattr("src.infrastructure.account_identity.current_account_key", lambda: "acct_test")
+    monkeypatch.setattr("gemini_web_core.infrastructure.account_identity.current_account_key", lambda: "acct_test")
     future_ts = time.time() + 1800
     future_iso = datetime.fromtimestamp(future_ts, tz=timezone.utc).isoformat()
     ModelPolicyStore(db).record_quota_snapshot(
@@ -234,7 +234,7 @@ def test_quota_window_with_credits_or_unknown_balance_does_not_explain_429(monke
         "usage_info": {"current_5h": {"remaining_credits": remaining, "reset_at": future_iso}},
         "None-11": {"reset_time": future_ts, "remaining": 0},
     })
-    monkeypatch.setattr("src.client_wrapper.get_gemini_client", lambda: client)
+    monkeypatch.setattr("gemini_web_core.client_wrapper.get_gemini_client", lambda: client)
     error = RuntimeError("HTTP 429")
     result = result_from_exception(error, logger=logging.getLogger("test"), operation="ask")
     assert result.error is not None and result.error.code == DomainErrorCode.RATE_LIMITED
@@ -255,7 +255,7 @@ def test_quota_initialization_retries_only_one_bounded_local_cooldown(monkeypatc
         None,
     ])
     sleep = AsyncMock()
-    monkeypatch.setattr("src.services.quota.asyncio.sleep", sleep)
+    monkeypatch.setattr("gemini_web_core.services.quota.asyncio.sleep", sleep)
     client = SimpleNamespace(usage_info={"current_5h": {"remaining_credits": 9}})
     result = asyncio.run(fetch_initialized_quota_summary(lambda: client, initialize))
     assert result.ok is expect_success
@@ -465,7 +465,7 @@ def test_check_quota_tool_formats_exact_5h_and_weekly_credits_and_reset_times(mo
 
 def test_task_auto_approval_defaults_on_and_honors_explicit_opt_out(monkeypatch):
     from src.services.task_inputs import task_auto_approve_enabled
-    from src.services.web_task_approvals import web_task_approvals_enabled
+    from gemini_web_core.services.web_task_approvals import web_task_approvals_enabled
 
     monkeypatch.delenv("GEMINI_TASK_AUTO_APPROVE", raising=False)
     monkeypatch.delenv("GEMINI_TASK_WEB_APPROVALS", raising=False)
@@ -479,7 +479,7 @@ def test_task_auto_approval_defaults_on_and_honors_explicit_opt_out(monkeypatch)
 
 
 def test_select_auto_approve_option_handles_generic_cards_and_keeps_browser_guard():
-    from src.infrastructure.task_confirmation import select_auto_approve_option
+    from gemini_web_core.infrastructure.task_confirmation import select_auto_approve_option
 
     generic_turn = {
         "input_options": [
@@ -511,7 +511,7 @@ def test_select_auto_approve_option_handles_generic_cards_and_keeps_browser_guar
 
 
 def test_operation_service_get_result_invokes_on_progress_callback(tmp_path, monkeypatch):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.operations import OperationService
 
     monkeypatch.setenv("GEMINI_PSID", "test-psid")
@@ -577,9 +577,9 @@ def test_lean_generate_music_uses_standard_native_thinking_level(monkeypatch):
 
 def test_try_auto_refresh_auth_clears_stale_browser_psid_and_reloads(monkeypatch):
     import os
-    from src import client_manager, client_wrapper
-    from src.cookie_manager import CookieManager
-    from src.services.resilience import try_auto_refresh_auth
+    from gemini_web_core import client_manager, client_wrapper
+    from gemini_web_core.cookie_manager import CookieManager
+    from gemini_web_core.services.resilience import try_auto_refresh_auth
 
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
     cm = CookieManager(auto_refresh=False)
@@ -617,8 +617,8 @@ def test_try_auto_refresh_auth_clears_stale_browser_psid_and_reloads(monkeypatch
 
 def test_stale_browser_cache_rejected_once_and_recovers_immediately_on_update(monkeypatch, tmp_path):
     import os
-    from src import client_manager
-    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+    from gemini_web_core import client_manager
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager
 
     cache_file = tmp_path / ".cli_browser_session.json"
     cache_file.write_text(
@@ -675,9 +675,9 @@ def test_stale_browser_cache_rejected_once_and_recovers_immediately_on_update(mo
 
 
 def test_try_auto_refresh_auth_preserves_newer_disk_cache(monkeypatch, tmp_path):
-    from src import client_manager, client_wrapper
-    from src.cookie_manager import CookieManager
-    from src.services.resilience import try_auto_refresh_auth
+    from gemini_web_core import client_manager, client_wrapper
+    from gemini_web_core.cookie_manager import CookieManager
+    from gemini_web_core.services.resilience import try_auto_refresh_auth
 
     cache_file = tmp_path / ".cli_browser_session.json"
     cache_file.write_text(
@@ -714,8 +714,8 @@ def test_try_auto_refresh_auth_preserves_newer_disk_cache(monkeypatch, tmp_path)
 
 def test_restore_browser_authentication_self_heals_from_updated_disk_cache_without_restart(monkeypatch, tmp_path):
     from gemini_webapi.constants import AccountStatus
-    from src import client_manager
-    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+    from gemini_web_core import client_manager
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager
 
     cache_file = tmp_path / ".cli_browser_session.json"
     cache_file.write_text(

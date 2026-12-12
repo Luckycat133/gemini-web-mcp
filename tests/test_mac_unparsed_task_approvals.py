@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.services import web_task_approvals as approvals
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.services import web_task_approvals as approvals
 
 
 def _waiting_turn():

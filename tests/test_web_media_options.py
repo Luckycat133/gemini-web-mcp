@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from mcp import Client
 
-from src.constants import resolve_media_request
+from gemini_web_core.constants import resolve_media_request
 from src.domain import CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
-from src.domain.operations import OperationReadData
+from gemini_web_core.domain.operations import OperationReadData
 from src.onboarding import domain_result_from_call
 from src.services.media_generation import VideoModeUnavailable, generate_media_response, video_options_error
 
@@ -175,8 +175,8 @@ def test_background_video_validates_controls_before_dispatch(monkeypatch, tmp_pa
 
 
 def test_worker_passes_web_controls_to_generation_without_replacing_references(monkeypatch, tmp_path):
-    from src import client_wrapper
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services import media_jobs
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
@@ -224,7 +224,7 @@ def test_inline_wait_reads_the_original_media_handle_without_resubmitting(monkey
 
 
 def test_result_wait_does_not_read_remote_while_original_worker_is_active(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.operations import OperationService
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
@@ -244,7 +244,7 @@ def test_result_wait_does_not_read_remote_while_original_worker_is_active(monkey
 
 
 def test_result_wait_returns_task_input_without_waiting_for_worker_exit(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.operations import OperationService
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
@@ -265,9 +265,9 @@ def test_result_wait_returns_task_input_without_waiting_for_worker_exit(monkeypa
 
 
 def test_media_checkpoint_persists_dispatched_selector_without_claiming_generator(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.media_jobs import _checkpoint
-    from src.services.model_policy import ModelSelection
+    from gemini_web_core.services.model_policy import ModelSelection
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
     store = OperationStore(tmp_path / "operations.sqlite3")

@@ -20,8 +20,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.cleanup_store import CleanupStore
-from src.infrastructure.operation_store import OperationRecord
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.operation_store import OperationRecord
 from src.operation_worker import run_worker
 from src.services import background
 from src.services import media_jobs
@@ -36,7 +36,7 @@ _ORIGINAL_ASYNCIO_SLEEP = asyncio.sleep
 # ---------------------------------------------------------------------------
 
 def _fixed_clock(monkeypatch, value=1000.0):
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: value)
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: value)
 
 
 def test_schedule_tightens_delete_at_on_non_leased_pending_row(monkeypatch, tmp_path):
@@ -144,7 +144,7 @@ class _WorkerStore:
 
 
 def _set_worker_env(monkeypatch, finalize):
-    import src.client_wrapper as cw
+    import gemini_web_core.client_wrapper as cw
 
     monkeypatch.setattr(cw, "init_startup_infrastructure", lambda: None)
     monkeypatch.setattr(cw, "_drain_due_cleanup", AsyncMock())
@@ -368,8 +368,8 @@ def test_launch_detached_worker_does_not_mutate_process_environ(monkeypatch, tmp
             pass
 
     monkeypatch.setattr(background.subprocess, "Popen", FakeProc)
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {})
-    monkeypatch.setattr("src.cookie_manager.get_cookie_manager",
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {})
+    monkeypatch.setattr("gemini_web_core.cookie_manager.get_cookie_manager",
                         lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome")))
 
     store = SimpleNamespace(path=tmp_path / "operations.sqlite")
@@ -387,7 +387,7 @@ def test_launch_detached_worker_does_not_mutate_process_environ(monkeypatch, tmp
 # ---------------------------------------------------------------------------
 
 def test_image_tool_unavailable_reply_matches_live_refusals_only():
-    from src.constants import is_image_tool_unavailable_reply
+    from gemini_web_core.constants import is_image_tool_unavailable_reply
 
     assert is_image_tool_unavailable_reply(
         "I don't have an image generation tool available in this session, so I can't render the sprite sheet directly."

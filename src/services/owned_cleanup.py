@@ -10,7 +10,7 @@ from ..domain import CleanupState, DomainErrorCode, DomainResult, OperationState
 async def owned_cleanup_result(action: str, *, chat_id: str | None = None, limit: int = 50,
                                offset: int = 0, include_completed: bool = False,
                                manager: Any = None, client_provider: Any = None, initializer: Any = None) -> DomainResult[dict]:
-    from ..client_wrapper import _cleanup_manager, get_gemini_client, initialize_client
+    from gemini_web_core.client_wrapper import _cleanup_manager, get_gemini_client, initialize_client
 
     manager = manager or _cleanup_manager
     client_provider = client_provider or get_gemini_client

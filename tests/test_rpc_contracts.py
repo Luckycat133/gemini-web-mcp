@@ -9,14 +9,14 @@ import sys
 
 import pytest
 
-from src.infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     RPC_CONTRACTS,
     WEB_FEATURE_PROBE_CONTRACTS,
     WEB_FEATURE_PROBE_KEYS,
     WEB_FEATURE_PROBES,
     get_contract,
 )
-from src.infrastructure.rpc_parsers import PARSER_FUNCTIONS, parse_contract_body, parse_rpc_envelope
+from gemini_web_core.infrastructure.rpc_parsers import PARSER_FUNCTIONS, parse_contract_body, parse_rpc_envelope
 
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "rpc_management_cases.json"
@@ -29,7 +29,7 @@ EXPECTED_CASES = {"success", "empty", "rejected", "changed_shape"}
 
 
 def test_music_turn_evidence_requires_unique_completed_exact_candidate():
-    from src.infrastructure.rpc_parsers import parse_music_chat_turn_evidence
+    from gemini_web_core.infrastructure.rpc_parsers import parse_music_chat_turn_evidence
 
     candidate = [None] * 13
     candidate[0], candidate[8], candidate[12] = "rc_target", [2], [{}]
@@ -215,6 +215,6 @@ def test_research_rejection_requires_exact_completed_selected_candidate_without_
     candidate[1] = ["我是一个语言模型，这超出了我的设计用途。其他文本"]
     assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "empty"
     candidate[1] = ["我是一个语言模型，这超出了我的设计用途。"]
-    from src.infrastructure import rpc_parsers
+    from gemini_web_core.infrastructure import rpc_parsers
     monkeypatch.setattr(rpc_parsers._upstream_utils, "extract_deep_research_document", lambda _: {"content": "report"})
     assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "empty"

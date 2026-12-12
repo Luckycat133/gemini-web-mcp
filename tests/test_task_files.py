@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.domain.artifacts import ArtifactState
-from src.domain.task_files import TaskFile
-from src.infrastructure.task_files import parse_task_files
+from gemini_web_core.domain.artifacts import ArtifactState
+from gemini_web_core.domain.task_files import TaskFile
+from gemini_web_core.infrastructure.task_files import parse_task_files
 from src.services.task_file_artifacts import save_task_file
 
 

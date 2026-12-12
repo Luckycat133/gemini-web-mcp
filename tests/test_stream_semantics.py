@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from src.domain import StreamChunkSemantics, StreamDelivery
-from src.services.streams import StreamTextAccumulator
+from gemini_web_core.services.streams import StreamTextAccumulator
 
 
 def test_cumulative_text_chunks_emit_only_new_suffixes() -> None:

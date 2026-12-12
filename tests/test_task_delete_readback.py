@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import DomainErrorCode
-from src.domain.web_tasks import WebTask, WebTaskPage
+from gemini_web_core.domain.web_tasks import WebTask, WebTaskPage
 from src.services import web_tasks
 from src.services.web_tasks import WebTaskDependencies, WebTaskService
 

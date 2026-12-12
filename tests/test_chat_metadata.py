@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
 from src.services.chat_metadata import ChatMetadataUnavailable, mutate_chat_metadata, read_chat_metadata
 
 

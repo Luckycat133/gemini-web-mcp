@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
 from src.infrastructure.task_browser import browser_identity
 from src.services import task_browser_transport as transport
 
@@ -295,10 +295,10 @@ class Runtime:
         sdp.SessionDescription = SimpleNamespace(parse=lambda value: SimpleNamespace(media=media))
         sdp.candidate_from_sdp = lambda value: SimpleNamespace(value=value)
         sdp.candidate_to_sdp = lambda candidate: candidate.value
-        rfb = ModuleType("src.infrastructure.rfb")
+        rfb = ModuleType("gemini_web_core.infrastructure.rfb")
         rfb.RFBClient = RFB
         for name, module in [("aiortc", aiortc), ("aiortc.rtcicetransport", ice), ("aiortc.sdp", sdp),
-                             ("src.infrastructure.rfb", rfb)]:
+                             ("gemini_web_core.infrastructure.rfb", rfb)]:
             monkeypatch.setitem(sys.modules, name, module)
         original_deadline = transport.await_before_deadline
 

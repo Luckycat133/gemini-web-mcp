@@ -4,12 +4,13 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from src import client_manager, operation_worker
+from gemini_web_core import client_manager
+from src import operation_worker
 from src.services import media_jobs
 
 
 def test_music_artifact_not_observed_is_not_cleaned_up_after_three_polls(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite3"))
     monkeypatch.setenv("GEMINI_PSID", "synthetic-psid")
@@ -50,7 +51,7 @@ def test_music_artifact_not_observed_is_not_cleaned_up_after_three_polls(monkeyp
         return SimpleNamespace(state=SimpleNamespace(value="completed"))
 
     monkeypatch.setattr(media_jobs, "recover_media_job", fake_recover)
-    monkeypatch.setattr("src.client_wrapper.finalize_remote_chat_cleanup", fake_finalize)
+    monkeypatch.setattr("gemini_web_core.client_wrapper.finalize_remote_chat_cleanup", fake_finalize)
     monkeypatch.setattr("src.services.media_cleanup.reconcile_owned_media_cleanup", lambda *_a, **_k: False)
 
     assert store.claim_worker(handle, "worker-2")
@@ -69,7 +70,7 @@ def test_music_artifact_not_observed_is_not_cleaned_up_after_three_polls(monkeyp
 
 
 def test_media_resume_partial_does_not_immediately_delete_remote_chat(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite3"))
     monkeypatch.setenv("GEMINI_PSID", "synthetic-psid")
@@ -96,7 +97,7 @@ def test_media_resume_partial_does_not_immediately_delete_remote_chat(monkeypatc
         return SimpleNamespace(state=SimpleNamespace(value="completed"))
 
     monkeypatch.setattr(media_jobs, "recover_media_job", fake_recover)
-    monkeypatch.setattr("src.client_wrapper.finalize_remote_chat_cleanup", fake_finalize)
+    monkeypatch.setattr("gemini_web_core.client_wrapper.finalize_remote_chat_cleanup", fake_finalize)
     monkeypatch.setattr("src.services.media_cleanup.reconcile_owned_media_cleanup", lambda *_a, **_k: False)
 
     # Trigger 2 polls (< 12 limit for music) and exit via observation_seconds timeout.
@@ -159,8 +160,8 @@ def test_recover_media_job_recovers_missing_rcid_from_single_turn_read_chat(monk
     monkeypatch.setattr(media_jobs, "operation_account_matches", lambda *_a: True)
     monkeypatch.setattr(media_jobs, "reconcile_owned_media_cleanup", lambda *_a: False)
     monkeypatch.setattr(media_jobs, "_save_response", fake_save)
-    monkeypatch.setattr("src.client_wrapper.get_gemini_client", lambda: client)
-    monkeypatch.setattr("src.client_wrapper.initialize_client", AsyncMock())
+    monkeypatch.setattr("gemini_web_core.client_wrapper.get_gemini_client", lambda: client)
+    monkeypatch.setattr("gemini_web_core.client_wrapper.initialize_client", AsyncMock())
 
     asyncio.run(media_jobs.recover_media_job(record, store=store, worker_token="w1"))
     assert saved_calls == [([cid, "r_1", "rc_1"], "rc_1")]
@@ -224,7 +225,7 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
             return True
 
     fake_mgr = FakeCookieMgr()
-    import src.thinking_client as tc
+    import gemini_web_core.thinking_client as tc
     monkeypatch.setattr(tc, "ThinkingLevelGeminiClient", lambda p, t="", **kw: clients.append(FakeClient(p, t)) or clients[-1])
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: fake_mgr)
@@ -241,7 +242,7 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
 
 
 def test_init_startup_infrastructure_tolerates_browser_cookie_rate_limit(monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setattr(client_wrapper, "init_cookie_manager_integration", lambda: None)
     monkeypatch.setattr(client_wrapper, "browser_cookie_auto_load_enabled", lambda: True)

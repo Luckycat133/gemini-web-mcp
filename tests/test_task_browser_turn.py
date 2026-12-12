@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.infrastructure.task_browser import browser_identity
-from src.services import web_context_transport as transport
-from src.services.web_context_transport import WebContextUnavailable, fetch_task_browser_turn
+from gemini_web_core.services import web_context_transport as transport
+from gemini_web_core.services.web_context_transport import WebContextUnavailable, fetch_task_browser_turn
 
 CID, RID, RCID = "c_native_browser", "r_original", "rc_original"
 VM = "projects/synthetic/regions/synthetic/microVms/synthetic"

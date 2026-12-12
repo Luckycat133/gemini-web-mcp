@@ -7,12 +7,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
-from ..domain.results import DomainErrorCode, DomainResult, OperationState
-from ..domain.task_progress import TaskProgress
-from ..infrastructure.task_progress import MAX_ACTIVITIES as MAX_ACTIVITIES
-from ..infrastructure.task_progress import _id, parse_task_progress as parse_task_progress
-from .deadlines import await_before_deadline
-from .web_task_approvals import pending_web_task_card
+from gemini_web_core.domain.results import DomainErrorCode, DomainResult, OperationState
+from gemini_web_core.domain.task_progress import TaskProgress
+from gemini_web_core.infrastructure.task_progress import MAX_ACTIVITIES as MAX_ACTIVITIES
+from gemini_web_core.infrastructure.task_progress import _id, parse_task_progress as parse_task_progress
+from gemini_web_core.services.deadlines import await_before_deadline
+from gemini_web_core.services.web_task_approvals import pending_web_task_card
 
 
 

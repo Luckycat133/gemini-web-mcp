@@ -7,16 +7,16 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ..adapters import domain_error_boundary, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult
-from ..domain.task_progress import TaskProgress
-from ..domain.web_tasks import TaskMetadataAction, WebTask, WebTaskPage
-from ..services.web_context_transport import (
+from gemini_web_core.domain.task_progress import TaskProgress
+from gemini_web_core.domain.web_tasks import TaskMetadataAction, WebTask, WebTaskPage
+from gemini_web_core.services.web_context_transport import (
     delete_task_metadata, fetch_task_metadata, fetch_task_metadata_page, fetch_task_progress_turn, update_task_metadata,
 )
 from ..services.web_tasks import WebTaskDependencies, WebTaskService
 from ..services.task_progress import TaskProgressService
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from .annotations import DESTRUCTIVE_REMOTE, READS_PRIVATE_REMOTE
 
 if TYPE_CHECKING:
@@ -148,7 +148,7 @@ def register_web_task_tools(mcp: MCPServer) -> None:
         elif action in ("rename", "pin", "unpin"):
             result = await _service().update_task(cast(TaskMetadataAction, action), chat_id or "", title)
         elif action == "delete":
-            from ..client_wrapper import _cleanup_manager
+            from gemini_web_core.client_wrapper import _cleanup_manager
             from ..services.task_account_lifecycle import delete_task_and_reconcile
 
             result = await delete_task_and_reconcile(_service(), chat_id or '',
@@ -166,7 +166,7 @@ def register_web_task_tools(mcp: MCPServer) -> None:
         elif action in {'pause_schedule', 'resume_schedule'}:
             result = await _schedule_service().set_status(schedule_id or '', 2 if action == 'pause_schedule' else 1, max_chars=max_chars)
         elif action == 'delete_schedule':
-            from ..client_wrapper import finalize_remote_chat_cleanup
+            from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup
             from ..services.task_schedule_lifecycle import delete_schedule_and_release
 
             result = await delete_schedule_and_release(_schedule_service(), schedule_id or '', max_chars=max_chars,

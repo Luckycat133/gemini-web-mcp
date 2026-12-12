@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from src.domain import CleanupState, DomainResult
-from src.infrastructure.cleanup_store import CleanupStore
-from src.infrastructure.operation_store import OperationStore
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 
 
 def test_claims_are_atomic_and_retained_records_cannot_be_claimed(tmp_path):
@@ -25,7 +25,7 @@ def test_claims_are_atomic_and_retained_records_cannot_be_claimed(tmp_path):
 
 def test_protected_research_survives_restart_then_deletes_after_release(monkeypatch, tmp_path):
     clock = [1000.0]
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: clock[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: clock[0])
     operation = OperationStore(tmp_path / "research.sqlite", clock=lambda: clock[0])
     operation.create("op_1", "gemini_research")
     operation.update("op_1", state="running", phase="start", upstream_chat_id="c_1")
@@ -35,7 +35,7 @@ def test_protected_research_survives_restart_then_deletes_after_release(monkeypa
     )
     manager.schedule_cleanup_result("c_1", delete_after_seconds=0, dispatch=False)
     send = AsyncMock(return_value=DomainResult.success({}, verification_status="verified_absent"))
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     result = asyncio.run(manager.delete_chat_result("c_1", client=object()))
     assert result.state is CleanupState.PENDING
     assert manager._store.get("a", "c_1")["attempts"] == 0
@@ -60,7 +60,7 @@ def test_guard_database_error_fails_closed_without_attempt(monkeypatch, tmp_path
     path = tmp_path / "cleanup.sqlite"
     manager = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a", cleanup_guard=broken)
     send = AsyncMock()
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     result = asyncio.run(manager.delete_chat_result("c_1", client=object()))
     assert result.state is CleanupState.PENDING
     row = CleanupStore(path).get("a", "c_1")
@@ -84,8 +84,8 @@ def test_protection_added_during_readback_releases_claim_without_delete(monkeypa
         return False, {}
 
     send = AsyncMock()
-    monkeypatch.setattr("src.services.history.observe_chat_absence", observe)
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", observe)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     result = asyncio.run(manager.delete_chat_result("c_1", client=object()))
     assert result.state is CleanupState.PENDING
     row = manager._store.get("a", "c_1")
@@ -122,7 +122,7 @@ def test_retain_does_not_claim_success_while_deletion_is_in_flight(monkeypatch, 
             await release.wait()
             return DomainResult.success({}, verification_status="verified_absent")
 
-        monkeypatch.setattr("src.services.history.delete_chat_result", delete)
+        monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete)
         task = asyncio.create_task(first.delete_chat_result("c_1", client=object()))
         await asyncio.wait_for(started.wait(), timeout=2)
         policy = second.schedule_cleanup_result("c_1", retain_chat=True)
@@ -152,7 +152,7 @@ def test_explicit_false_overrides_retained_after_restart_without_dispatch(monkey
     assert CleanupStore(path).get("a", "c_1")["attempts"] == 0
     client.delete_chat.assert_not_awaited()
     verified = AsyncMock(return_value=DomainResult.success({}, verification_status="verified_absent"))
-    monkeypatch.setattr("src.services.history.delete_chat_result", verified)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verified)
     assert asyncio.run(reopened.delete_chat_result("c_1", client=client)).state is CleanupState.COMPLETED
     third = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a")
     assert third.schedule_cleanup_result("c_1", retain_chat=False, dispatch=False).state is CleanupState.ALREADY_COMPLETED
@@ -165,7 +165,7 @@ def test_new_retain_policy_cancels_pending_timer_across_managers(monkeypatch, tm
     first = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a", client_provider=lambda: client)
     second = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a")
     verified = AsyncMock(return_value=DomainResult.success({}, verification_status="verified_absent"))
-    monkeypatch.setattr("src.services.history.delete_chat_result", verified)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verified)
 
     async def schedule_and_retain():
         first.schedule_cleanup_result("c_1", retain_chat=False, delete_after_seconds=0)
@@ -187,7 +187,7 @@ def test_internal_reschedule_does_not_override_retain(tmp_path):
 
 def test_explicit_ttl_reschedules_pending_without_bypassing_failure_backoff(monkeypatch, tmp_path):
     clock = [1000.0]
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: clock[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: clock[0])
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: "a")
     manager.schedule_cleanup_result("c_1", delete_after_seconds=60, dispatch=False)
     manager.schedule_cleanup_result("c_1", delete_after_seconds=120, dispatch=False, reschedule_pending=True)
@@ -258,7 +258,7 @@ def test_expired_lease_can_be_recovered_by_another_process(tmp_path):
 
 def test_failed_cleanup_persists_backoff_but_explicit_force_can_retry(monkeypatch, tmp_path):
     clock = [1000.0]
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: clock[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: clock[0])
     store = CleanupStore(tmp_path / "cleanup.sqlite3")
     store.schedule("a", "c_1", 0, "test", retain=False)
     first = store.claim("a", "c_1")
@@ -280,7 +280,7 @@ def test_failed_cleanup_persists_backoff_but_explicit_force_can_retry(monkeypatc
 
 def test_force_delete_expedites_existing_grace_before_remote_request(monkeypatch, tmp_path):
     clock = [1000.0]
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: clock[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: clock[0])
     path = tmp_path / "cleanup.sqlite3"
     manager = RemoteChatCleanupManager(
         store_path=path, account_key_provider=lambda: "a", cleanup_guard=lambda _cid: False,
@@ -297,7 +297,7 @@ def test_force_delete_expedites_existing_grace_before_remote_request(monkeypatch
             started.set()
             await block.wait()
 
-        monkeypatch.setattr("src.services.history.delete_chat_result", delete)
+        monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete)
         task = asyncio.create_task(manager.delete_chat_result("c_1", client=object()))
         await asyncio.wait_for(started.wait(), timeout=2)
         # Simulate inspecting durable state at an ungraceful process loss:
@@ -316,7 +316,7 @@ def test_force_delete_expedites_existing_grace_before_remote_request(monkeypatch
 
 
 def test_expedite_keeps_retained_completed_and_leased_records_safe(monkeypatch, tmp_path):
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: 1000.0)
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: 1000.0)
     store = CleanupStore(tmp_path / "cleanup.sqlite3")
     store.schedule("a", "c_retained", 2800, "test", retain=True)
     store.expedite_pending("a", "c_retained")
@@ -345,11 +345,11 @@ def test_automatic_cleanup_does_not_recreate_removed_record(tmp_path):
 
 def test_maintenance_does_not_retry_failed_cleanup_before_deadline(monkeypatch, tmp_path):
     clock = [1000.0]
-    monkeypatch.setattr("src.infrastructure.cleanup_store.time.time", lambda: clock[0])
+    monkeypatch.setattr("gemini_web_core.infrastructure.cleanup_store.time.time", lambda: clock[0])
     send = AsyncMock(return_value=DomainResult.success({}, verification_status="not_available"))
     observe = AsyncMock(return_value=(False, {}))
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
-    monkeypatch.setattr("src.services.history.observe_chat_absence", observe)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", observe)
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: "a")
     manager.schedule_cleanup("c_1", delete_after_seconds=0)
     assert asyncio.run(manager.cleanup_due_chats(client=object())) == 0
@@ -378,7 +378,7 @@ def test_verified_delete_is_completed_after_reopen(monkeypatch, tmp_path):
         assert expected_account == account_key_provider() == "a"
         return DomainResult.success({}, verification_status="verified_absent")
 
-    monkeypatch.setattr("src.services.history.delete_chat_result", verified)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verified)
     path = tmp_path / "cleanup.sqlite3"
     manager = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a")
     manager.schedule_cleanup("c_1", delete_after_seconds=0)
@@ -391,8 +391,8 @@ def test_verified_delete_is_completed_after_reopen(monkeypatch, tmp_path):
 def test_retry_observes_absence_before_sending_a_second_delete(monkeypatch, tmp_path):
     send = AsyncMock(return_value=DomainResult.success({}, verification_status="not_available"))
     observe = AsyncMock(return_value=(True, {"complete": True}))
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
-    monkeypatch.setattr("src.services.history.observe_chat_absence", observe)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", observe)
     path = tmp_path / "cleanup.sqlite3"
     manager = RemoteChatCleanupManager(store_path=path, account_key_provider=lambda: "a")
     assert asyncio.run(manager.delete_chat_result("c_1", client=object())).state is CleanupState.FAILED
@@ -405,8 +405,8 @@ def test_retry_observes_absence_before_sending_a_second_delete(monkeypatch, tmp_
 def test_retry_readback_failure_does_not_send_another_delete(monkeypatch, tmp_path):
     send = AsyncMock(return_value=DomainResult.success({}, verification_status="not_available"))
     observe = AsyncMock(side_effect=ConnectionError("offline"))
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
-    monkeypatch.setattr("src.services.history.observe_chat_absence", observe)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", observe)
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: "a")
     assert asyncio.run(manager.delete_chat_result("c_1", client=object())).state is CleanupState.FAILED
     assert asyncio.run(manager.delete_chat_result("c_1", client=object())).state is CleanupState.FAILED
@@ -421,7 +421,7 @@ def test_stale_automatic_dispatch_cannot_bypass_persisted_backoff(monkeypatch, t
     token = manager._store.claim("a", "c_1")
     manager._store.finish("a", "c_1", token, verified=False, diagnostic_id=None)
     send = AsyncMock()
-    monkeypatch.setattr("src.services.history.delete_chat_result", send)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", send)
     result = asyncio.run(manager.delete_chat_result("c_1", client=object(), _expected_account="a"))
     assert result.state is CleanupState.PENDING
     assert manager._store.get("a", "c_1")["attempts"] == 1

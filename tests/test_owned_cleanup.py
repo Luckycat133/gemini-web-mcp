@@ -6,22 +6,22 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import parse_contract_body
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
-from src.services.history import observe_chat_absence
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.services.history import observe_chat_absence
 from src.services.owned_cleanup import owned_cleanup_result
 
 
 @pytest.fixture(autouse=True)
 def _bind_synthetic_account(monkeypatch):
-    from src.services import history
+    from gemini_web_core.services import history
     original = history.delete_chat_result
     async def delete(client, cid, *, expected_account, account_key_provider):
         assert expected_account == account_key_provider() == "account"
         return await original(client, cid, expected_account=expected_account, account_key_provider=account_key_provider)
     monkeypatch.setattr(history, "delete_chat_result", delete)
-    monkeypatch.setattr("src.thinking_client.current_account_key", lambda: "account")
+    monkeypatch.setattr("gemini_web_core.thinking_client.current_account_key", lambda: "account")
 
 
 class Client:
@@ -224,7 +224,7 @@ def test_recheck_revalidates_protection_after_the_absence_read(tmp_path):
 
 
 def test_late_cleanup_result_cannot_poison_the_new_accounts_cache(tmp_path, monkeypatch):
-    from src.services import history
+    from gemini_web_core.services import history
     from src.domain import DomainResult
 
     account = ["account-a"]
@@ -259,7 +259,7 @@ def test_late_frame_registration_stays_in_the_original_accounts_queue(tmp_path):
 
 
 def test_http_api_sticky_task_cleanup_deletes_task_metadata_and_remaining_chat(tmp_path, monkeypatch):
-    from src.services import web_context_transport
+    from gemini_web_core.services import web_context_transport
 
     task_present = {"c_http_task"}
     deleted_tasks = []

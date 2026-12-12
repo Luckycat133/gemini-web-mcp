@@ -10,12 +10,12 @@ import platform
 import re
 from typing import Any, Literal, Mapping, Sequence
 
-from ..infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     RPCContract,
     WEB_FEATURE_PROBE_CONTRACTS,
     execute_contract,
 )
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 
 
 REPORT_SCHEMA_VERSION = 1

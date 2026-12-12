@@ -28,7 +28,35 @@ def _install_gemini_webapi_compatibility_aliases() -> None:
         setattr(GRPC, "LIST_CONVERSATION_TURNS", read_chat)
 
 
+def _register_core_lifespan_hooks() -> None:
+    """Register MCP-specific background maintenance and browser shutdown hooks on gemini_web_core."""
+    try:
+        from gemini_web_core import client_wrapper
+    except ImportError:
+        return
+
+    async def _mcp_maintenance_hook() -> None:
+        from gemini_web_core.infrastructure import operation_store
+        from .services import background
+
+        await background.maintain_background_operations()
+        background.repair_operation_cleanup(
+            operation_store.OperationStore(),
+            client_wrapper._cleanup_manager.get_cleanup_observation,
+            client_wrapper.schedule_remote_chat_cleanup,
+        )
+
+    async def _mcp_shutdown_hook() -> None:
+        from .services import task_browser_sessions
+
+        await task_browser_sessions.close_task_browser_sessions()
+
+    client_wrapper.register_maintenance_hook(_mcp_maintenance_hook)
+    client_wrapper.register_shutdown_hook(_mcp_shutdown_hook)
+
+
 _install_gemini_webapi_compatibility_aliases()
+_register_core_lifespan_hooks()
 
 try:
     __version__ = version(DISTRIBUTION_NAME)

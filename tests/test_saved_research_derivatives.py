@@ -11,8 +11,8 @@ from mcp import Client
 
 from src.adapters.mcp_sdk import MCPServer
 from src.domain import DomainResult, LongOperationData, OperationState
-from src.domain.operations import OperationReadData
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.domain.operations import OperationReadData
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services import background
 from src.services.research_result_storage import save_research_result
 from src.surfaces import assist

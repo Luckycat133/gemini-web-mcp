@@ -9,8 +9,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import cli, client_manager
-from src.cookie_manager import BrowserCookieDiscovery
+from gemini_web_core import client_manager
+from src import cli
+from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
 
 @pytest.fixture
@@ -42,7 +43,7 @@ def refresh_fixture(monkeypatch, tmp_path):
     manager.get_cookie = lambda: manager.current
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: manager)
     # Also isolate the old implementation for its failing-regression check.
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
     monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock(side_effect=client_manager.ClientAuthenticationRequired()))
     return SimpleNamespace(cache=cache, old=old, new=new, original=original, manager=manager, updates=updates)
@@ -175,7 +176,7 @@ def test_refresh_entrypoint_does_not_autoload_before_its_transaction(refresh_fix
 
 def test_stdin_refresh_completes_with_the_real_cookie_manager_lock(refresh_fixture, monkeypatch):
     import threading
-    from src.cookie_manager import CookieManager
+    from gemini_web_core.cookie_manager import CookieManager
 
     f = refresh_fixture
     manager = CookieManager(auto_refresh=False)
@@ -204,7 +205,7 @@ def test_stdin_refresh_completes_with_the_real_cookie_manager_lock(refresh_fixtu
 
 
 def test_cookie_manager_checks_bound_owner_inside_its_update_lock():
-    from src.cookie_manager import CookieManager
+    from gemini_web_core.cookie_manager import CookieManager
 
     manager = CookieManager(auto_refresh=False)
     manager.update_cookie("other-owner", notify=False)

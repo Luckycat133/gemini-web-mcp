@@ -31,10 +31,10 @@ import asyncio
 import os
 from types import SimpleNamespace
 
-import src.client_wrapper as cw
-from src.cookie_manager import BrowserCookieDiscovery
-from src.remote_chat_cleanup_manager import CleanupTask
-from src.session_manager import SessionData, SessionOperationResult
+import gemini_web_core.client_wrapper as cw
+from gemini_web_core.cookie_manager import BrowserCookieDiscovery
+from gemini_web_core.remote_chat_cleanup_manager import CleanupTask
+from gemini_web_core.session_manager import SessionData, SessionOperationResult
 
 # ---------------------------------------------------------------------------
 # 辅助

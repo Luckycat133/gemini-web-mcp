@@ -17,8 +17,8 @@ import threading
 
 import pytest
 
-import src.cookie_manager as cm_module
-from src.cookie_manager import (
+import gemini_web_core.cookie_manager as cm_module
+from gemini_web_core.cookie_manager import (
     CookieData,
     CookieManager,
     CookieStatus,

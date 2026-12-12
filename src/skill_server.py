@@ -22,7 +22,7 @@ except ImportError:
 from . import __version__
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
 from .adapters.artifacts import omit_saved_preview
-from .client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
     get_cookie_from_browser,
@@ -43,7 +43,7 @@ from .client_wrapper import (
     send_session_message_stream,
     server_lifespan,
 )
-from .constants import resolve_media_request, resolve_model_name
+from gemini_web_core.constants import resolve_media_request, resolve_model_name
 from .domain import (
     Artifact,
     ArtifactKind,
@@ -91,8 +91,8 @@ from .tools.annotations import (
     MUTATES_REMOTE,
     READS_PRIVATE_REMOTE,
 )
-from .infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData
-from .infrastructure.rpc_parsers import extract_rpc_bodies as _extract_rpc_bodies
+from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData
+from gemini_web_core.infrastructure.rpc_parsers import extract_rpc_bodies as _extract_rpc_bodies
 from .resources import default_prompts_resource
 from .services.account import (
     execute_observed_rpc as _execute_observed_rpc,
@@ -111,8 +111,8 @@ from .services.doctor import (
     doctor_payload as _doctor_payload,
     format_doctor_markdown as _format_doctor_markdown,
 )
-from .infrastructure.account_identity import current_account_key
-from .services.history import (
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.history import (
     account_read_scope, bind_account_read_client, check_account_read,
     _format_chat_export_markdown,
     delete_chat_result as _delete_chat_result,
@@ -1654,7 +1654,7 @@ async def session(
             if not session_id or not session_id.strip():
                 return domain_text(_invalid_argument_result("session_id must contain an operation handle."),
                                    "An operation handle is required.")
-            from .infrastructure.operation_store import OperationStore
+            from gemini_web_core.infrastructure.operation_store import OperationStore
             from .services.operations import OperationService
             service = OperationService(OperationStore(), get_gemini_client, initialize_client,
                                        finalize_remote_chat_cleanup)

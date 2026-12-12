@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import client_wrapper as cw
-from src.client_manager import ClientInitializationResetError
+from gemini_web_core import client_wrapper as cw
+from gemini_web_core.client_manager import ClientInitializationResetError
 from src.domain import CleanupObservation, CleanupState, DomainResult
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
-from src.services import history
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.services import history
 
 
 @pytest.mark.parametrize("initialization_resets", [False, True])
@@ -182,7 +182,7 @@ def test_server_shutdown_steps_share_one_total_deadline(monkeypatch):
 
 
 def test_serving_repairs_account_bound_operation_ownership_before_draining(monkeypatch):
-    from src.infrastructure import operation_store
+    from gemini_web_core.infrastructure import operation_store
     from src.services import background
 
     events = []

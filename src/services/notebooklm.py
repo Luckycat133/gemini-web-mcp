@@ -20,7 +20,7 @@ from typing import Any
 
 from ..domain import DomainErrorCode, DomainResult, result_from_exception
 from ..domain.notebooklm import NotebookLMListData, NotebookLMNotebook, NotebookLMSelectionData
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 
 logger = logging.getLogger(__name__)
 
@@ -256,7 +256,7 @@ class NotebookLMService:
 
 
 async def fetch_typed_notebooks(client: Any) -> tuple[NotebookLMNotebook, ...]:
-    from .web_context_transport import fetch_notebooklm_metadata
+    from gemini_web_core.services.web_context_transport import fetch_notebooklm_metadata
     return tuple(NotebookLMNotebook(**item) for item in await fetch_notebooklm_metadata(client))
 
 
@@ -270,6 +270,6 @@ async def resolve_notebook_context(client: Any, notebook_ids: list[str] | tuple[
         client_initializer=initialized, client_provider=lambda: client, fetch_notebooks=fetch_typed_notebooks))
     result = await service.resolve_notebooks(notebook_ids)
     if not result.ok or result.data is None:
-        from .model_policy import ModelPolicyError
+        from gemini_web_core.services.model_policy import ModelPolicyError
         raise ModelPolicyError("The requested notebook context could not be verified.")
     return tuple((item.notebook_id, item.title) for item in result.data.items)

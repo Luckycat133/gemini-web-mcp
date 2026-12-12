@@ -8,8 +8,8 @@ import pytest
 from gemini_webapi.constants import AccountStatus
 from gemini_webapi.exceptions import AuthError, TemporarilyBlockedError
 
-import src.cookie_manager as cookie_module
-from src.cookie_manager import CookieManager
+import gemini_web_core.cookie_manager as cookie_module
+from gemini_web_core.cookie_manager import CookieManager
 
 
 @pytest.fixture
@@ -187,7 +187,7 @@ def test_network_retry_that_hits_429_stops_before_another_profile(probe_factory)
 
 def test_rate_limited_discovery_does_not_try_another_browser(monkeypatch):
     from unittest.mock import Mock
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
     read = Mock(return_value=[("Default", {"__Secure-1PSID": "synthetic"})])
     verify = Mock(return_value=BrowserCookieDiscovery(reason="BROWSER_COOKIE_RATE_LIMITED"))
@@ -213,7 +213,7 @@ def test_profile_diagnostics_stop_after_first_rate_limit(probe_factory):
 def test_profile_auxiliary_read_keeps_rate_limit_visible_and_restores_language(monkeypatch):
     # The optional registry adapter's positional SDK DTO is unrelated to this guard.
     monkeypatch.setattr("gemini_webapi.types.RPCData", lambda *args: SimpleNamespace())
-    monkeypatch.setattr("src.infrastructure.rpc_contracts.get_contract", lambda _key: SimpleNamespace(
+    monkeypatch.setattr("gemini_web_core.infrastructure.rpc_contracts.get_contract", lambda _key: SimpleNamespace(
         rpc_id="synthetic-registry", build_payload=lambda: "[]", source_path="/app",
     ))
     client = SimpleNamespace(language="en", _batch_execute=AsyncMock(side_effect=TemporarilyBlockedError("synthetic")))

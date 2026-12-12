@@ -16,7 +16,7 @@ from mcp import Client
 from mcp_types import CallToolResult
 
 from . import __version__
-from .client_wrapper import init_startup_infrastructure, reset_client_async
+from gemini_web_core.client_wrapper import init_startup_infrastructure, reset_client_async
 from .onboarding import domain_result_from_call
 from .services.doctor import doctor_payload
 from .surfaces.account import build_server
@@ -110,7 +110,7 @@ def _apply_restored_cookie_manager(restored: dict[str, Any] | None) -> None:
     if not restored:
         return
     try:
-        from .cookie_manager import get_cookie_manager
+        from gemini_web_core.cookie_manager import get_cookie_manager
         get_cookie_manager().update_cookie(
             restored["psid"],
             restored["psidts"],
@@ -126,7 +126,7 @@ def _save_cli_browser_session() -> None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return
     try:
-        from .cookie_manager import get_cookie_manager
+        from gemini_web_core.cookie_manager import get_cookie_manager
         cookie_data = get_cookie_manager().get_cookie()
     except Exception:
         return
@@ -727,10 +727,10 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
 
 
 async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
-    from .client_wrapper import get_gemini_client, initialize_client
-    from .infrastructure.operation_store import OperationStore
-    from .services.deadlines import await_before_deadline
-    from .services.web_task_approvals import WebTaskApprovalWatcher, watch_web_task_approvals
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+    from gemini_web_core.services.deadlines import await_before_deadline
+    from gemini_web_core.services.web_task_approvals import WebTaskApprovalWatcher, watch_web_task_approvals
 
     if watch:
         await watch_web_task_approvals()
@@ -773,7 +773,7 @@ def _read_cookie_refresh_input() -> dict[str, str]:
 
 
 async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> dict[str, Any]:
-    from .client_manager import (
+    from gemini_web_core.client_manager import (
         ClientAuthenticationRequired,
         ClientRateLimited,
         _configured_browser_profile,

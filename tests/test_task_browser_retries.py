@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from src.domain import DomainErrorCode
-from src.infrastructure.rfb import RFBError
+from gemini_web_core.infrastructure.rfb import RFBError
 from src.services import task_browser
 from tests.test_task_browser_service import CID, Harness
 

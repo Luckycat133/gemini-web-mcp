@@ -1,14 +1,14 @@
 """Exercise the native approval selector against disposable DOM fixtures."""
 
 import json
-from pathlib import Path
+from importlib.resources import files
 import shutil
 import subprocess
 
 import pytest
 
 
-SCRIPT = Path(__file__).parents[1] / "src" / "data" / "task_delete_approval.js"
+SCRIPT = files("gemini_web_core").joinpath("data", "task_delete_approval.js")
 NODE = shutil.which("node")
 
 # Supply the observed native selectors and enough DOM behavior to vary the

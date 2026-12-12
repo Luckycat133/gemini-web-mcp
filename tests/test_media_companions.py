@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from src.infrastructure.media_companions import parse_media_companions
+from gemini_web_core.infrastructure.media_companions import parse_media_companions
 
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures/media_companions.json").read_text())

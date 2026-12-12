@@ -24,8 +24,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src import client_manager
-from src.client_manager import (
+from gemini_web_core import client_manager
+from gemini_web_core.client_manager import (
     ClientInitializationResetError,
     ClientAuthenticationRequired,
     ClientManager,
@@ -82,7 +82,7 @@ def test_get_configured_proxy_returns_none_when_local_unreachable(monkeypatch):
 def test_unreachable_proxy_warning_does_not_log_proxy_credentials(monkeypatch, caplog):
     secret = "private-proxy-password"
     monkeypatch.setenv("GEMINI_PROXY", f"http://user:{secret}@127.0.0.1:7890")
-    monkeypatch.setattr("src.client_manager.socket.create_connection", MagicMock(side_effect=OSError("offline")))
+    monkeypatch.setattr("gemini_web_core.client_manager.socket.create_connection", MagicMock(side_effect=OSError("offline")))
 
     assert get_configured_proxy() is None
     assert "not reachable" in caplog.text
@@ -101,7 +101,7 @@ def test_get_configured_proxy_normalizes_schemeless(monkeypatch):
 
 
 def test_retention_seconds_default_when_unset(monkeypatch):
-    from src.constants import DEFAULT_CHAT_RETENTION_SECONDS
+    from gemini_web_core.constants import DEFAULT_CHAT_RETENTION_SECONDS
     monkeypatch.delenv("GEMINI_CHAT_RETENTION_SECONDS", raising=False)
     assert get_default_chat_retention_seconds() == DEFAULT_CHAT_RETENTION_SECONDS
 
@@ -112,7 +112,7 @@ def test_retention_seconds_custom_value(monkeypatch):
 
 
 def test_retention_seconds_invalid_falls_back(monkeypatch):
-    from src.constants import DEFAULT_CHAT_RETENTION_SECONDS
+    from gemini_web_core.constants import DEFAULT_CHAT_RETENTION_SECONDS
     monkeypatch.setenv("GEMINI_CHAT_RETENTION_SECONDS", "not-a-number")
     assert get_default_chat_retention_seconds() == DEFAULT_CHAT_RETENTION_SECONDS
 
@@ -144,7 +144,7 @@ def isolated_tempdir(monkeypatch, tmp_path):
 
 def _make_cookie_data(source: str = "manual"):
     """构造一个最小可用的 cookie_data 替身。"""
-    from src.cookie_manager import CookieData, CookieStatus
+    from gemini_web_core.cookie_manager import CookieData, CookieStatus
     return CookieData(psid="x", source=source, status=CookieStatus.VALID)
 
 
@@ -266,7 +266,7 @@ def test_client_manager_get_client_creates_once(clean_psid_env, monkeypatch):
         return fake_client
 
     monkeypatch.setattr(
-        "src.thinking_client.ThinkingLevelGeminiClient", fake_factory, raising=False
+        "gemini_web_core.thinking_client.ThinkingLevelGeminiClient", fake_factory, raising=False
     )
     # 避免 _create_client 调用 prepare_browser_cookie_cache 走真实路径
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", False)
@@ -289,7 +289,7 @@ def test_client_manager_reset_clears_state(clean_psid_env, monkeypatch):
         return instance
 
     monkeypatch.setattr(
-        "src.thinking_client.ThinkingLevelGeminiClient", fake_factory, raising=False
+        "gemini_web_core.thinking_client.ThinkingLevelGeminiClient", fake_factory, raising=False
     )
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", False)
 
@@ -334,7 +334,7 @@ def test_client_manager_initialize_reinitializes_when_client_closed(clean_psid_e
     fresh_client.close = AsyncMock()
 
     monkeypatch.setattr(
-        "src.thinking_client.ThinkingLevelGeminiClient",
+        "gemini_web_core.thinking_client.ThinkingLevelGeminiClient",
         lambda *args, **kwargs: fresh_client,
         raising=False,
     )
@@ -484,7 +484,7 @@ def test_client_manager_create_client_loads_extra_cookies(clean_psid_env, monkey
     """_create_client 在 extra_cookies 非空时加载 cookies 并调 prepare_browser_cookie_cache（lines 156-158）。"""
     fake_client = MagicMock()
     monkeypatch.setattr(
-        "src.thinking_client.ThinkingLevelGeminiClient", lambda *a, **k: fake_client, raising=False
+        "gemini_web_core.thinking_client.ThinkingLevelGeminiClient", lambda *a, **k: fake_client, raising=False
     )
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: {"__Secure-1PSID": "x"})
@@ -603,7 +603,7 @@ def test_prepare_cache_unlink_error_logged(isolated_tempdir, monkeypatch, caplog
 
     monkeypatch.setattr(Path, "unlink", raising_unlink)
 
-    with caplog.at_level(logging.DEBUG, logger="src.client_manager"):
+    with caplog.at_level(logging.DEBUG, logger="gemini_web_core.client_manager"):
         prepare_browser_cookie_cache(force=False)
     # unlink 失败，文件仍存在
     assert stale_file.exists()
@@ -642,7 +642,7 @@ def _synthetic_auth_client(statuses):
 
 def test_explicit_unauthenticated_refreshes_same_bound_browser_account_once(monkeypatch):
     from gemini_webapi.constants import AccountStatus
-    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager
     monkeypatch.setenv("GEMINI_PSID", "synthetic-bound")
     monkeypatch.setenv("GEMINI_PSIDTS", "old")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -670,7 +670,7 @@ def test_explicit_unauthenticated_refreshes_same_bound_browser_account_once(monk
 
 def test_unauthenticated_different_browser_account_fails_closed(monkeypatch):
     from gemini_webapi.constants import AccountStatus
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
     monkeypatch.setenv("GEMINI_PSID", "bound")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
@@ -691,7 +691,7 @@ def test_unauthenticated_different_browser_account_fails_closed(monkeypatch):
 
 def test_browser_refresh_rejected_status_remains_auth_failure(monkeypatch):
     from gemini_webapi.constants import AccountStatus
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
     monkeypatch.setenv("GEMINI_PSID", "bound")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
@@ -736,7 +736,7 @@ def test_previously_initialized_explicit_unauthenticated_is_not_returned(monkeyp
 def test_sdk_auth_error_refreshes_before_any_generation(monkeypatch):
     from gemini_webapi.constants import AccountStatus
     from gemini_webapi.exceptions import AuthError
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
     monkeypatch.setenv("GEMINI_PSID", "bound")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -762,7 +762,7 @@ def test_sdk_auth_error_refreshes_before_any_generation(monkeypatch):
 
 def test_auth_refresh_rejects_account_changed_during_browser_read(monkeypatch):
     from gemini_webapi.constants import AccountStatus
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
     monkeypatch.setenv("GEMINI_PSID", "bound")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -782,7 +782,7 @@ def test_auth_refresh_rejects_account_changed_during_browser_read(monkeypatch):
 
 
 def test_browser_autoload_retries_on_next_use_after_a_read_denial(monkeypatch):
-    from src.cookie_manager import BrowserCookieDiscovery, CookieManager
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager
 
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
     monkeypatch.setenv("GEMINI_BROWSER_COOKIE_PROFILE", "Default")
@@ -798,7 +798,7 @@ def test_browser_autoload_retries_on_next_use_after_a_read_denial(monkeypatch):
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: manager)
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
     client = MagicMock()
-    monkeypatch.setattr("src.thinking_client.ThinkingLevelGeminiClient", lambda *args, **kwargs: client)
+    monkeypatch.setattr("gemini_web_core.thinking_client.ThinkingLevelGeminiClient", lambda *args, **kwargs: client)
     monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda: None)
     mgr = ClientManager()
 
@@ -816,8 +816,8 @@ def test_browser_autoload_retries_on_next_use_after_a_read_denial(monkeypatch):
 
 
 def test_rate_limited_browser_discovery_is_debounced_without_binding_or_replacing_cookies(monkeypatch):
-    from src.cookie_manager import BrowserCookieDiscovery
-    from src.domain.results import classify_exception
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.domain.results import classify_exception
 
     monkeypatch.delenv("GEMINI_PSID", raising=False)
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -843,7 +843,7 @@ def test_rate_limited_browser_discovery_is_debounced_without_binding_or_replacin
 
 
 def test_browser_cookie_session_defaults_auto_refresh_off(monkeypatch):
-    from src.cookie_manager import CookieManager
+    from gemini_web_core.cookie_manager import CookieManager
 
     monkeypatch.delenv("GEMINI_AUTO_REFRESH", raising=False)
     monkeypatch.setenv("GEMINI_PSID", "synthetic-browser")
@@ -869,7 +869,7 @@ def test_browser_cookie_session_defaults_auto_refresh_off(monkeypatch):
 def test_sdk_429_retains_bound_credentials_and_does_not_refresh_during_cooldown(monkeypatch):
     from gemini_webapi.constants import AccountStatus
     from gemini_webapi.exceptions import TemporarilyBlockedError
-    from src.domain.results import classify_exception
+    from gemini_web_core.domain.results import classify_exception
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-bound")
     monkeypatch.setenv("GEMINI_PSIDTS", "synthetic-ts")
@@ -906,7 +906,7 @@ def test_sdk_429_retains_bound_credentials_and_does_not_refresh_during_cooldown(
 def test_browser_refresh_rate_limit_does_not_expire_or_clear_original_account(monkeypatch, throws):
     from gemini_webapi.constants import AccountStatus
     from gemini_webapi.exceptions import TemporarilyBlockedError
-    from src.cookie_manager import BrowserCookieDiscovery
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-bound")
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -930,7 +930,7 @@ def test_browser_refresh_rate_limit_does_not_expire_or_clear_original_account(mo
 
 
 def test_browser_cookie_session_forces_auto_refresh_off_even_when_env_true(monkeypatch):
-    from src.cookie_manager import CookieManager
+    from gemini_web_core.cookie_manager import CookieManager
 
     monkeypatch.setenv("GEMINI_AUTO_REFRESH", "true")
     monkeypatch.setenv("GEMINI_PSID", "synthetic-browser")
@@ -954,7 +954,7 @@ def test_browser_cookie_session_forces_auto_refresh_off_even_when_env_true(monke
 
 
 def test_initialize_breaks_deadlock_on_hung_client_init_timeout(monkeypatch):
-    from src import client_manager as cm_mod
+    from gemini_web_core import client_manager as cm_mod
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-timeout")
     monkeypatch.setenv("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "0.05")

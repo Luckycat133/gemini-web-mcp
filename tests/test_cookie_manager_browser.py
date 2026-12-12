@@ -34,7 +34,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.cookie_manager import BrowserCookieDiscovery, CookieManager, gemini_cookie_jar
+from gemini_web_core.cookie_manager import BrowserCookieDiscovery, CookieManager, gemini_cookie_jar
 
 
 @pytest.fixture(autouse=True)
@@ -908,7 +908,7 @@ def test_cookie_probe_retains_gemini_session_from_login_handoff_for_the_same_acc
         jar = gemini_cookie_jar(extra)
         assert jar.get("__Secure-1PSID", domain=".google.com") == "bound"
         assert jar.get("GOOGLE_ABUSE_EXEMPTION", domain=".google.com") == "synthetic-manual-verification"
-        from src.infrastructure.task_approval_browser import _cookie_parameters
+        from gemini_web_core.infrastructure.task_approval_browser import _cookie_parameters
         native = {cookie["name"]: cookie for cookie in _cookie_parameters(extra)}
         assert native["__Secure-1PSID"]["value"] == "bound"
         assert native["GOOGLE_ABUSE_EXEMPTION"]["value"] == "synthetic-manual-verification"
@@ -934,7 +934,7 @@ def test_cookie_probe_retains_gemini_session_from_login_handoff_for_the_same_acc
 def test_manual_verification_cookie_requires_original_google_root_scope_and_unexpired_value(
     monkeypatch, domain, path, expires, accepted,
 ):
-    import src.cookie_manager as cookie_module
+    import gemini_web_core.cookie_manager as cookie_module
 
     monkeypatch.setattr(cookie_module.time, "time", lambda: 1000)
     cookie = SimpleNamespace(name="GOOGLE_ABUSE_EXEMPTION", value="synthetic-manual-verification", domain=domain,

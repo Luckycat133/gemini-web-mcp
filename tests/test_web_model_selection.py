@@ -9,8 +9,8 @@ from gemini_webapi.constants import AccountStatus, MODEL_HEADER_KEY, Model
 from gemini_webapi.types import AvailableModel, Candidate, ModelOutput
 import pytest
 
-from src.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
-from src.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, _web_request
+from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, _web_request
 
 
 @pytest.fixture(autouse=True)
@@ -141,8 +141,8 @@ def test_auto_keeps_its_own_descriptor_and_disables_selectable_thinking(monkeypa
 
 @pytest.mark.parametrize("explicit", ["hydrogen", "56fdd199312815e2", "日常帮助"])
 def test_explicit_hydrogen_is_not_replaced_after_compatibility_flash_quota_exhaustion(monkeypatch, explicit):
-    from src.infrastructure.account_identity import current_account_key
-    from src.infrastructure.model_policy_store import ModelPolicyStore
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.model_policy_store import ModelPolicyStore
 
     client = discovered_client()
     client._model_registry["synthetic-lite"] = AvailableModel(

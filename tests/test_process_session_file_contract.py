@@ -11,8 +11,8 @@ upload or attachment identity.
 
 import pytest
 
-from src.infrastructure.rpc_contracts import process_session_file_attachment
-from src.infrastructure.webchannel import parse_protobuf
+from gemini_web_core.infrastructure.rpc_contracts import process_session_file_attachment
+from gemini_web_core.infrastructure.webchannel import parse_protobuf
 
 
 _REFERENCE = "/contrib_service/f"

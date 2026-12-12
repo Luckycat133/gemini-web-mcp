@@ -1,6 +1,6 @@
 """Typed domain contracts shared by services and MCP adapters."""
 
-from .artifacts import (
+from gemini_web_core.domain.artifacts import (
     Artifact,
     ArtifactKind,
     ArtifactResultData,
@@ -8,7 +8,7 @@ from .artifacts import (
     ArtifactVerification,
     ArtifactVerificationStatus,
 )
-from .conversations import (
+from gemini_web_core.domain.conversations import (
     CleanupObservation,
     CleanupState,
     ConversationLifecycleMetadata,
@@ -19,8 +19,8 @@ from .conversations import (
     cleanup_observation_for_policy,
     is_valid_remote_chat_id,
 )
-from .operations import LongOperationData
-from .results import (
+from gemini_web_core.domain.operations import LongOperationData
+from gemini_web_core.domain.results import (
     DomainError,
     DomainErrorCode,
     DomainResult,

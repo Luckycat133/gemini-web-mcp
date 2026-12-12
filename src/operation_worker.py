@@ -12,8 +12,8 @@ import sys
 import time
 from typing import Any
 
-from .infrastructure.account_identity import current_account_key, operation_account_matches
-from .infrastructure.operation_store import OperationRecord, OperationStore
+from gemini_web_core.infrastructure.account_identity import current_account_key, operation_account_matches
+from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore
 from .services.media_cleanup import has_verified_owned_cleanup, reconcile_owned_media_cleanup
 
 _MEDIA_RATE_LIMIT_BACKOFF_SECONDS = 5 * 60
@@ -49,7 +49,7 @@ async def _heartbeat(store: OperationStore, operation_id: str, token: str) -> No
 async def _wait_for_media_cleanup(store: OperationStore, operation_id: str, token: str,
                                   *, observation_seconds: float, poll_seconds: float) -> None:
     """Keep explicit delays and cleanup retries alive after the submitting client exits."""
-    from .client_wrapper import _cleanup_manager, _drain_due_cleanup
+    from gemini_web_core.client_wrapper import _cleanup_manager, _drain_due_cleanup
 
     started = time.monotonic()
     while store.is_worker_owner(operation_id, token) and time.monotonic() - started < observation_seconds:
@@ -70,11 +70,11 @@ async def _wait_for_media_cleanup(store: OperationStore, operation_id: str, toke
 
 
 async def _research(request: dict[str, Any], operation_id: str, token: str, *, resume: bool) -> None:
-    from .client_wrapper import (
+    from gemini_web_core.client_wrapper import (
         cleanup_due_remote_chats, finalize_remote_chat_cleanup, get_gemini_client,
         initialize_client, schedule_remote_chat_cleanup,
     )
-    from .constants import resolve_model_name
+    from gemini_web_core.constants import resolve_model_name
     from .services.research import ResearchRequest, ResearchService, ResearchServiceDependencies
 
     if resume:
@@ -116,10 +116,10 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             os.environ["GEMINI_PSID"] = cookies["__Secure-1PSID"]
             if cookies.get("__Secure-1PSIDTS"):
                 os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
-        from .client_wrapper import init_startup_infrastructure
+        from gemini_web_core.client_wrapper import init_startup_infrastructure
         init_startup_infrastructure()
         if isinstance(cookies, dict) and cookies.get("__Secure-1PSID"):
-            from .cookie_manager import get_cookie_manager
+            from gemini_web_core.cookie_manager import get_cookie_manager
             get_cookie_manager().update_cookie(
                 cookies["__Secure-1PSID"], cookies.get("__Secure-1PSIDTS", ""),
                 extra_cookies=cookies,
@@ -153,7 +153,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if record.state in {"completed", "failed"} and record.cleanup_protected:
                     # Save the full verified answer and release cleanup without
                     # requiring a caller to request the result first.
-                    from .client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
+                    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
                     from .services.operations import OperationService
                     await OperationService(store, get_gemini_client, initialize_client,
                                            finalize_remote_chat_cleanup).get_result(operation_id)
@@ -175,7 +175,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             if kind != "research_observe":
                 await _research(payload.get("request", {}), operation_id, token, resume=kind == "research_resume")
             payload.pop("request", None)
-            from .client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
+            from gemini_web_core.client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
             from .services.operations import OperationService
             reader = OperationService(store, get_gemini_client, initialize_client,
                                       finalize_remote_chat_cleanup, worker_token=token)
@@ -232,7 +232,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                     break
             if record.state == "completed":
                 if not record.retain_chat and record.cleanup_state not in {"completed", "already_completed"}:
-                    from .client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
+                    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client, finalize_remote_chat_cleanup
                     from .services.operations import OperationService
                     await OperationService(store, get_gemini_client, initialize_client,
                                            finalize_remote_chat_cleanup).get_result(operation_id)
@@ -320,7 +320,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
             cleanup_uncertain = True
         # Only due, unprotected cleanup is eligible. Active operations remain protected.
         try:
-            from .client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
+            from gemini_web_core.client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
             try:
                 if (not cleanup_uncertain and not reconciled_media_cleanup
                         and pending_error is None and finalization_cancelled is None):
@@ -357,10 +357,10 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
 def main() -> None:
     logging.disable(logging.CRITICAL)
     try:
-        from .sdk_auth_logging import suppress_sdk_auth_logs
+        from gemini_web_core.sdk_auth_logging import suppress_sdk_auth_logs
         suppress_sdk_auth_logs()
         payload = json.load(sys.stdin)
-        from .client_manager import isolated_worker_cookie_cache
+        from gemini_web_core.client_manager import isolated_worker_cookie_cache
         with isolated_worker_cookie_cache():
             asyncio.run(run_worker(payload))
     except Exception:

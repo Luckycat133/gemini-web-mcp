@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 from src.adapters.mcp_sdk import MCPServer
 from src.domain import Artifact, ArtifactKind, ArtifactState, DomainResult, LongOperationData, OperationState
-from src.domain.operations import OperationReadData
+from gemini_web_core.domain.operations import OperationReadData
 from src.services import background
 from src.services import operations
 from src.tools import media, research
@@ -83,7 +83,7 @@ def test_research_surfaces_default_background_and_status_action(monkeypatch):
 def test_research_worker_requires_claimed_token_before_start(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-test-account")
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services.research import ResearchRequest, ResearchService, ResearchServiceDependencies
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite"))

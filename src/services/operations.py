@@ -9,20 +9,20 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
-from ..domain.artifacts import ArtifactState
-from ..domain.conversations import CleanupObservation, CleanupState
-from ..domain.operations import InlineReportArtifact, OperationReadData, operation_failure_code
-from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
-from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.operation_store import RETENTION_SECONDS, OperationRecord, OperationStore
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.domain.artifacts import ArtifactState
+from gemini_web_core.domain.conversations import CleanupObservation, CleanupState
+from gemini_web_core.domain.operations import InlineReportArtifact, OperationReadData, operation_failure_code
+from gemini_web_core.domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationRecord, OperationStore
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from .media_cleanup import has_verified_owned_cleanup
 from .media_storage import read_verified_media_artifacts
 from .research_result_storage import (
     RESEARCH_OPERATIONS, RESEARCH_REPORT_PREVIEW_CHARS, ResearchResultUnavailable, load_research_result, save_research_result,
 )
-from .deadlines import await_before_deadline
+from gemini_web_core.services.deadlines import await_before_deadline
 
 logger = logging.getLogger(__name__)
 MAX_RESULT_WAIT_SECONDS = 300
@@ -556,7 +556,7 @@ def _operation_read_result(data: OperationReadData, *, warnings: tuple[DomainWar
         details: dict[str, Any] = {}
         if code == DomainErrorCode.RATE_LIMITED or data.error_code in {"RATE_LIMITED", "UPSTREAM_LIMIT_EXCEEDED"}:
             try:
-                from .resilience import format_rate_limit_guidance, resolve_rate_limit_reset
+                from gemini_web_core.services.resilience import format_rate_limit_guidance, resolve_rate_limit_reset
 
                 reset_info = resolve_rate_limit_reset()
                 details.update({k: v for k, v in reset_info.items() if v is not None})

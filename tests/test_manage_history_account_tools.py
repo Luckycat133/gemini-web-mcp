@@ -42,8 +42,8 @@ from src.adapters.mcp_sdk import MCPServer
 import pytest
 
 from src.services import notebooks as notebooks_service
-from src.infrastructure.rpc_parsers import RPCEnvelope
-from src.services import history as history_service
+from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope
+from gemini_web_core.services import history as history_service
 
 import src.tools.manage as manage_tools
 

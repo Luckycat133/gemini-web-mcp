@@ -8,7 +8,7 @@ from typing import Optional
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import attach_domain_result, domain_error_boundary, domain_failure_text, domain_text
-from ..client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
     finalize_remote_chat_cleanup_from_response,
@@ -22,7 +22,7 @@ from ..client_wrapper import (
     send_session_message,
     send_session_message_stream,
 )
-from ..constants import describe_model_name, resolve_model_name
+from gemini_web_core.constants import describe_model_name, resolve_model_name
 from ..domain import DomainErrorCode, DomainResult
 from ..services import (
     ChatRequest,

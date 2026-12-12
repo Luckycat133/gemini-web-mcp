@@ -12,7 +12,8 @@ from mcp import Client
 
 from src.domain import DomainErrorCode, DomainResult, LongOperationData, OperationState
 from src.onboarding import domain_result_from_call
-from src.services import ChatOperationData, background, resilience
+from gemini_web_core.services import resilience
+from src.services import ChatOperationData, background
 from src.surfaces import assist, function
 from src.tools import operations, task_generation
 
@@ -100,7 +101,7 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 def test_elapsed_observation_is_not_a_tool_error(monkeypatch, mode):
-    from src.domain.operations import OperationReadData
+    from gemini_web_core.domain.operations import OperationReadData
 
     response = DomainResult.success(OperationReadData(
         HANDLE, "gemini_generate_video", OperationState.PARTIAL, True, False,
@@ -191,8 +192,8 @@ def test_rate_limit_recovery_is_structured_and_never_resubmits(monkeypatch, raw,
     error.response = SimpleNamespace(status_code=429, headers={"Retry-After": raw})
     fetch = AsyncMock(side_effect=error)
     monkeypatch.setattr(function, "fetch_initialized_quota_summary", fetch)
-    monkeypatch.setattr("src.client_wrapper.get_gemini_client", lambda: SimpleNamespace(quotas={}))
-    monkeypatch.setattr("src.infrastructure.account_identity.current_account_key", lambda: None)
+    monkeypatch.setattr("gemini_web_core.client_wrapper.get_gemini_client", lambda: SimpleNamespace(quotas={}))
+    monkeypatch.setattr("gemini_web_core.infrastructure.account_identity.current_account_key", lambda: None)
 
     async def run():
         async with Client(function.mcp, mode="auto", cache=None) as client:

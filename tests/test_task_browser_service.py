@@ -13,7 +13,7 @@ from PIL import Image
 import pytest
 
 from src.domain import DomainErrorCode
-from src.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from src.infrastructure.browser_action_store import BrowserActionStore
 from src.services.task_browser import TaskBrowserDependencies, TaskBrowserService
 

@@ -27,7 +27,7 @@ from .chat import (
     SessionMessageRequest,
     StartSessionRequest,
 )
-from .lifecycle import ConversationLifecycleService, LifecycleResetAllData
+from gemini_web_core.services.lifecycle import ConversationLifecycleService, LifecycleResetAllData
 from .research import (
     RESEARCH_CLEANUP_SOURCE,
     ResearchRequest,
@@ -43,7 +43,7 @@ from .search import (
     SearchService,
     observed_sources_from_response,
 )
-from .streams import StreamTextAccumulator
+from gemini_web_core.services.streams import StreamTextAccumulator
 from .understanding import (
     MAX_UNDERSTAND_INPUTS,
     UnderstandImageRequest,

@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import client_wrapper
+from gemini_web_core import client_wrapper
 from src.adapters.mcp_sdk import MCPServer
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.cleanup_store import CleanupStore
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 import src.skill_server as skill_server
 import src.tools.manage as manage_tools
 

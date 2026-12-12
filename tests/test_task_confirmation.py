@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from src.infrastructure.task_confirmation import parse_confirmation_replies
+from gemini_web_core.infrastructure.task_confirmation import parse_confirmation_replies
 
 
 def _button(label='Allow', prompt='synthetic-allow'):
@@ -111,7 +111,7 @@ def test_disabled_native_button_is_not_an_executable_option_and_empty_override_u
 
 
 def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
-    from src.infrastructure.task_confirmation import native_confirmation_card, select_auto_approve_option
+    from gemini_web_core.infrastructure.task_confirmation import native_confirmation_card, select_auto_approve_option
 
     def _btn9(label, clicked):
         return [label, [None, None, None, label], None, None, None, None, None, None, None, clicked]

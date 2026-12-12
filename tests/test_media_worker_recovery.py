@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import client_wrapper, operation_worker
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core import client_wrapper
+from src import operation_worker
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services import media_jobs
 
 
@@ -113,7 +114,7 @@ def test_worker_rechecks_budget_identity_and_lease_before_throttled_read(observe
 
 
 def _verified_cleanup(observer, monkeypatch, tmp_path, *, completed=True):
-    from src.infrastructure.cleanup_store import CleanupStore
+    from gemini_web_core.infrastructure.cleanup_store import CleanupStore
 
     store, *_ = observer
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", str(tmp_path / "cleanup.sqlite"))

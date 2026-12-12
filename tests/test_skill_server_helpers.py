@@ -41,7 +41,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import src.skill_server as skill_server
-from src.session_manager import SessionService
+from gemini_web_core.session_manager import SessionService
 from src.skill_server import (
     PromptManager,
     _account_features,

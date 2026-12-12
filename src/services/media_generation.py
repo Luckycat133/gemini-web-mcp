@@ -9,8 +9,8 @@ from typing import Any, Callable, Literal, TypedDict
 
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
 from .artifacts import response_chat_id
-from .cleanup_scope import observe_cleanup_frames
-from .model_policy import model_policy_scope
+from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
+from gemini_web_core.services.model_policy import model_policy_scope
 
 IN_PROGRESS_CLEANUP_SECONDS = 1800
 MusicDuration = Literal["short", "standard"]

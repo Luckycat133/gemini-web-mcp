@@ -122,7 +122,7 @@ async def execute_canary(
         try:
             # Importing the account lifecycle is intentionally delayed until all
             # three opt-in controls have passed.
-            from src.client_wrapper import get_gemini_client, initialize_client
+            from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 
             client = get_gemini_client()
             await initialize_client()
@@ -162,7 +162,7 @@ async def execute_canary(
     finally:
         if client is not None:
             try:
-                from src.client_wrapper import reset_client_async
+                from gemini_web_core.client_wrapper import reset_client_async
 
                 await reset_client_async()
             except Exception:

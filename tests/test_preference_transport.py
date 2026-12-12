@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain.preferences import PermissionRecord
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
 from src.services import preference_transport as transport
 
 

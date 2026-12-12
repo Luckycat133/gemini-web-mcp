@@ -17,10 +17,10 @@ from ..domain import (
     OperationState,
     result_from_exception,
 )
-from ..infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
+from gemini_web_core.infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
 from .artifacts import observed_backend_from_response
 from .chat import ChatRequest, ChatService
-from .model_policy import ModelSelection
+from gemini_web_core.services.model_policy import ModelSelection
 
 logger = logging.getLogger(__name__)
 

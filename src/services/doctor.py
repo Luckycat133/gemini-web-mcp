@@ -7,7 +7,7 @@ import shutil
 import sys
 from typing import Any, Callable, Literal
 
-from ..client_wrapper import get_cookie_status, list_browser_cookie_profiles
+from gemini_web_core.client_wrapper import get_cookie_status, list_browser_cookie_profiles
 from .manifest import _current_enabled_manifest_groups, tool_manifest_payload
 
 

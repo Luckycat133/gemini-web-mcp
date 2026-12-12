@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..constants import is_generation_failure_reply
+from gemini_web_core.constants import is_generation_failure_reply
 from ..domain import (
     CleanupObservation,
     CleanupState,
@@ -27,17 +27,17 @@ from ..domain import (
     OperationState,
     result_from_exception,
 )
-from ..domain.operations import OperationReadData, operation_failure_code
-from ..domain.web_tasks import TASK_STATUS_FAILED, TASK_STATUS_INPUT_REQUIRED
-from ..infrastructure.account_identity import operation_account_matches
-from ..infrastructure.operation_store import RETENTION_SECONDS
+from gemini_web_core.domain.operations import OperationReadData, operation_failure_code
+from gemini_web_core.domain.web_tasks import TASK_STATUS_FAILED, TASK_STATUS_INPUT_REQUIRED
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS
 from ..services.artifacts import response_chat_id
-from ..services.cleanup_scope import observe_cleanup_frames
-from ..services.deadlines import await_before_deadline
-from ..services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
+from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
+from gemini_web_core.services.deadlines import await_before_deadline
+from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
 from ..services.notebooklm import resolve_notebook_context
-from ..services.web_context_transport import fetch_task_metadata, fetch_workflow_turn, refresh_task_schedule_guard
-from ..services.web_context_transport import fetch_task_file_cards
+from gemini_web_core.services.web_context_transport import fetch_task_metadata, fetch_workflow_turn, refresh_task_schedule_guard
+from gemini_web_core.services.web_context_transport import fetch_task_file_cards
 from .task_result_storage import TaskResultUnavailable, load_task_files, load_task_result, save_task_result
 from .task_file_artifacts import save_task_file
 from .task_inputs import auto_approve_task_input, task_auto_approve_enabled
@@ -214,7 +214,7 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
     The request dict is never persisted. Max one generate_content call is made;
     recovery reads Task metadata only and never generates.
     """
-    from ..client_wrapper import (
+    from gemini_web_core.client_wrapper import (
         get_gemini_client, initialize_client, schedule_remote_chat_cleanup_from_response,
     )
 
@@ -407,7 +407,7 @@ async def recover_task_job(record: Any, *, store: Any, worker_token: str) -> Non
     if not cid or not rid:
         _task_unknown(store, record.operation_id, worker_token, phase="task_identity_incomplete")
         return
-    from ..client_wrapper import get_gemini_client, initialize_client
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 
     try:
         await await_before_deadline(initialize_client(), timeout=TASK_INIT_TIMEOUT_SECONDS)

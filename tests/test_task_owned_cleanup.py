@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupState
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.rpc_contracts import get_contract
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 
 
 CID = "c_task_fixture"
@@ -178,7 +178,7 @@ def test_lost_lease_during_schedule_preflight_prevents_native_delete(owned):
 def test_new_schedule_observed_at_dispatch_defers_native_delete(owned, monkeypatch):
     account = register(owned)
     schedules = AsyncMock(return_value=["synthetic-schedule"])
-    monkeypatch.setattr("src.services.web_context_transport.refresh_task_schedule_guard", schedules)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.refresh_task_schedule_guard", schedules)
     client = Client(goal=CID)
     result = asyncio.run(owned.delete_chat_result(CID, client=client))
     assert result.state is CleanupState.PENDING and not client.mutations

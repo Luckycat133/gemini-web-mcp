@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.constants import NATIVE_MEDIA_BROWSER_BACKEND
-from src.domain.artifacts import Artifact, ArtifactKind, ArtifactState
-from src.infrastructure.account_identity import current_account_keys
-from src.infrastructure.cleanup_store import CleanupStore
-from src.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.constants import NATIVE_MEDIA_BROWSER_BACKEND
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState
+from gemini_web_core.infrastructure.account_identity import current_account_keys
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.operation_store import OperationStore, RETENTION_SECONDS
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services import background
 from src.services.media_cleanup import has_verified_owned_cleanup, reconcile_owned_media_cleanup
 from src.services.operations import OperationService

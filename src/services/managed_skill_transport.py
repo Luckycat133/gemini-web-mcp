@@ -7,10 +7,10 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import _extract_parts, parse_contract_body, parse_rpc_envelope
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import _extract_parts, parse_contract_body, parse_rpc_envelope
+from gemini_web_core.services.deadlines import await_before_deadline
 
 
 _SKILL_PUSH_UPLOAD = "https://push.clients6.google.com/upload/"

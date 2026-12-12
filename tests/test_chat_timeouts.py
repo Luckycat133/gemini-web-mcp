@@ -11,7 +11,7 @@ from gemini_webapi.exceptions import APIError
 
 from src.domain import CleanupObservation, CleanupState
 from src.services import ChatRequest, ChatService, ChatServiceDependencies
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -107,7 +107,7 @@ def test_generation_does_not_change_transport_limits_for_cleanup(stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_explicit_cancellation_handles_late_result_despite_heartbeats(stream):
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     scheduled = []
     async def run():
@@ -175,7 +175,7 @@ def test_explicit_cancellation_handles_late_result_despite_heartbeats(stream):
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("failure", [False, True])
 def test_session_send_disables_generation_timeout(stream, failure):
-    from src.session_manager import SessionData, SessionOperationResult
+    from gemini_web_core.session_manager import SessionData, SessionOperationResult
     from src.services.chat import SessionMessageRequest
 
     client = SimpleNamespace(timeout=30, watchdog_timeout=40)
@@ -213,7 +213,7 @@ def test_session_send_disables_generation_timeout(stream, failure):
 @pytest.mark.parametrize("stream", [False, True])
 def test_real_sdk_session_waits_past_old_watchdog_and_never_replays(monkeypatch, stream):
     from src.services.chat import SessionMessageRequest
-    from src.session_manager import SessionService
+    from gemini_web_core.session_manager import SessionService
 
     inner = json.dumps([None, ["c_session", "r_session"]], separators=(",", ":"))
     frame = json.dumps([[None, None, inner]], separators=(",", ":"))
@@ -267,7 +267,7 @@ def test_real_sdk_session_waits_past_old_watchdog_and_never_replays(monkeypatch,
         account_key_provider=lambda: "synthetic-account",
     ))
     recovery = AsyncMock(return_value=None)
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", recovery)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", recovery)
     result = asyncio.run((service.send_session_stream if stream else service.send_session)(
         SessionMessageRequest(session_id="sess_test", message="synthetic")))
     assert not result.ok and result.meta.verification_status == "session_reply_unverified"
@@ -279,20 +279,20 @@ def test_real_sdk_session_waits_past_old_watchdog_and_never_replays(monkeypatch,
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_cancelled_session_keeps_late_send_protected_until_exact_recovery(monkeypatch, tmp_path, stream):
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
     from src.services.chat import SessionMessageRequest
-    from src.services.cleanup_scope import observe_upstream_identity
-    from src.session_manager import SessionService, session_cleanup_protected
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.session_manager import SessionService, session_cleanup_protected
 
     client = SimpleNamespace(timeout=0.01, watchdog_timeout=0.01)
     owner = "synthetic-account"
     cleanup = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3", account_key_provider=lambda: owner)
     delete = AsyncMock()
-    monkeypatch.setattr("src.services.history.delete_chat_result", delete)
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", delete)
     recovery = AsyncMock(return_value={
         "chat_id": "c_session", "rid": "r_new", "rcid": "rc_new", "completed": True, "text": "verified exact reply",
     })
-    monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", recovery)
+    monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", recovery)
 
     async def run():
         release = asyncio.Event()
@@ -371,8 +371,8 @@ def test_cancelled_session_keeps_late_send_protected_until_exact_recovery(monkey
 
 def test_automatic_session_readback_recovers_the_original_turn_after_upstream_error(monkeypatch):
     from src.services.chat import SessionMessageRequest
-    from src.services.cleanup_scope import observe_upstream_identity
-    from src.session_manager import SessionData, SessionOperationResult
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.session_manager import SessionData, SessionOperationResult
 
     client = SimpleNamespace(timeout=0.01, watchdog_timeout=0.01)
     state = SessionData(session=SimpleNamespace(geminiclient=client, metadata=[]),
@@ -396,7 +396,7 @@ def test_automatic_session_readback_recovers_the_original_turn_after_upstream_er
 
     async def run():
         recovery = AsyncMock(return_value=response)
-        monkeypatch.setattr("src.services.web_context_transport.fetch_workflow_turn", recovery)
+        monkeypatch.setattr("gemini_web_core.services.web_context_transport.fetch_workflow_turn", recovery)
         result = await service.send_session(SessionMessageRequest(session_id="sess_test", message="original"))
         assert result.ok and result.data.response.text == "verified exact reply"
         assert state.pending_turn is None

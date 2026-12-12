@@ -6,7 +6,7 @@ from pathlib import Path
 from curl_cffi.requests import Cookies
 from loguru import logger
 
-from src.sdk_auth_logging import suppress_sdk_auth_logs
+from gemini_web_core.sdk_auth_logging import suppress_sdk_auth_logs
 
 
 def test_sdk_cache_cleanup_and_read_errors_do_not_expose_paths(monkeypatch, tmp_path):

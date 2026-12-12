@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services.research_reports import resolve_research_report
 from src.services.research_result_storage import save_research_result
 from src.services.task_result_storage import save_task_result

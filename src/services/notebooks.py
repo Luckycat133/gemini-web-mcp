@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import (
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import (
     extract_rpc_bodies,
     parse_contract_body,
     parse_conversation_metadata,
@@ -14,7 +14,7 @@ from ..infrastructure.rpc_parsers import (
     parse_notebook_category,
     parse_rpc_envelope,
 )
-from .history import clamp_int
+from gemini_web_core.services.history import clamp_int
 
 
 class NotebookChatReadError(RuntimeError):

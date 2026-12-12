@@ -14,10 +14,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from src.domain import ArtifactKind, ArtifactState, CleanupState
-from src.domain.artifacts import Artifact
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src import client_wrapper
+from gemini_web_core.domain.artifacts import Artifact
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core import client_wrapper
 from src.services import media_generation, media_jobs
 
 
@@ -289,7 +289,7 @@ def test_operation_store_uses_wal_mode_on_disk_db(tmp_path, monkeypatch):
         timeouts.append(kwargs.get("timeout"))
         return real_connect(path, *args, **kwargs)
 
-    monkeypatch.setattr("src.infrastructure.operation_store.sqlite3.connect", capturing_connect)
+    monkeypatch.setattr("gemini_web_core.infrastructure.operation_store.sqlite3.connect", capturing_connect)
     store = OperationStore(tmp_path / "operations.sqlite")
     store.create("op_wal", "gemini_research")
     assert 30.0 in timeouts, timeouts

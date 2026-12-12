@@ -11,7 +11,7 @@ from typing import Literal
 
 from . import __version__
 from .adapters import MCPServer, TextContent, domain_error_boundary, domain_text
-from .client_wrapper import (
+from gemini_web_core.client_wrapper import (
     get_cookie_from_browser,
     get_cookie_status,
     init_startup_infrastructure,

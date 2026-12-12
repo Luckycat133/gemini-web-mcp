@@ -10,7 +10,7 @@ from PIL import Image
 
 from src.adapters.mcp_sdk import MCPServer
 from src.domain import DomainErrorCode, DomainResult
-from src.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from src.domain.task_browser import TaskBrowserObservation
 from src.onboarding import domain_result_from_call
 from src.tools import task_browser

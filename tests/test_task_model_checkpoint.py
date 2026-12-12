@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.operation_store import OperationStore
-from src.services.model_policy import ModelSelection
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.services.model_policy import ModelSelection
 from src.services.task_jobs import _LostTaskLease, _checkpoint_task
 
 
@@ -86,7 +86,7 @@ def test_legacy_task_checkpoint_without_selection_adds_no_new_keyword():
 
 
 def test_task_worker_passes_the_observed_selector_into_exact_turn_recovery(store, monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     from src.services import task_jobs
 
     store.create_or_get("task", "gemini_run_task", requested_model="flash", thinking_level="standard")

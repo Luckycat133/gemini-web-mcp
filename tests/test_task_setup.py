@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from src.infrastructure.rpc_parsers import parse_workflow_turn
-from src.infrastructure.task_setup import parse_app_setup_card
+from gemini_web_core.infrastructure.rpc_parsers import parse_workflow_turn
+from gemini_web_core.infrastructure.task_setup import parse_app_setup_card
 
 
 def _candidate():

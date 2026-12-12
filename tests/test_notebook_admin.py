@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import OperationState
-from src.infrastructure.notebook_admin import NOTEBOOK_FILE_MAX_BYTES, parse_created, parse_project, request, source_create_payload
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.infrastructure.notebook_admin import NOTEBOOK_FILE_MAX_BYTES, parse_created, parse_project, request, source_create_payload
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
 from src.services.notebook_admin import NotebookAdminDependencies, NotebookAdminService
 
 
@@ -450,7 +450,7 @@ def test_account_change_during_catalog_prevents_read_and_scrubs_response():
 
 
 def test_unauthenticated_initialization_stops_notebook_reads_and_mutations():
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
     initializer = AsyncMock(side_effect=ClientAuthenticationRequired("synthetic"))
     request, projects = AsyncMock(), AsyncMock()
     service = NotebookAdminService(NotebookAdminDependencies(

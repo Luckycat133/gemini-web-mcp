@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src import operation_worker
-from src.infrastructure.operation_store import OperationRecord
+from gemini_web_core.infrastructure.operation_store import OperationRecord
 
 
 class _Store:
@@ -51,7 +51,7 @@ class _Store:
 
 @pytest.fixture
 def environment(monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     from src.services import media_jobs
 
     drain, reset = AsyncMock(), AsyncMock()

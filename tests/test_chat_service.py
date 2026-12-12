@@ -22,8 +22,8 @@ from src.services import (
     SessionMessageRequest,
     StartSessionRequest,
 )
-from src.session_manager import SessionService
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.session_manager import SessionService
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services import ConversationLifecycleService
 
 
@@ -865,7 +865,7 @@ def test_chat_tool_argument_schemas_remain_compatible():
 @pytest.mark.parametrize("failure", [ConnectionError, asyncio.CancelledError])
 def test_sdk_metadata_observed_before_first_output_survives_rollback(monkeypatch, failure):
     from gemini_webapi import GeminiClient
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     async def fake_generate(self, *args, **kwargs):
         chat = kwargs["chat"]
@@ -900,7 +900,7 @@ def test_failed_early_cleanup_is_not_reported_as_success():
 
 
 def test_session_first_turn_cancellation_records_cid_with_active_hold():
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     service, _, events, sessions = _make_service()
     session = SimpleNamespace(cid="")
@@ -925,8 +925,8 @@ def _synthetic_chat_account(monkeypatch):
 
 
 def test_late_oneshot_cid_is_registered_to_original_account_after_switch(monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     service, client, events, _ = _make_service()
     owner = current_account_key()
@@ -962,9 +962,9 @@ def test_session_account_switch_refuses_send_before_policy_changes(monkeypatch):
 
 
 def test_session_late_cid_after_account_switch_uses_original_account(monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
-    from src.services.cleanup_scope import observe_upstream_identity
-    from src.session_manager import SessionOperationResult
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.session_manager import SessionOperationResult
 
     service, _, events, sessions = _make_service()
     session = SimpleNamespace(cid="")
@@ -986,7 +986,7 @@ def test_session_late_cid_after_account_switch_uses_original_account(monkeypatch
 
 
 def test_account_change_while_finalizer_awaits_never_reports_cleanup_complete(monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     service, _, _, _ = _make_service()
     owner = current_account_key()
@@ -1001,9 +1001,9 @@ def test_account_change_while_finalizer_awaits_never_reports_cleanup_complete(mo
 
 
 def test_late_cid_is_persisted_in_original_account_cleanup_store(monkeypatch, tmp_path):
-    from src import client_wrapper
-    from src.infrastructure.account_identity import current_account_key
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     service, client, _, _ = _make_service()
     owner = current_account_key()
@@ -1051,7 +1051,7 @@ def test_expired_cookie_refresh_replays_only_before_commit_and_for_same_account(
 
     client.generate_content_stream = interrupted
     refresh_mock = AsyncMock(side_effect=refresh)
-    monkeypatch.setattr("src.services.resilience.try_auto_refresh_auth", refresh_mock)
+    monkeypatch.setattr("gemini_web_core.services.resilience.try_auto_refresh_auth", refresh_mock)
     result = asyncio.run(service.generate_stream(ChatRequest(message="synthetic")))
     refresh_mock.assert_awaited_once()
     if switch_account:

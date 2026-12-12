@@ -6,9 +6,9 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning
-from ..domain.web_tasks import WebTaskDeleteData
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.operation_store import OperationStore
+from gemini_web_core.domain.web_tasks import WebTaskDeleteData
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
 
 
 def _scrub(result: DomainResult[Any]) -> DomainResult[Any]:

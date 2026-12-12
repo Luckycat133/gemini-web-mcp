@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.adapters.mcp_sdk import MCPServer
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.task_approval_browser import _MAC_CHROME, _run_browser
-from src.services import web_task_approvals as approvals
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.task_approval_browser import _MAC_CHROME, _run_browser
+from gemini_web_core.services import web_task_approvals as approvals
 from src.services.task_progress import TaskProgressService
 from src.tools import web_tasks
 
@@ -132,7 +132,7 @@ def test_unverified_browser_send_does_not_replay(watcher, monkeypatch):
 
 def _enable_delete(monkeypatch, *, title=_FIXTURE_TITLE):
     monkeypatch.setenv(_RULE_ENV, json.dumps([{"task_id": "c_fixture", "title": title}]))
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
 
 
 def test_authorized_delete_uses_the_original_browser_card_once(watcher, monkeypatch):
@@ -214,7 +214,7 @@ def test_background_watcher_automatically_clicks_a_native_card_in_chrome(watcher
 def test_delete_rule_does_not_open_chrome_with_another_accounts_cookies(watcher, monkeypatch):
     run, client, store = watcher
     _enable_delete(monkeypatch)
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": "other-account"})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": "other-account"})
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(return_value=_turn(kind="delete")))
     open_browser = AsyncMock()
     monkeypatch.setattr(approvals, "run_task_approval_browser", open_browser)
@@ -297,7 +297,7 @@ def test_owned_delete_card_shares_a_single_claim_with_manual_reply(watcher, firs
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_web_watcher_is_started_and_stopped_by_server_lifespan(watcher, monkeypatch, enabled):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     from src.services import background
 
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", str(enabled).lower())
@@ -500,9 +500,9 @@ def test_web_watcher_always_scans_page_one_and_caps_completed_parent_scans(tmp_p
 
 
 def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(tmp_path, monkeypatch):
-    from src import client_wrapper
-    from src.client_manager import ClientRateLimited
-    from src.services.web_context_transport import WebContextUnavailable
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientRateLimited
+    from gemini_web_core.services.web_context_transport import WebContextUnavailable
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -565,7 +565,7 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
 
 def test_recover_client_connection_preserves_sessions_and_refreshes_browser_cookies(monkeypatch):
     import os
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
     monkeypatch.setenv("GEMINI_PSID", "stale_psid")
@@ -604,7 +604,7 @@ def test_ensure_browser_cookie_falls_back_to_stale_cache_on_tcc_access_denied(tm
     import json
     import os
     import time
-    from src import client_manager
+    from gemini_web_core import client_manager
 
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("GEMINI_PSID", raising=False)
@@ -643,7 +643,7 @@ def test_ensure_browser_cookie_falls_back_to_stale_cache_on_tcc_access_denied(tm
 
 
 def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -678,7 +678,7 @@ def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
 
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
     monkeypatch.setattr(approvals, "run_task_approval_browser", fake_browser)
-    monkeypatch.setattr("src.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
 
     store = OperationStore(tmp_path / "operations.sqlite3")
     owner = current_account_key()
@@ -837,7 +837,7 @@ def test_local_machine_card_does_not_click_or_claim_without_paired_deny_button(t
     monkeypatch.setattr(approvals, "_run_cua_tool", fake_cua)
 
     store = OperationStore(tmp_path / "operations.sqlite3")
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     owner = current_account_key()
     assert owner
     result = asyncio.run(approvals._approve_mac_gemini_app_card(SimpleNamespace(), store, owner, card))
@@ -848,7 +848,7 @@ def test_local_machine_card_does_not_click_or_claim_without_paired_deny_button(t
 
 
 def test_watch_web_task_approvals_yields_to_local_gateway_in_stdio_mcp(monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -883,8 +883,8 @@ def test_watch_web_task_approvals_yields_to_local_gateway_in_stdio_mcp(monkeypat
 
 def test_watch_web_task_approvals_backs_off_exponentially_on_temporarily_blocked(tmp_path, monkeypatch):
     from gemini_webapi.exceptions import TemporarilyBlockedError
-    from src import client_wrapper
-    from src.client_manager import ClientRateLimited
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientRateLimited
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -1035,7 +1035,7 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
     monkeypatch.setattr(approvals.asyncio, "sleep", fast_sleep)
 
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     owner = current_account_key()
     assert owner
     store = OperationStore(tmp_path / "operations.sqlite3")
@@ -1046,7 +1046,7 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
 
 
 def test_watch_web_task_approvals_waits_grace_period_before_taking_over_after_gateway_restart(monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -1109,7 +1109,7 @@ def test_update_local_mcp_prune_old_releases_preserves_current_active_and_recent
 
 def test_server_lifespan_terminates_when_parent_process_exits(monkeypatch):
     import signal
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
     killed: list[tuple[int, int]] = []
@@ -1128,7 +1128,7 @@ def test_server_lifespan_terminates_when_parent_process_exits(monkeypatch):
 
 
 def test_web_watcher_idle_skips_repeat_completed_parent_scans_and_relaxes_cadence(tmp_path, monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -1175,8 +1175,8 @@ def test_web_watcher_idle_skips_repeat_completed_parent_scans_and_relaxes_cadenc
 
 
 def test_watch_web_task_approvals_runs_mac_app_fallback_when_web_auth_expires(monkeypatch):
-    from src import client_wrapper
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
 
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
@@ -1235,8 +1235,8 @@ def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
 
 
 def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_denied(monkeypatch):
-    from src import client_wrapper
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
 
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
@@ -1415,7 +1415,7 @@ def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkey
 def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cross_chat_misclick(
     tmp_path, monkeypatch
 ):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -1525,7 +1525,7 @@ def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cro
 
 
 def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp_path, monkeypatch):
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
@@ -1615,8 +1615,8 @@ def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp
 
 def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_hydrogen(tmp_path, monkeypatch):
     from contextlib import nullcontext
-    from src.infrastructure.rpc_parsers import parse_task_progress_turn
-    from src.services.model_policy import current_model_policy
+    from gemini_web_core.infrastructure.rpc_parsers import parse_task_progress_turn
+    from gemini_web_core.services.model_policy import current_model_policy
 
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")

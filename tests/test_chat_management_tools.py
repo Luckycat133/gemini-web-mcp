@@ -9,7 +9,7 @@ import pytest
 from mcp import Client
 
 from src.adapters.mcp_sdk import MCPServer
-from src.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
 from src.onboarding import domain_result_from_call
 from src.tools import chat_management as tools
 

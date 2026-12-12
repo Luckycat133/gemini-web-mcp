@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.domain.managed_skills import ManagedSkill
-from src.infrastructure.managed_skills import get_payload, parse_get, parse_list
+from gemini_web_core.domain.managed_skills import ManagedSkill
+from gemini_web_core.infrastructure.managed_skills import get_payload, parse_get, parse_list
 from src.services.managed_skills import ManagedSkillDependencies, ManagedSkillService
 
 
@@ -69,8 +69,8 @@ def test_service_requires_exact_id_for_instructions_and_bounds_content():
 
 def test_transport_checks_envelope_and_does_not_assume_empty_get_is_absence(monkeypatch):
     from types import SimpleNamespace
-    from src.infrastructure import managed_skills as wire
-    from src.infrastructure.rpc_parsers import RPCEnvelope
+    from gemini_web_core.infrastructure import managed_skills as wire
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope
 
     monkeypatch.setattr(wire, "current_account_key", lambda: "account")
     monkeypatch.setattr(wire, "get_contract", lambda _key: SimpleNamespace(rpc_id="synthetic"))
@@ -217,7 +217,7 @@ def test_native_skill_description_yaml_matches_editor():
 
 
 def test_unauthenticated_initialization_stops_skill_reads_and_mutations():
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
     initializer = AsyncMock(side_effect=ClientAuthenticationRequired("synthetic"))
     read, upload, mutate = AsyncMock(), AsyncMock(), AsyncMock()
     service = ManagedSkillService(ManagedSkillDependencies(

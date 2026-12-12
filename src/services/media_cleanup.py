@@ -2,9 +2,9 @@
 
 import sqlite3
 
-from ..infrastructure.account_identity import account_matches, operation_account_matches
-from ..infrastructure.cleanup_store import CleanupStore
-from ..infrastructure.operation_store import OperationRecord, OperationStore
+from gemini_web_core.infrastructure.account_identity import account_matches, operation_account_matches
+from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore
 
 
 def has_verified_owned_cleanup(record: OperationRecord) -> bool:

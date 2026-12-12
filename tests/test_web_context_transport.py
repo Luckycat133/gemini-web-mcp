@@ -8,17 +8,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     WebWorkflowTransportChanged, apply_task_generation_transport, get_contract, notebook_attachment,
     notebook_file_reference,
 )
-from src.infrastructure.rpc_parsers import parse_contract_body
-from src.infrastructure.webchannel import parse_protobuf
-from src.services.web_context_transport import (
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body
+from gemini_web_core.infrastructure.webchannel import parse_protobuf
+from gemini_web_core.services.web_context_transport import (
     WebContextUnavailable, delete_task_metadata, fetch_notebooklm_metadata, fetch_task_metadata,
     fetch_task_metadata_page, update_task_metadata,
 )
-from src.thinking_client import WebRequestOptions, inject_web_request_options
+from gemini_web_core.thinking_client import WebRequestOptions, inject_web_request_options
 
 
 def _request():

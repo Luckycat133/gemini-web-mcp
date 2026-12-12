@@ -43,7 +43,7 @@ from ..domain.chat_management import (
     STATUS_VERIFIED,
     STATUS_VERIFIED_AFTER_MUTATION_EXCEPTION,
 )
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 
 _logger = logging.getLogger(__name__)
 

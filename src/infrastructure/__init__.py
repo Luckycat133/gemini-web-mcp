@@ -1,6 +1,6 @@
 """Infrastructure adapters for unstable upstream Gemini Web contracts."""
 
-from .rpc_contracts import (
+from gemini_web_core.infrastructure.rpc_contracts import (
     RPC_CONTRACTS,
     WEB_FEATURE_PROBE_CONTRACTS,
     WEB_FEATURE_PROBE_KEYS,

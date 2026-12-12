@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.constants import is_music_notation_reply
+from gemini_web_core.constants import is_music_notation_reply
 
 
 _TUNE = "X:1\nT:Synthetic melody\nM:4/4\nL:1/8\nK:G"

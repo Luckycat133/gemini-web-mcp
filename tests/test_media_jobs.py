@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.constants import GEMINI_GENERIC_FAILURE_REPLY
+from gemini_web_core.constants import GEMINI_GENERIC_FAILURE_REPLY
 from src.domain import Artifact, ArtifactKind, ArtifactState
 from src.services import media_jobs
 
@@ -44,7 +44,7 @@ class Store:
 
 
 def _record():
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     return SimpleNamespace(account_key=current_account_key(), operation_id="op_one", operation="generate", media_type="image", output_dir=None,
                            filename="op_one", requested_model="flash", request_model="flash",
                            effective_backend="image", retain_chat=False, delete_after_seconds=None,
@@ -57,7 +57,7 @@ def _response(rid="r_one", rcid="rc_one"):
 
 
 def _prepare(monkeypatch, history):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     client = SimpleNamespace(read_chat=AsyncMock(return_value=history))
     monkeypatch.setattr(wrapper, "get_gemini_client", lambda: client)
     monkeypatch.setattr(wrapper, "initialize_client", AsyncMock())
@@ -106,9 +106,9 @@ def test_thumbnail_alone_never_completes_video(monkeypatch):
 
 
 def test_expired_web_auth_fails_before_video_generation(monkeypatch, tmp_path):
-    from src import client_wrapper
-    from src.client_manager import ClientAuthenticationRequired
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     store = OperationStore()
     store.create_or_get("job", "gemini_generate_video", media_type="video", output_dir=str(tmp_path),
@@ -151,8 +151,8 @@ def test_expired_web_auth_fails_before_video_generation(monkeypatch, tmp_path):
 def test_worker_prompt_is_unchanged_only_on_native_media_route(
     monkeypatch, tmp_path, media_type, client_supports_native, options, prompt, expected, native,
 ):
-    from src import client_wrapper
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core import client_wrapper
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services import native_media_generation
 
     class LegacyClient:
@@ -237,7 +237,7 @@ def test_explicit_queued_media_keeps_guard_and_skips_download(monkeypatch):
 
 
 def test_execute_timeout_after_checkpoint_keeps_operation_recoverable(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class Client:
@@ -273,7 +273,7 @@ def test_execute_timeout_after_checkpoint_keeps_operation_recoverable(monkeypatc
 
 
 def test_execute_cancellation_after_checkpoint_does_not_release_chat(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     async def run():
@@ -321,8 +321,8 @@ def test_execute_cancellation_after_checkpoint_does_not_release_chat(monkeypatch
 
 
 def _real_store_setup(tmp_path):
-    from src.constants import resolve_media_request
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.constants import resolve_media_request
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     handle = "op_" + "a" * 32
     store = OperationStore(tmp_path / "operations.sqlite")
@@ -359,9 +359,9 @@ def _image_response(png=_SYNTHETIC_PNG):
 def test_ordered_references_and_saved_image_edit_keep_lineage_across_recovery(monkeypatch, tmp_path):
     from PIL import Image
 
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
     from src.services import background
     from src.services.operations import OperationService
 
@@ -500,7 +500,7 @@ def test_edit_rejects_unavailable_source_before_worker_dispatch(monkeypatch, tmp
 
 
 def test_worker_rejects_source_changed_after_acceptance(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.services import background
 
     store, parent_id, destination = _real_store_setup(tmp_path)
@@ -544,7 +544,7 @@ def test_worker_rejects_source_changed_after_acceptance(monkeypatch, tmp_path):
 
 
 def test_execute_real_store_persists_local_then_default_cleanup(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     store, handle, destination = _real_store_setup(tmp_path)
@@ -592,7 +592,7 @@ def test_execute_real_store_persists_local_then_default_cleanup(monkeypatch, tmp
 def test_unusable_generated_image_keeps_original_chat_protected(monkeypatch, tmp_path, payload):
     from pathlib import Path
 
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     store, handle, destination = _real_store_setup(tmp_path)
     assert store.checkpoint_media(handle, worker_token="first", chat_id="c_one", response_id="r_one",
@@ -627,7 +627,7 @@ def test_old_image_ledger_with_matching_hash_still_rejects_corrupt_bytes(tmp_pat
 
 
 def test_missing_image_decoder_fails_before_initializing_upstream(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.services.media_storage import ImageDecoderUnavailable
 
     store, handle, destination = _real_store_setup(tmp_path)
@@ -650,7 +650,7 @@ def test_missing_image_decoder_fails_before_initializing_upstream(monkeypatch, t
 
 
 def test_real_store_crash_recovery_matches_only_exact_turn(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     store, handle, destination = _real_store_setup(tmp_path)
@@ -682,7 +682,7 @@ def test_real_store_crash_recovery_matches_only_exact_turn(monkeypatch, tmp_path
 
 @pytest.mark.parametrize("rejection", [media_jobs._QUOTA_REJECTION, media_jobs._VIDEO_QUOTA_REJECTION])
 def test_observed_limit_rejection_checkpoint_release_and_cleanup(monkeypatch, rejection):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -707,7 +707,7 @@ def test_observed_limit_rejection_checkpoint_release_and_cleanup(monkeypatch, re
 
 
 def test_recovery_recognizes_only_exact_matching_candidate_rejection(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -747,7 +747,7 @@ def test_other_limit_text_never_releases_protection(monkeypatch):
     ("UPSTREAM_REJECTED", "upstream_media_error_card_observed"),
 ])
 def test_real_store_resumes_rejection_cleanup_after_crash(monkeypatch, tmp_path, code, verification):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     store, handle, _ = _real_store_setup(tmp_path)
@@ -772,7 +772,7 @@ def test_real_store_resumes_rejection_cleanup_after_crash(monkeypatch, tmp_path,
 
 
 def test_music_refusal_requires_exact_prefix_and_no_media_cards(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -831,7 +831,7 @@ def test_music_refusal_with_structured_artifact_or_failed_card_lookup_stays_unve
 
 
 def test_chinese_music_quota_requires_full_prefix_and_empty_cards(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -881,7 +881,7 @@ def test_readback_error_and_incomplete_identity_have_distinct_safe_phases(monkey
 
 
 def test_recovery_never_reads_or_finalizes_under_another_account(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-original-account")
     store, handle, _ = _real_store_setup(tmp_path)
@@ -902,7 +902,7 @@ def test_recovery_never_reads_or_finalizes_under_another_account(monkeypatch, tm
 
 @pytest.mark.parametrize("phase", ["initialize", "read_chat", "music_cards"])
 def test_media_recovery_phase_timeout_keeps_guard_and_handle(monkeypatch, phase):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     async def run():
         monkeypatch.setattr(media_jobs, "MEDIA_READBACK_TIMEOUT_SECONDS", 0.01)
@@ -994,8 +994,8 @@ def test_real_store_readback_timeout_preserves_cid_lease_and_protection(monkeypa
 
 @pytest.mark.parametrize("transition", ["account", "lease"])
 def test_early_media_cid_is_preserved_without_wrong_account_cleanup(monkeypatch, tmp_path, transition):
-    import src.client_wrapper as wrapper
-    from src.services.cleanup_scope import observe_upstream_identity
+    import gemini_web_core.client_wrapper as wrapper
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     store, handle, destination = _real_store_setup(tmp_path)
     captured_at = store.clock()
@@ -1036,9 +1036,9 @@ def test_early_media_cid_is_preserved_without_wrong_account_cleanup(monkeypatch,
 
 
 def test_slow_media_generation_remains_running_and_keeps_observed_cid_and_guard(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
-    from src.services.cleanup_scope import observe_upstream_identity
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
 
     store, handle, destination = _real_store_setup(tmp_path)
     scheduled = []
@@ -1092,7 +1092,7 @@ def test_slow_media_generation_remains_running_and_keeps_observed_cid_and_guard(
 
 def test_initial_music_result_also_bounds_card_readback(monkeypatch):
     """The first response needs the same bound as a later recovery attempt."""
-    from src.services.deadlines import await_before_deadline
+    from gemini_web_core.services.deadlines import await_before_deadline
 
     record = _record()
     record.media_type = "music"
@@ -1118,7 +1118,7 @@ def test_initial_music_result_also_bounds_card_readback(monkeypatch):
 
 
 def test_video_refusal_is_exact_and_requires_no_artifacts(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -1165,9 +1165,9 @@ def test_video_refusal_is_exact_and_requires_no_artifacts(monkeypatch):
 def test_image_generic_failure_releases_cleanup_only_after_exact_readback(
     monkeypatch, completed, same_candidate, same_reply, has_media, failure_reply,
 ):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.rpc_parsers import RPCParseResult
+    from gemini_web_core.infrastructure.rpc_parsers import RPCParseResult
 
     class RejectionStore(Store):
         def release_failed_media_cleanup(self, operation_id, **kwargs):
@@ -1213,7 +1213,7 @@ def test_image_generic_failure_releases_cleanup_only_after_exact_readback(
 
 
 def test_abc_music_refusal_requires_prefix_and_verified_empty_cards(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
 
     class RejectionStore(Store):
@@ -1257,9 +1257,9 @@ def test_abc_music_refusal_requires_prefix_and_verified_empty_cards(monkeypatch)
 @pytest.mark.parametrize("complete", [True, False])
 def test_abc_refusal_uses_real_strict_raw_card_evidence(monkeypatch, complete):
     import json
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.rpc_contracts import get_contract
+    from gemini_web_core.infrastructure.rpc_contracts import get_contract
 
     class RejectionStore(Store):
         def release_failed_media_cleanup(self, operation_id, **kwargs):
@@ -1291,9 +1291,9 @@ def test_abc_refusal_uses_real_strict_raw_card_evidence(monkeypatch, complete):
                                   "incomplete", "malformed", "other_card"])
 def test_music_error_card_requires_notice_and_verified_exact_turn(monkeypatch, case):
     import json
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.domain import CleanupObservation, CleanupState
-    from src.infrastructure.rpc_contracts import get_contract
+    from gemini_web_core.infrastructure.rpc_contracts import get_contract
 
     class RejectionStore(Store):
         def release_failed_media_cleanup(self, operation_id, **kwargs):
@@ -1334,7 +1334,7 @@ def test_music_error_card_requires_notice_and_verified_exact_turn(monkeypatch, c
 
 
 def test_initial_media_initialization_deadline_does_not_start_generation_after_late_completion(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     async def run():
         store, handle, destination = _real_store_setup(tmp_path)
@@ -1374,7 +1374,7 @@ def test_initial_media_initialization_deadline_does_not_start_generation_after_l
 
 
 def test_background_music_controls_survive_dispatch_and_worker_without_entering_generation_arguments(monkeypatch, tmp_path):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
     from src.services import background
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "music.sqlite"))
@@ -1438,7 +1438,7 @@ def test_background_explicit_sdk_music_controls_reject_before_worker_dispatch(mo
 
 
 def test_worker_invalid_music_controls_reject_before_client_initialization(monkeypatch):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     initialized = AsyncMock()
     monkeypatch.setattr(wrapper, "initialize_client", initialized)
@@ -1455,7 +1455,7 @@ class _ReadRateLimited(RuntimeError):
 
 @pytest.mark.parametrize('phase', ['initialize', 'legacy_history', 'scoped_history'])
 def test_media_recovery_preserves_rate_limit_and_never_resubmits(monkeypatch, phase):
-    import src.client_wrapper as wrapper
+    import gemini_web_core.client_wrapper as wrapper
 
     client = _prepare(monkeypatch, None)
     limited = AsyncMock(side_effect=_ReadRateLimited('Synthetic upstream HTTP 429'))
@@ -1541,7 +1541,7 @@ def test_media_proof_throttling_keeps_identity_and_cleanup_guard(monkeypatch, ph
 
 
 def test_rate_limited_native_cid_only_recovery_retains_provenance(monkeypatch, tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     client = _prepare(monkeypatch, None)
     store = OperationStore(tmp_path / 'rate.sqlite')

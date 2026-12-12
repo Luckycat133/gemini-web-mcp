@@ -4,10 +4,10 @@ from dataclasses import replace
 from typing import Any
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.operation_store import OperationStore
-from ..infrastructure.task_schedule_store import TaskScheduleGuardStore
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
+from gemini_web_core.services.deadlines import await_before_deadline
 
 
 async def delete_schedule_and_release(service: Any, schedule_id: str, *, max_chars: int,

@@ -14,12 +14,12 @@ import tempfile
 from typing import Any, cast
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning
-from ..domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from ..domain.task_browser import TaskBrowserObservation
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..infrastructure.browser_action_store import BrowserActionStore
 from .artifacts import artifact_from_local_path
-from .deadlines import await_before_deadline
+from gemini_web_core.services.deadlines import await_before_deadline
 from .task_browser_sessions import pooled_task_browser_connection
 
 _CID = re.compile(r'c_[A-Za-z0-9_-]{1,254}\Z')

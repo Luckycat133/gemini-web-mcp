@@ -16,14 +16,15 @@ import pytest
 from curl_cffi.requests import Cookies
 from gemini_webapi.utils.rotate_1psidts import save_cookies
 
-from src import client_manager, operation_worker
+from gemini_web_core import client_manager
+from src import operation_worker
 
 
 @pytest.fixture(autouse=True)
 def _keep_worker_log_suppression_in_its_process(monkeypatch):
     # main() normally runs in a disposable process; do not mute later test logs.
     monkeypatch.setattr(operation_worker.logging, "disable", lambda _level: None)
-    monkeypatch.setattr("src.sdk_auth_logging.suppress_sdk_auth_logs", lambda: None)
+    monkeypatch.setattr("gemini_web_core.sdk_auth_logging.suppress_sdk_auth_logs", lambda: None)
 
 
 def _synthetic_cookies() -> Cookies:
@@ -128,7 +129,8 @@ import asyncio, json, os, sys
 from pathlib import Path
 from curl_cffi.requests import Cookies
 from gemini_webapi.utils.rotate_1psidts import save_cookies
-from src import client_manager, operation_worker
+from gemini_web_core import client_manager
+from src import operation_worker
 marker, release = map(Path, sys.argv[1:])
 async def synthetic_worker(payload):
     client_manager.prepare_browser_cookie_cache(force=True)

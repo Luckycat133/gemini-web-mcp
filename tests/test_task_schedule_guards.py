@@ -9,12 +9,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.infrastructure.rpc_contracts import get_contract
-from src.infrastructure.task_schedule_store import TaskScheduleGuardStore
-from src.services import web_context_transport
-from src.services.web_context_transport import WebContextUnavailable, refresh_task_schedule_guard
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
+from gemini_web_core.services import web_context_transport
+from gemini_web_core.services.web_context_transport import WebContextUnavailable, refresh_task_schedule_guard
 
 
 @pytest.fixture(autouse=True)

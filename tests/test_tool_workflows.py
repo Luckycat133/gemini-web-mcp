@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from src.adapters.mcp_sdk import MCPServer
-from src.services import history as history_service
+from gemini_web_core.services import history as history_service
 from src.domain import CleanupObservation, CleanupState
 
 
@@ -730,8 +730,8 @@ def test_gem_partial_update_preserves_existing_fields(monkeypatch):
 
 def test_stream_tools_use_text_delta(monkeypatch):
     import src.tools.chat as chat_tools
-    from src.session_manager import SessionService
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.session_manager import SessionService
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-stream-account")
 
@@ -796,8 +796,8 @@ def test_stream_tools_use_text_delta(monkeypatch):
 
 def test_chat_tools_forward_gem_and_temporary_chat_settings(monkeypatch):
     import src.tools.chat as chat_tools
-    from src.session_manager import SessionService
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.session_manager import SessionService
+    from gemini_web_core.infrastructure.account_identity import current_account_key
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-gem-account")
 
@@ -957,7 +957,7 @@ def test_chat_tool_rejects_invalid_image_attachment_before_client(monkeypatch):
 def test_thinking_level_transport_extends_stream_generate_payload():
     import orjson
 
-    from src.thinking_client import inject_thinking_level
+    from gemini_web_core.thinking_client import inject_thinking_level
 
     inner_request = [None] * 69
     inner_request[0] = ["prompt", 0]
@@ -981,7 +981,7 @@ def test_thinking_level_transport_extends_stream_generate_payload():
 def test_web_request_transport_injects_learning_companion_fields():
     import orjson
 
-    from src.thinking_client import WebRequestOptions, inject_web_request_options
+    from gemini_web_core.thinking_client import WebRequestOptions, inject_web_request_options
 
     inner_request = [None] * 69
     inner_request[0] = ["prompt", 0]
@@ -1012,7 +1012,7 @@ def test_web_request_transport_injects_learning_companion_fields():
 
 
 def test_learning_mode_prompt_prefix_matches_web_ui_selection():
-    from src.thinking_client import ThinkingLevelGeminiClient
+    from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
     client = object.__new__(ThinkingLevelGeminiClient)
 
@@ -1027,7 +1027,7 @@ def test_learning_mode_prompt_prefix_matches_web_ui_selection():
 
 
 def test_current_web_models_resolve_thinking_mode_buckets():
-    from src.constants import (
+    from gemini_web_core.constants import (
         resolve_learning_mode_config,
         resolve_media_request,
         resolve_model_name,
@@ -1458,7 +1458,7 @@ def test_skill_server_static_account_actions_do_not_require_auth(monkeypatch):
 def test_skill_server_session_lifecycle_and_dispatch(monkeypatch):
     """Cover the session god-function split: create/send/list/reset + invalid action."""
     import src.skill_server as skill_server
-    from src.session_manager import SessionService
+    from gemini_web_core.session_manager import SessionService
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-compact-session-account")
 
@@ -2908,7 +2908,7 @@ def test_media_tool_recovers_music_urls_from_raw_chat_card():
     import orjson
 
     import src.tools.media as media_tools
-    from src.infrastructure.rpc_contracts import get_contract
+    from gemini_web_core.infrastructure.rpc_contracts import get_contract
 
     mp3_url = "https://contribution.usercontent.google.com/download?filename=song.mp3"
     mp4_url = "https://contribution.usercontent.google.com/download?filename=song.mp4"
@@ -3000,8 +3000,8 @@ def test_media_tool_routes_music_and_image_to_current_web_backends(monkeypatch):
 
 
 def test_client_wrapper_applies_extra_cookies(monkeypatch):
-    import src.client_wrapper as client_wrapper
-    import src.thinking_client as thinking_client
+    import gemini_web_core.client_wrapper as client_wrapper
+    import gemini_web_core.thinking_client as thinking_client
 
     applied = {}
 
@@ -3033,8 +3033,8 @@ def test_client_wrapper_applies_extra_cookies(monkeypatch):
     )
 
     monkeypatch.setattr(thinking_client, "ThinkingLevelGeminiClient", FakeGeminiClient)
-    monkeypatch.setattr("src.client_manager.COOKIE_MANAGER_AVAILABLE", True)
-    monkeypatch.setattr("src.client_manager.get_cookie_manager", lambda: fake_cookie_manager)
+    monkeypatch.setattr("gemini_web_core.client_manager.COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr("gemini_web_core.client_manager.get_cookie_manager", lambda: fake_cookie_manager)
     monkeypatch.setattr(client_wrapper._client_manager, "_client", None)
     monkeypatch.setattr(client_wrapper._client_manager, "_initialized", False)
     monkeypatch.setenv("GEMINI_PSID", "psid")
@@ -3048,8 +3048,8 @@ def test_client_wrapper_applies_extra_cookies(monkeypatch):
 
 
 def test_client_wrapper_isolates_browser_cookie_cache(monkeypatch, tmp_path):
-    import src.client_wrapper as client_wrapper
-    import src.thinking_client as thinking_client
+    import gemini_web_core.client_wrapper as client_wrapper
+    import gemini_web_core.thinking_client as thinking_client
 
     class FakeGeminiClient:
         def __init__(self, psid, psidts, proxy=None):
@@ -3078,9 +3078,9 @@ def test_client_wrapper_isolates_browser_cookie_cache(monkeypatch, tmp_path):
     stale_cache.write_text("[]")
 
     monkeypatch.setattr(thinking_client, "ThinkingLevelGeminiClient", FakeGeminiClient)
-    monkeypatch.setattr("src.client_manager.COOKIE_MANAGER_AVAILABLE", True)
-    monkeypatch.setattr("src.client_manager.get_cookie_manager", lambda: fake_cookie_manager)
-    monkeypatch.setattr("src.client_manager.tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("gemini_web_core.client_manager.COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr("gemini_web_core.client_manager.get_cookie_manager", lambda: fake_cookie_manager)
+    monkeypatch.setattr("gemini_web_core.client_manager.tempfile.gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(client_wrapper._client_manager, "_client", None)
     monkeypatch.setattr(client_wrapper._client_manager, "_initialized", False)
     monkeypatch.delenv("GEMINI_COOKIE_PATH", raising=False)
@@ -3094,7 +3094,7 @@ def test_client_wrapper_isolates_browser_cookie_cache(monkeypatch, tmp_path):
 
 
 def test_cookie_manager_includes_chrome_auto_candidate(monkeypatch, tmp_path):
-    import src.cookie_manager as cookie_manager
+    import gemini_web_core.cookie_manager as cookie_manager
 
     class FakeCookie:
         def __init__(self, name, value, domain=".google.com"):
@@ -3131,7 +3131,7 @@ def test_cookie_manager_includes_chrome_auto_candidate(monkeypatch, tmp_path):
 
 
 def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, tmp_path):
-    import src.cookie_manager as cookie_manager
+    import gemini_web_core.cookie_manager as cookie_manager
 
     class FakeCookie:
         def __init__(self, name, value, domain=".google.com"):
@@ -3182,7 +3182,7 @@ def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, t
 
 
 def test_client_wrapper_ignores_stale_local_proxy(monkeypatch):
-    import src.client_wrapper as client_wrapper
+    import gemini_web_core.client_wrapper as client_wrapper
 
     monkeypatch.setenv("GEMINI_PROXY", "http://127.0.0.1:1")
 
@@ -3190,7 +3190,7 @@ def test_client_wrapper_ignores_stale_local_proxy(monkeypatch):
 
 
 def test_remote_chat_cleanup_deletes_expired_chat(monkeypatch):
-    import src.client_wrapper as client_wrapper
+    import gemini_web_core.client_wrapper as client_wrapper
     from src.domain import DomainResult
 
     deleted = []
@@ -3221,7 +3221,7 @@ def test_remote_chat_cleanup_deletes_expired_chat(monkeypatch):
 
 
 def test_remote_chat_cleanup_respects_retain_chat(monkeypatch):
-    import src.client_wrapper as client_wrapper
+    import gemini_web_core.client_wrapper as client_wrapper
 
     async def run():
         monkeypatch.setenv("GEMINI_CHAT_RETENTION_SECONDS", "0")

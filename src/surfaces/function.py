@@ -19,7 +19,7 @@ from ..adapters import (
     report_tool_progress,
 )
 from ..adapters.registration import selected_tools
-from ..client_wrapper import get_gemini_client, init_startup_infrastructure, initialize_client, server_lifespan
+from gemini_web_core.client_wrapper import get_gemini_client, init_startup_infrastructure, initialize_client, server_lifespan
 from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
@@ -28,7 +28,7 @@ from ..services.media_generation import (
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
 from ..services.media_inputs import image_workflow_options_error
 from ..services.media_storage import _valid_media_filename
-from ..services.quota import fetch_initialized_quota_summary, format_quota_markdown
+from gemini_web_core.services.quota import fetch_initialized_quota_summary, format_quota_markdown
 from ..tools.annotations import MUTATES_REMOTE, READS_PRIVATE_REMOTE
 from ..tools.task_generation import register_lean_task_tool, register_task_generation_tools
 from ..tools.operations import register_lean_operation_tool, register_operation_tools

@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal
 
-from ..infrastructure.rpc_parsers import extract_rpc_bodies
-from .history import chat_to_dict, clamp_int, delete_chat_result, read_chat_turns
+from gemini_web_core.infrastructure.rpc_parsers import extract_rpc_bodies
+from gemini_web_core.services.history import chat_to_dict, clamp_int, delete_chat_result, read_chat_turns
 from .scheduled import delete_action, fetch_scheduled_registry, fetch_scheduled_task_by_id
 
 CleanupTarget = Literal["all", "chats", "scheduled"]

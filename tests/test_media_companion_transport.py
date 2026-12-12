@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock
 from gemini_webapi import GeminiClient
 import pytest
 
-from src.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
-from src.infrastructure.rpc_contracts import WebWorkflowTransportChanged, apply_music_companion_options
-from src.services.model_policy import model_policy_scope
-from src.thinking_client import WebRequestOptions, inject_web_request_options
+from gemini_web_core.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
+from gemini_web_core.infrastructure.rpc_contracts import WebWorkflowTransportChanged, apply_music_companion_options
+from gemini_web_core.services.model_policy import model_policy_scope
+from gemini_web_core.thinking_client import WebRequestOptions, inject_web_request_options
 from tests.test_web_model_selection import discovered_client
 
 

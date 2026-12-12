@@ -11,25 +11,25 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupState, DomainErrorCode, DomainResult, OperationState
-from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services import ConversationLifecycleService
-from src.session_manager import SessionService
+from gemini_web_core.session_manager import SessionService
 
 
 @pytest.fixture(autouse=True)
 def verified_deletion_fixture(monkeypatch):
     """Model read-back-confirmed deletion for lifecycle test clients."""
-    from src.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     monkeypatch.setenv("GEMINI_PSID", "synthetic-lifecycle-account")
-    monkeypatch.setattr("src.remote_chat_cleanup_manager.default_account_key", current_account_key)
+    monkeypatch.setattr("gemini_web_core.remote_chat_cleanup_manager.default_account_key", current_account_key)
     async def verify(client, cid, *, expected_account=None, account_key_provider=current_account_key):
         assert expected_account == account_key_provider()
         if not hasattr(client, "delete_chat"):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "missing delete")
         await client.delete_chat(cid)
         return DomainResult.success({}, verification_status="verified_absent")
-    monkeypatch.setattr("src.services.history.delete_chat_result", verify)
-    monkeypatch.setattr("src.services.history.observe_chat_absence", AsyncMock(return_value=(False, {})))
+    monkeypatch.setattr("gemini_web_core.services.history.delete_chat_result", verify)
+    monkeypatch.setattr("gemini_web_core.services.history.observe_chat_absence", AsyncMock(return_value=(False, {})))
 
 
 def _service(
@@ -59,7 +59,7 @@ def test_reset_session_without_observed_chat_id_does_not_report_invalid_cleanup(
 
 
 def test_reset_timeout_preserves_session_until_send_releases_lock(monkeypatch):
-    monkeypatch.setattr("src.session_manager.SESSION_RESET_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr("gemini_web_core.session_manager.SESSION_RESET_WAIT_SECONDS", 0.01)
     lifecycle, sessions, _ = _service()
     state = sessions.store_session("sess_busy", SimpleNamespace(cid="c_busy"), model="flash")
     delete = AsyncMock(return_value=True)

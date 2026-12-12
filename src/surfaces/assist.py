@@ -27,7 +27,7 @@ from ..adapters import (
     make_progress_callback,
     report_tool_progress,
 )
-from ..client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
     finalize_remote_chat_cleanup_from_response,
@@ -42,7 +42,7 @@ from ..client_wrapper import (
     send_session_message_stream,
     server_lifespan,
 )
-from ..constants import normalize_model_alias, resolve_model_name
+from gemini_web_core.constants import normalize_model_alias, resolve_model_name
 from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
 from ..services.search import response_evidence
 from ..services import (
@@ -497,7 +497,7 @@ async def gemini_research(
         if not operation_id or not operation_id.strip():
             result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "operation_id is required.")
         else:
-            from ..infrastructure.operation_store import OperationStore
+            from gemini_web_core.infrastructure.operation_store import OperationStore
             from ..services.operations import OperationService
             service = OperationService(OperationStore(), get_gemini_client, initialize_client,
                                        finalize_remote_chat_cleanup)

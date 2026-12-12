@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure import task_approval_browser as browser
+from gemini_web_core.infrastructure import task_approval_browser as browser
 
 
 def test_gemini_browser_session_preserves_sign_in_cookie_scopes():

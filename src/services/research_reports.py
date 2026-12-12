@@ -10,8 +10,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, OperationState
-from ..infrastructure.account_identity import account_matches, current_account_key, operation_account_matches
-from ..infrastructure.operation_store import RETENTION_SECONDS, OperationStore
+from gemini_web_core.infrastructure.account_identity import account_matches, current_account_key, operation_account_matches
+from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from .research_result_storage import RESEARCH_OPERATIONS, ResearchResultUnavailable, load_research_result
 
 

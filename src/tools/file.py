@@ -8,14 +8,14 @@ from urllib.parse import urlparse
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_text
-from ..client_wrapper import (
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     get_gemini_client,
     initialize_client,
     finalize_remote_chat_cleanup_from_response,
     schedule_remote_chat_cleanup,
 )
-from ..constants import resolve_model_name
+from gemini_web_core.constants import resolve_model_name
 from ..domain import (
     Artifact,
     ArtifactKind,
@@ -39,8 +39,8 @@ from ..services import (
 )
 from .annotations import MUTATES_REMOTE
 from .utils import validate_local_file_path
-from ..infrastructure.account_identity import current_account_key
-from ..services.cleanup_scope import observe_cleanup_frames
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 
 logger = logging.getLogger(__name__)
 

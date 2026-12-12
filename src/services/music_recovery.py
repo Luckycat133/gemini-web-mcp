@@ -6,8 +6,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from gemini_webapi.types.video import GeneratedMedia
 
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from .artifacts import response_chat_id
 
 
@@ -52,7 +52,7 @@ async def fetch_music_media_from_chat(
     response = await execute_contract(client, contract.key, chat_id=cid)
     envelope = parse_rpc_envelope(response.text, contract.rpc_id)
     if strict:
-        from ..infrastructure.rpc_parsers import parse_music_chat_turn_evidence
+        from gemini_web_core.infrastructure.rpc_parsers import parse_music_chat_turn_evidence
 
         if not envelope.parsed or envelope.reject_code is not None or len(envelope.bodies) != 1:
             raise MusicReadbackUnverified("Music readback envelope was not verified")

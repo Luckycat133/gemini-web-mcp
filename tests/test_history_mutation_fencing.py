@@ -6,8 +6,8 @@ import pytest
 from gemini_webapi.constants import AccountStatus
 from gemini_webapi.exceptions import APIError
 
-from src.services.history import delete_chat_result
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.services.history import delete_chat_result
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 def _client(post):
@@ -39,8 +39,8 @@ def test_account_switch_after_delete_stops_sdk_followup_and_scrubs_result(monkey
 
 
 def test_cleanup_manager_uses_single_sdk_dispatch_and_keeps_durable_failure(monkeypatch, tmp_path):
-    from src.infrastructure.account_identity import current_account_key
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
     monkeypatch.setenv("GEMINI_PSID", "synthetic-account")
     post = AsyncMock(return_value=SimpleNamespace(status_code=500))
     client = _client(post)
@@ -55,7 +55,7 @@ def test_cleanup_manager_uses_single_sdk_dispatch_and_keeps_durable_failure(monk
 
 
 def test_manager_injected_account_provider_reaches_real_sdk_without_global_env(monkeypatch, tmp_path):
-    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
     monkeypatch.delenv("GEMINI_PSID", raising=False)
     post = AsyncMock(return_value=SimpleNamespace(status_code=500))
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3",

@@ -1448,7 +1448,7 @@ def test_unhashable_and_non_string_choices_are_rejected_before_initialization(in
 
 
 def test_unauthenticated_initialization_stops_preference_read_and_write():
-    from src.client_manager import ClientAuthenticationRequired
+    from gemini_web_core.client_manager import ClientAuthenticationRequired
     transport = FakeTransport(initializer_side_effect=ClientAuthenticationRequired("synthetic"))
     service = _service(transport)
     for result in (asyncio.run(service.get_browser()), asyncio.run(service.set_browser(browser="automatic"))):

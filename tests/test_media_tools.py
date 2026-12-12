@@ -666,7 +666,7 @@ def test_queued_media_stays_retained_with_explicit_cleanup_delay(monkeypatch):
 
 
 def test_media_exposes_failed_cleanup_without_hiding_artifact_result(monkeypatch):
-    from src.domain.conversations import CleanupObservation, CleanupState
+    from gemini_web_core.domain.conversations import CleanupObservation, CleanupState
 
     client = _FakeMediaClient(response_text="no image")
     _patch_media_env(monkeypatch, client)

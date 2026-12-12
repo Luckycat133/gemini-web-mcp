@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import client_wrapper, operation_worker
+from gemini_web_core import client_wrapper
+from src import operation_worker
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services import background
 from src.services.research_result_storage import save_research_result
 

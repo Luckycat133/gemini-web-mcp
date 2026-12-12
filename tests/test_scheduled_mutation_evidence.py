@@ -63,7 +63,7 @@ def test_scheduled_create_fences_account_after_readback_before_next_read():
 
 
 def test_scheduled_reads_reject_missing_rejected_and_changed_envelopes(monkeypatch):
-    from src.infrastructure.rpc_parsers import RPCEnvelope
+    from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope
     from src.services import scheduled
     import pytest
 

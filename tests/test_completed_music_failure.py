@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure import rpc_contracts
-from src.infrastructure.rpc_parsers import parse_completed_empty_media_turn, parse_completed_music_failure_turn
+from gemini_web_core.infrastructure import rpc_contracts
+from gemini_web_core.infrastructure.rpc_parsers import parse_completed_empty_media_turn, parse_completed_music_failure_turn
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/completed_music_failure_turn.json").read_text())
 

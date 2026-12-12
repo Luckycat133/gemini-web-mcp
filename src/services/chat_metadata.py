@@ -2,9 +2,9 @@
 
 from typing import Any, cast
 
-from ..infrastructure.rpc_contracts import execute_contract, get_contract
-from ..infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
-from .deadlines import await_before_deadline
+from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
+from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from gemini_web_core.services.deadlines import await_before_deadline
 
 
 class ChatMetadataUnavailable(RuntimeError):

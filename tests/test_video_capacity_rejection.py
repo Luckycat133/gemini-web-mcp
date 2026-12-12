@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from src.services import media_jobs
 
 
@@ -32,7 +32,7 @@ class RejectionStore:
 
 @pytest.fixture
 def prepared(monkeypatch):
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
 
     monkeypatch.setenv("GEMINI_PSID", "synthetic-video-capacity-account")
     record = SimpleNamespace(account_key=current_account_key(), operation_id="op_capacity", operation="video",

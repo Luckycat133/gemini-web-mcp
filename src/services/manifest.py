@@ -6,7 +6,7 @@ import copy
 import os
 from typing import Any, Literal
 
-from ..infrastructure.rpc_contracts import WEB_FEATURE_PROBES
+from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES
 from ..surfaces.catalogs import ACCOUNT_FULL_TOOLS, ACCOUNT_TOOLS, FUNCTION_FULL_TOOLS, FUNCTION_TOOLS
 from ..tools.manifest_data import TOOL_MANIFEST, WEB_UI_CAPABILITIES
 

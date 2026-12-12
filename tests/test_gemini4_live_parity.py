@@ -10,21 +10,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import constants
+from gemini_web_core import constants
 from src.cli import _extract_domain_payload
 from src.domain import OperationState
-from src.domain.operations import OperationReadData
-from src.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
-from src.infrastructure.rpc_contracts import (
+from gemini_web_core.domain.operations import OperationReadData
+from gemini_web_core.infrastructure.media_companions import MediaCompanion, MediaCompanionCatalog, MediaCompanionOption
+from gemini_web_core.infrastructure.rpc_contracts import (
     WebWorkflowTransportChanged,
     apply_image_companion_options,
     apply_music_companion_options,
 )
-from src.infrastructure.rpc_parsers import parse_research_chat_plan
+from gemini_web_core.infrastructure.rpc_parsers import parse_research_chat_plan
 from src.services import gems as gems_service
 from src.services import research as research_service
 from src.services.operations import _operation_read_result
-from src.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, inject_web_request_options
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, inject_web_request_options
 
 
 def _run(coro):
@@ -109,7 +109,7 @@ def test_thinking_client_parse_candidate_merges_canvas_immersive_document(monkey
     doc[4] = "<svg>clock</svg>"
     candidate_data[30] = [doc]
 
-    from src import thinking_client as tc
+    from gemini_web_core import thinking_client as tc
 
     token = tc._web_request.set(WebRequestOptions(learning_mode_id=8, learning_x9b_field="QLd", learning_x9b_value=2))
     try:
@@ -295,14 +295,14 @@ def test_music_and_research_refusal_matchers_cover_gemini4_variants():
 
 
 def test_operation_store_reject_research_turn_requires_exact_identity(tmp_path):
-    from src.infrastructure.operation_store import OperationStore
+    from gemini_web_core.infrastructure.operation_store import OperationStore
 
     store = OperationStore(tmp_path / "ops.db")
     import os
     old = os.environ.get("GEMINI_PSID")
     os.environ["GEMINI_PSID"] = "psid-synthetic"
     try:
-        from src.infrastructure.account_identity import current_account_key
+        from gemini_web_core.infrastructure.account_identity import current_account_key
 
         acct = current_account_key()
         assert acct is not None

@@ -12,18 +12,18 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
-from ..constants import (
+from gemini_web_core.constants import (
     gemini_4_model_family, is_generation_failure_reply, is_music_notation_reply,
     is_music_text_blueprint_reply, is_music_tool_unavailable_reply, resolve_thinking_level_id,
 )
-from ..domain.results import classify_exception
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.domain.results import classify_exception
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..infrastructure.native_media_browser import run_native_media_browser
-from ..infrastructure.rpc_contracts import read_completed_empty_media_turn, read_completed_music_failure_turn
+from gemini_web_core.infrastructure.rpc_contracts import read_completed_empty_media_turn, read_completed_music_failure_turn
 from ..tools.utils import validate_optional_image_path
-from .client_timeouts import client_readback_scope
+from gemini_web_core.services.client_timeouts import client_readback_scope
 from .media_generation import MusicDuration, MusicGenre, MusicVocals, music_option_arguments, music_options_error
-from .model_policy import ModelPolicyError, ModelSelection, account_model_tier, membership_restriction, model_policy_family
+from gemini_web_core.services.model_policy import ModelPolicyError, ModelSelection, account_model_tier, membership_restriction, model_policy_family
 
 _CHAT_ID = re.compile(r"c_[a-f0-9]{16}")
 _MAX_MEDIA_BYTES = 100 * 1024 * 1024

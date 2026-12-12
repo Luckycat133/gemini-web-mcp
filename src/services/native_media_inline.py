@@ -6,8 +6,8 @@ import logging
 from typing import Any
 
 from ..domain import ArtifactState, DomainResult, InlineMediaArtifactData, result_from_exception
-from ..domain.operations import LongOperationData, OperationReadData
-from ..infrastructure.operation_store import OperationStore
+from gemini_web_core.domain.operations import LongOperationData, OperationReadData
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from .operations import MAX_RESULT_WAIT_SECONDS, OperationService
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ def _with_data(result: DomainResult[Any], data: InlineMediaData | None) -> Domai
 async def submit_and_wait_native_media(
     request: dict[str, Any], *, operation: str,
 ) -> DomainResult[InlineMediaData]:
-    from ..client_wrapper import get_gemini_client, initialize_client
+    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
     from .background import submit_media
 
     submission = await submit_media({

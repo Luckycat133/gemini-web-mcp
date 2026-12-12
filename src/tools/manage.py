@@ -12,18 +12,18 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 import logging
 
 from gemini_webapi.exceptions import APIError
-from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
-from ..client_wrapper import (
+from gemini_web_core.client_manager import ClientAuthenticationRequired, ClientRateLimited
+from gemini_web_core.client_wrapper import (
     get_gemini_client,
     initialize_client,
 )
 from ..domain import DomainErrorCode, DomainResult
-from ..infrastructure.account_identity import current_account_key
-from ..infrastructure.rpc_contracts import (
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.rpc_contracts import (
     RawRPCData as _RawRPCData,
     get_contract,
 )
-from ..infrastructure.rpc_parsers import (
+from gemini_web_core.infrastructure.rpc_parsers import (
     extract_rpc_bodies as extract_registered_rpc_bodies,
     parse_conversation_metadata as parse_registered_conversation_metadata,
     parse_library_capability as parse_registered_library_capability,
@@ -56,7 +56,7 @@ from ..services.gems import (
     iter_gem_values as registered_iter_gems,
     update_gem as update_gem_service,
 )
-from ..services.history import (
+from gemini_web_core.services.history import (
     account_read_scope, bind_account_read_client, check_account_read,
     chat_to_dict,
     clamp_int,
@@ -1686,7 +1686,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
 
             usage_info: dict[str, Any] | None = None
             try:
-                from ..services.quota import format_quota_markdown, parse_usage_info_bodies
+                from gemini_web_core.services.quota import format_quota_markdown, parse_usage_info_bodies
                 from gemini_webapi.constants import GRPC
                 from gemini_webapi.types import RPCData
 

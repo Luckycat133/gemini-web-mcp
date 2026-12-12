@@ -13,9 +13,9 @@ from gemini_webapi.types import AvailableModel
 
 from src.adapters.mcp_sdk import MCPServer
 from src.domain import CleanupObservation, CleanupState
-from src.infrastructure.account_identity import current_account_key
-from src.infrastructure.operation_store import OperationStore
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.operation_store import OperationStore
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 from src.tools import research
 
 

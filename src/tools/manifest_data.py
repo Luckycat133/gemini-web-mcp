@@ -8,7 +8,7 @@ RPC probes, and the agent-facing tool manifest with safety/privacy metadata.
 
 from typing import Any
 
-from ..infrastructure.rpc_contracts import WEB_FEATURE_PROBES as RPC_WEB_FEATURE_PROBES
+from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES as RPC_WEB_FEATURE_PROBES
 
 WEB_UI_CAPABILITIES = {
     "observed_at": "2026-11-01",

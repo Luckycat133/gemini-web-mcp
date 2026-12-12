@@ -22,10 +22,10 @@ import asyncio
 from types import SimpleNamespace
 
 from src.adapters.mcp_sdk import MCPServer
-from src.constants import DEFAULT_SESSION_MAX_AGE_SECONDS
+from gemini_web_core.constants import DEFAULT_SESSION_MAX_AGE_SECONDS
 
 import src.tools.chat as chat_tools
-from src.session_manager import SessionData, SessionOperationResult
+from gemini_web_core.session_manager import SessionData, SessionOperationResult
 
 # ---------------------------------------------------------------------------
 # 辅助
@@ -90,7 +90,7 @@ def _patch_chat_client_env(monkeypatch, client, *, captured_schedule=None,
 
     async def fake_finalize(response, *, expected_account, **kwargs):
         from src.domain import CleanupObservation, CleanupState
-        from src.infrastructure.account_identity import current_account_key
+        from gemini_web_core.infrastructure.account_identity import current_account_key
 
         assert expected_account == current_account_key()
         fake_schedule_from_response(response, **kwargs)

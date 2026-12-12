@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.infrastructure.rpc_parsers import RPCEnvelope
+from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope
 from src.services import notebooks
 
 

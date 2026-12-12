@@ -5,10 +5,10 @@ from typing import Any, Literal
 
 from ..adapters import domain_error_boundary, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
-from ..client_wrapper import get_gemini_client, initialize_client
+from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
 from ..domain import DomainErrorCode, DomainResult
 from ..domain.preferences import PermissionRecord
-from ..infrastructure.account_identity import current_account_key
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..services.preference_transport import read_permission_catalog, read_preferences, write_preference
 from ..services.preferences import PreferencesDependencies, PreferencesService
 from .annotations import MUTATES_REMOTE

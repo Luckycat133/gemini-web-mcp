@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..infrastructure.rpc_contracts import RawRPCData, get_probe
-from ..infrastructure.rpc_parsers import (
+from gemini_web_core.infrastructure.rpc_contracts import RawRPCData, get_probe
+from gemini_web_core.infrastructure.rpc_parsers import (
     extract_rpc_bodies,
     parse_library_capability,
     parse_public_link_entry,

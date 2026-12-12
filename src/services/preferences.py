@@ -14,11 +14,11 @@ import hashlib
 import json
 from typing import Any
 
-from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
+from gemini_web_core.client_manager import ClientAuthenticationRequired, ClientRateLimited
 from ..domain import DomainErrorCode, DomainResult
 from ..domain.preferences import PermissionRecord
-from ..domain.results import classify_exception
-from .deadlines import await_before_deadline
+from gemini_web_core.domain.results import classify_exception
+from gemini_web_core.services.deadlines import await_before_deadline
 
 STATE_ALWAYS_ALLOW = 1
 STATE_ALWAYS_ASK = 2

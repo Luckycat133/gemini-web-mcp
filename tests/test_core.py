@@ -4,7 +4,7 @@
 def test_client_wrapper():
     """Test client wrapper module imports."""
     print("Testing client_wrapper...")
-    from src import client_wrapper
+    from gemini_web_core import client_wrapper
     print("✓ client_wrapper imported")
     
     # Test that functions exist
@@ -24,7 +24,7 @@ def test_client_wrapper():
 def test_constants():
     """Test constants module."""
     print("Testing constants...")
-    from src import constants
+    from gemini_web_core import constants
     print("✓ constants imported")
     
     # Test that MODEL_CONFIG exists

@@ -14,7 +14,7 @@ from src.adapters.mcp_sdk import MCPServer
 from src.domain import CleanupObservation, CleanupState
 from src.onboarding import domain_result_from_call
 from src.surfaces import assist
-from src.thinking_client import ThinkingLevelGeminiClient
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ def test_research_missing_requested_model_never_dispatches_flash(runtime, model)
 
 @pytest.mark.parametrize("purpose", ["task", "notebook_chat"])
 def test_notebook_and_task_cannot_use_lite_even_with_fresh_basic_quota_evidence(runtime, purpose):
-    from src.services.model_policy import ModelPolicyError, model_policy_scope
+    from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope
     server, calls, state = runtime
     model_client = assist.get_gemini_client()
     async def run():
@@ -167,7 +167,7 @@ def test_notebook_and_task_cannot_use_lite_even_with_fresh_basic_quota_evidence(
 
 @pytest.mark.parametrize("purpose", ["query", "notebook_chat", "task"])
 def test_task_rejects_pro_before_dispatch_but_chat_keeps_pro(runtime, purpose):
-    from src.services.model_policy import ModelPolicyError, model_policy_scope
+    from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope
 
     _server, calls, _state = runtime
     client = assist.get_gemini_client()
@@ -197,7 +197,7 @@ def test_task_rejects_pro_before_dispatch_but_chat_keeps_pro(runtime, purpose):
     (("gemini-pro", "Pro", ["argon"]), False),
 ])
 def test_task_uses_unambiguous_discovered_model_family(runtime, labels, allowed):
-    from src.services.model_policy import ModelPolicyError, model_policy_scope
+    from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope
 
     _server, calls, _state = runtime
     client = assist.get_gemini_client()
@@ -219,7 +219,7 @@ def test_task_uses_unambiguous_discovered_model_family(runtime, labels, allowed)
 
 
 def test_task_accepts_discovered_argon_alias(runtime):
-    from src.services.model_policy import model_policy_scope
+    from gemini_web_core.services.model_policy import model_policy_scope
 
     _server, calls, _state = runtime
     client = assist.get_gemini_client()
@@ -239,7 +239,7 @@ def test_task_accepts_discovered_argon_alias(runtime):
     ("standard", "standard"), ("extended", "extended"),
 ])
 def test_selection_metadata_preserves_requested_thinking_level(runtime, requested, expected):
-    from src.services.model_policy import model_selection_from_response
+    from gemini_web_core.services.model_policy import model_selection_from_response
 
     _server, calls, _state = runtime
     client = assist.get_gemini_client()
@@ -250,7 +250,7 @@ def test_selection_metadata_preserves_requested_thinking_level(runtime, requeste
 
 
 def test_medium_quota_error_does_not_trigger_lite_for_next_low_query(runtime):
-    from src.services.model_policy import model_policy_scope
+    from gemini_web_core.services.model_policy import model_policy_scope
 
     _server, calls, state = runtime
     client = assist.get_gemini_client()
@@ -268,9 +268,9 @@ def test_medium_quota_error_does_not_trigger_lite_for_next_low_query(runtime):
 
 
 def test_medium_success_does_not_clear_basic_flash_quota_evidence(runtime):
-    from src.infrastructure.account_identity import current_account_key
-    from src.infrastructure.model_policy_store import ModelPolicyStore
-    from src.services.model_policy import model_policy_scope
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.model_policy_store import ModelPolicyStore
+    from gemini_web_core.services.model_policy import model_policy_scope
 
     _server, calls, _state = runtime
     client = assist.get_gemini_client()

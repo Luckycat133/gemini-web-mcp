@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock
 
 from mcp import Client
 
-from src import client_manager, client_wrapper
+from gemini_web_core import client_manager, client_wrapper
 from src.adapters.mcp_sdk import MCPServer
-from src.client_manager import ClientRateLimited
-from src.infrastructure.operation_store import OperationStore
+from gemini_web_core.client_manager import ClientRateLimited
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.onboarding import domain_result_from_call
 from src.services import background
 from src.services.managed_skills import ManagedSkillDependencies, ManagedSkillService
