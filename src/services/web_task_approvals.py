@@ -84,7 +84,7 @@ def _has_active_gateway_requests() -> bool:
     try:
         return bool(probe())
     except Exception:
-        return False
+        return True
 _LOCAL_MACHINE_CARD_RE = re.compile(
     r"on your (?:machine|computer|device|mac)\b|在(?:你|您)的(?:设备|电脑|计算机|Mac)上|在本机上",
     re.IGNORECASE,
@@ -1584,29 +1584,23 @@ async def watch_web_task_approvals() -> None:
             else:
                 consecutive_failures += 1
                 consecutive_rate_limits = 0
+                is_managed_auth_error = isinstance(error, ClientAuthenticationRequired)
                 is_auth_error = (
-                    isinstance(error, ClientAuthenticationRequired)
+                    is_managed_auth_error
                     or type(error).__name__ == "AuthError"
-                )
-                is_tcc_stale = (
-                    isinstance(error, ClientAuthenticationRequired)
-                    and (
-                        getattr(error, "auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
-                        or getattr(error, "browser_auth_reason", None) == "BROWSER_COOKIE_ACCESS_DENIED"
-                    )
                 )
                 is_context_hiccup = type(error).__name__ == "WebContextUnavailable"
                 active_busy = _has_active_gateway_requests()
-                # Never destroy the shared GeminiClient while live HTTP requests are in flight,
-                # on transient Task-metadata WebContextUnavailable hiccups, or repeatedly when
-                # macOS TCC blocks Chrome reads until the shared cache file updates on disk.
+                # Metadata failures do not establish a broken shared transport.
+                # The client manager owns authentication recovery and its retry gate;
+                # new verified credentials already bypass that gate without a reset.
                 should_recover = (
                     not active_busy
-                    and not is_tcc_stale
+                    and not is_managed_auth_error
+                    and not is_context_hiccup
                     and (
                         is_auth_error
-                        or (not is_context_hiccup and consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD)
-                        or (is_context_hiccup and consecutive_failures >= 5)
+                        or consecutive_failures >= _WATCHER_RECOVERY_FAILURE_THRESHOLD
                     )
                 )
                 logger.warning(
@@ -1616,11 +1610,15 @@ async def watch_web_task_approvals() -> None:
                     should_recover,
                 )
                 if should_recover:
+                    async def recover_if_idle() -> None:
+                        # The deadline helper schedules a task. A request may
+                        # become active after the first probe but before it runs.
+                        if not _has_active_gateway_requests():
+                            await recover_client_connection(refresh_browser_cookie=is_auth_error)
+
                     try:
                         await await_before_deadline(
-                            recover_client_connection(
-                                refresh_browser_cookie=is_auth_error,
-                            ),
+                            recover_if_idle(),
                             timeout=15,
                         )
                     except Exception as recover_error:

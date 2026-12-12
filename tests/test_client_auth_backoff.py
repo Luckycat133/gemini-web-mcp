@@ -116,6 +116,98 @@ def test_changed_account_cache_does_not_restore_or_publish_credentials(monkeypat
     client._cookies.clear.assert_not_called()
 
 
+def test_expired_initialized_client_keeps_bound_credentials_and_verified_snapshot(monkeypatch, tmp_path):
+    import os
+    manager, client, cookies, signature = auth_fixture(monkeypatch)
+    cache = tmp_path / ".cli_browser_session.json"
+    original = b"previous verified session"
+    cache.write_bytes(original)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache)
+    manager._initialized = True
+    manager._loaded_cache_sig = signature[0] = "previous-signature"
+    client.account_status = AccountStatus.UNAUTHENTICATED
+    manager.reset_async = AsyncMock()
+
+    async def run():
+        with pytest.raises(ClientAuthenticationRequired):
+            await manager.initialize()
+
+    asyncio.run(run())
+    assert cache.read_bytes() == original
+    assert os.environ["GEMINI_PSID"] == "bound-account"
+    assert os.environ["GEMINI_PSIDTS"] == "old-token"
+    manager.reset_async.assert_not_awaited()
+    cookies.update_cookie.assert_not_called()
+
+
+@pytest.mark.parametrize("new_owner", ["bound-account", "another-account"])
+def test_initialization_probe_cannot_overwrite_a_newer_published_snapshot(monkeypatch, tmp_path, new_owner):
+    real_load = client_manager._load_verified_browser_session_cache
+    real_signature = client_manager._verified_browser_session_cache_signature
+    manager, client, cookies, _ = auth_fixture(monkeypatch)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: tmp_path / "session.json")
+    monkeypatch.setattr(client_manager, "_load_verified_browser_session_cache", real_load)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_signature", real_signature)
+    source = "browser_chrome:Default"
+    old = {"__Secure-1PSID": "bound-account", "__Secure-1PSIDTS": "old-token"}
+    newer = {"__Secure-1PSID": new_owner, "__Secure-1PSIDTS": "newer-cli-token"}
+    assert client_manager._save_verified_browser_session_cache(old, source)
+    manager._loaded_cache_sig = real_signature()
+
+    def discover(**_kwargs):
+        assert client_manager._save_verified_browser_session_cache(newer, source)
+        return BrowserCookieDiscovery(cookies={**old, "__Secure-1PSIDTS": "older-probe-token"}, source=source)
+
+    cookies.discover_browser_cookies.side_effect = discover
+    with pytest.raises(client_manager.ClientInitializationResetError):
+        asyncio.run(manager.initialize())
+    assert real_load() == (newer, source)
+    cookies.update_cookie.assert_not_called()
+    client._cookies.clear.assert_not_called()
+
+
+def test_cache_publication_serializes_guard_and_replace(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    path = tmp_path / "session.json"
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: path)
+    source = "browser_chrome:Default"
+    old = {"__Secure-1PSID": "bound-account", "__Secure-1PSIDTS": "old"}
+    assert client_manager._save_verified_browser_session_cache(old, source)
+    signature = client_manager._verified_browser_session_cache_signature()
+    first_inside, release, second_started, second_inside = (threading.Event() for _ in range(4))
+
+    def writer(first):
+        if not first:
+            second_started.set()
+
+        def guard():
+            allowed = client_manager._verified_browser_session_cache_signature() == signature
+            if first:
+                first_inside.set()
+                assert release.wait(3)
+            else:
+                second_inside.set()
+            return allowed
+
+        return client_manager._save_verified_browser_session_cache(
+            {**old, "__Secure-1PSIDTS": "first" if first else "second"}, source, guard=guard,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(writer, True)
+        try:
+            assert first_inside.wait(3)
+            second = pool.submit(writer, False)
+            assert second_started.wait(3)
+            assert not second_inside.wait(0.1)
+        finally:
+            release.set()
+        assert first.result() is True
+        assert second.result() is False
+
+
 def test_cache_arriving_during_failed_probe_is_not_treated_as_rejected(monkeypatch):
     manager, client, cookies, signature = auth_fixture(monkeypatch)
     fresh = {"__Secure-1PSID": "bound-account", "__Secure-1PSIDTS": "fresh-token"}

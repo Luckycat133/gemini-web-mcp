@@ -191,6 +191,7 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     class FakeClient:
         def __init__(self, psid, psidts="", **_k):
             self.cookies = {"__Secure-1PSID": psid, "__Secure-1PSIDTS": psidts}
+            self._cookies = self.cookies
             self.running = True
             self.account_status = None
 
@@ -214,7 +215,7 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
         def discover_browser_cookies(self, **_k):
             self.calls += 1
             return SimpleNamespace(
-                cookies={"__Secure-1PSID": f"psid_{self.calls}", "__Secure-1PSIDTS": "ts"},
+                cookies={"__Secure-1PSID": "psid_1", "__Secure-1PSIDTS": f"ts_{self.calls}"},
                 source="browser_chrome:Default",
                 reason=None,
             )
@@ -236,7 +237,9 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     # Simulate session becoming unauthenticated later.
     first.account_status = AccountStatus.UNAUTHENTICATED
     second = asyncio.run(manager.initialize())
-    assert second is clients[1] and second.cookies["__Secure-1PSID"] == "psid_2"
+    assert second is first and len(clients) == 1
+    assert second.cookies["__Secure-1PSID"] == "psid_1"
+    assert second.cookies["__Secure-1PSIDTS"] == "ts_2"
     assert init_calls == 2
 
 

@@ -19,6 +19,18 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.23] - 2026-12-12
+
+### Fixed
+
+- Verify same-account replacement credentials before publishing or retiring the client. Failed refreshes preserve the previous shared Cookie snapshot, environment and active sessions; concurrent refreshes are serialized with a short failure backoff and cache publication guard.
+- Preserve verified browser snapshots when an initialized session expires. Re-enter shared initialization instead of deleting the cache or clearing the bound account.
+- Stop background Task metadata and managed authentication failures from resetting the shared API client. Preserve authentication backoff and recheck active requests before background transport recovery.
+
+### Added
+
+- Optional fixed macOS `Gemini Cookie Refresh.app` and login-session installer to synchronize verified Chrome Cookies every five minutes (retry failures after one minute). Store only a private redacted status receipt; bound failed probes and prevent overlapping workers. macOS permissions require explicit user grants. This synchronizes browser credentials and does not guarantee browser-side session renewal; see [macOS Cookie refresh](docs/cookie-refresh-macos.md).
+
 ## [0.25.22] - 2026-12-12
 
 ### Fixed

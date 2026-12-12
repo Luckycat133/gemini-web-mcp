@@ -499,7 +499,7 @@ def test_web_watcher_always_scans_page_one_and_caps_completed_parent_scans(tmp_p
     assert watcher_inst.last_scan_summary["parents_scanned"] == 4
 
 
-def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(tmp_path, monkeypatch):
+def test_watch_web_task_approvals_recovers_transport_without_resetting_for_metadata_errors(tmp_path, monkeypatch):
     from src import client_wrapper
     from src.client_manager import ClientRateLimited
     from src.services.web_context_transport import WebContextUnavailable
@@ -550,10 +550,10 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     # 1) Single transient TimeoutError backs off without resetting the shared client;
     # 2) Second consecutive TimeoutError triggers transport recovery (refresh_browser_cookie=False);
     # 3-4) Transient WebContextUnavailable hiccups (failures 3-4) do not churn the shared client;
-    # 5) Persistent WebContextUnavailable (failures==5) triggers transport-only recovery;
+    # 5) Persistent WebContextUnavailable still leaves the shared client intact;
     # 6) ClientRateLimited backs off without resetting the client;
     # 7) Success resets backoff back to default 3.0s.
-    assert recover_calls == [False, False]
+    assert recover_calls == [False]
     assert sleeps[0] == 3.0
     assert sleeps[1] == 6.0
     assert sleeps[2] == 12.0
@@ -1285,6 +1285,66 @@ def test_watch_web_task_approvals_skips_destructive_recovery_when_busy_or_tcc_de
         approvals.register_active_request_probe(None)
     assert recover_calls == []
     assert mac_calls == 2
+
+
+@pytest.mark.parametrize("failure", ["metadata", "managed_tcc", "managed_rejected", "busy_transport", "busy_auth", "became_busy", "unknown_busy"])
+def test_background_failures_preserve_shared_authentication_and_busy_requests(tmp_path, monkeypatch, failure):
+    from gemini_webapi.exceptions import AuthError
+    from src import client_wrapper
+    from src.client_manager import ClientAuthenticationRequired
+    from src.services.web_context_transport import WebContextUnavailable
+
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "false")
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite3"))
+    monkeypatch.setattr(approvals, "local_gateway_running", lambda: False)
+    recover_calls, sleeps, activity_checks = [], [], []
+    client = SimpleNamespace(_running=True)
+
+    async def initialize():
+        if failure.startswith("managed_"):
+            raise ClientAuthenticationRequired(
+                auth_reason="BROWSER_COOKIE_ACCESS_DENIED" if failure == "managed_tcc" else "GEMINI_SESSION_REJECTED",
+            )
+        return client
+
+    async def scan(*_args):
+        if failure == "metadata":
+            raise WebContextUnavailable("metadata unavailable while shared authentication remains valid")
+        if failure in {"busy_auth", "became_busy"}:
+            raise AuthError("background authentication scan failed")
+        raise TimeoutError("background scan timed out")
+
+    async def recover(*, refresh_browser_cookie=False):
+        recover_calls.append(refresh_browser_cookie)
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 7:
+            raise asyncio.CancelledError
+
+    def busy():
+        activity_checks.append(1)
+        if failure == "unknown_busy":
+            raise RuntimeError("request activity probe unavailable")
+        if failure == "became_busy":
+            return len(activity_checks) > 1
+        return failure in {"busy_transport", "busy_auth"}
+
+    monkeypatch.setattr(client_wrapper, "initialize_client", initialize)
+    monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(client_wrapper, "recover_client_connection", recover)
+    monkeypatch.setattr(approvals.WebTaskApprovalWatcher, "scan", scan)
+    monkeypatch.setattr(approvals.asyncio, "sleep", sleep)
+    approvals.register_active_request_probe(busy)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(approvals.watch_web_task_approvals())
+    finally:
+        approvals.register_active_request_probe(None)
+    assert len(sleeps) == 7
+    assert recover_calls == []
 
 
 def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled(tmp_path, monkeypatch):
