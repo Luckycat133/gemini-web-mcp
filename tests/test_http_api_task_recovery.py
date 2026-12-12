@@ -1,7 +1,7 @@
 """HTTP Chat-to-Task recovery stays bounded, account-bound and explicitly selectable."""
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -109,8 +109,8 @@ def test_auto_recovers_once_via_same_model_task_with_complete_history_and_files(
         response = client.post(endpoint, json=payload)
     assert response.status_code == 200 and "TASK_RECOVERED" in response.text
     assert GEMINI_GENERIC_FAILURE_REPLY not in response.text
-    assert len(runtime.chat) == 4 and len(runtime.task) == 1
-    assert runtime.sleeps == [2.0, 5.0, 10.0]
+    assert len(runtime.chat) == 2 and len(runtime.task) == 1
+    assert runtime.sleeps == [2.0]
     assert all(call["model"] == model and call["thinking_level"] == "medium" for call in runtime.chat + runtime.task)
     assert len(captured[0]) == 1
     assert Path(runtime.task[0]["files"][0]).name == "message.txt"
@@ -156,29 +156,205 @@ def test_invalid_execution_mode_rejects_before_generation(runtime, endpoint, mod
 
 
 @pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
-def test_task_metadata_remains_sticky_and_continues_original_operation(monkeypatch, runtime, endpoint):
+@pytest.mark.parametrize("mode", ["auto", "task"])
+def test_task_metadata_stays_sticky_during_cooldown_or_explicit_task(monkeypatch, runtime, endpoint, mode):
     async def task(**kwargs):
         runtime.task.append(kwargs)
         text = {1: "TASK_FIRST", 2: "TASK_NEXT", 3: "TASK_THIRD"}[len(runtime.task)]
         yield _task_chunk(text, operation=f"op_{len(runtime.task):032x}")
 
     monkeypatch.setattr(http_api, "_stream_task_session", task)
-    payload = _payload()
+    payload = _payload(mode=mode)
     with TestClient(http_api.create_app()) as client:
         first = client.post(endpoint, json=payload)
         assert first.status_code == 200 and "TASK_FIRST" in first.text
+        assert ("neon" in client.get("/health").json()["process_session_cooldowns"]) == (mode == "auto")
         payload["messages"] += [{"role": "assistant", "content": "TASK_FIRST"}, {"role": "user", "content": "NEXT_QUESTION"}]
         second = client.post(endpoint, json=payload)
         payload["messages"] += [{"role": "assistant", "content": "TASK_NEXT"}, {"role": "user", "content": "THIRD_QUESTION"}]
         third = client.post(endpoint, json=payload)
     assert second.status_code == 200 and "TASK_NEXT" in second.text
     assert third.status_code == 200 and "TASK_THIRD" in third.text
-    assert len(runtime.chat) == 4 and len(runtime.task) == 3
+    assert len(runtime.chat) == (2 if mode == "auto" else 0)
+    assert len(runtime.task) == 3
     for index in [1, 2]:
         continuation = (runtime.task[index].get("continuation") or runtime.task[index].get("existing_meta") or runtime.task[index].get("metadata"))
         assert tuple(continuation) == ("c_0123456789abcdef", "r_task", "rc_task", f"task:op_{index:032x}")
     assert "NEXT_QUESTION" in runtime.task[1]["prompt"]
     assert "THIRD_QUESTION" in runtime.task[2]["prompt"]
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+def test_auto_rebuilds_full_chat_after_task_cooldown_expires(monkeypatch, runtime, endpoint):
+    now = 1000.0
+    monkeypatch.setattr(http_api, "time", SimpleNamespace(monotonic=lambda: now, time=http_api.time.time))
+    payload = _payload()
+    payload["system"] = "ORIGINAL_RULES"
+    with TestClient(http_api.create_app()) as client:
+        first = client.post(endpoint, json=payload)
+        assert first.headers["X-Gemini-Execution-Mode"] == "task"
+        remaining = client.get("/health").json()["process_session_cooldowns"]["neon"]
+        assert 0 < remaining < int(first.headers["X-Gemini-Cache-TTL"])
+        now += remaining + 1
+
+        async def recovered_chat(**kwargs):
+            runtime.chat.append(kwargs)
+            yield ProcessSessionChunk(text="CHAT_BACK", cid="c_back", continuation_token="CHAT_NEXT", is_final=True)
+
+        monkeypatch.setattr(http_api, "_stream_process_session", recovered_chat)
+        payload["messages"] += [
+            {"role": "assistant", "content": "TASK_RECOVERED"},
+            {"role": "user", "content": "RESUME_QUESTION"},
+        ]
+        response = client.post(endpoint, json=payload)
+        assert response.status_code == 200 and "CHAT_BACK" in response.text
+        assert response.headers["X-Gemini-Execution-Mode"] == "chat"
+        assert response.headers["X-Gemini-Sticky-Session"] == "miss"
+        assert "X-Gemini-Operation-Id" not in response.headers
+        assert client.get("/health").json()["process_session_cooldowns"] == {}
+    assert len(runtime.chat) == 3 and len(runtime.task) == 1
+    assert runtime.chat[-1]["continuation"] is None
+    for marker in ("ORIGINAL_RULES", "ORIGINAL_QUESTION", "TASK_RECOVERED", "RESUME_QUESTION"):
+        assert marker in runtime.chat[-1]["prompt"]
+
+
+def test_auto_retry_queued_before_cooldown_can_switch_to_task(monkeypatch, runtime):
+    limiter = http_api._ConcurrencyLimiter()
+    original_slot = limiter.slot
+
+    @asynccontextmanager
+    async def slot(**kwargs):
+        async with original_slot(**kwargs) as slot_id:
+            # Another request finishes while this retry waits, after the native hint was computed.
+            if len(runtime.chat) == 1:
+                limiter.note_process_session_failure("neon", threshold=1, cooldown_seconds=120)
+            yield slot_id
+
+    monkeypatch.setattr(limiter, "slot", slot)
+    monkeypatch.setattr(http_api, "_ConcurrencyLimiter", lambda **_kwargs: limiter)
+    with TestClient(http_api.create_app()) as client:
+        response = client.post("/v1/messages", json=_payload())
+    assert response.status_code == 200 and "TASK_RECOVERED" in response.text
+    assert response.headers["X-Gemini-Execution-Mode"] == "task"
+    assert len(runtime.chat) == len(runtime.task) == 1
+    assert runtime.sleeps == [2.0]
+    assert runtime.task[0]["model"] == "neon" and "ORIGINAL_QUESTION" in runtime.task[0]["prompt"]
+    assert limiter.snapshot()["active"] == limiter.snapshot()["queued"] == 0
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_canned_chinese_reply_without_failure_flag_is_an_error_without_replay(monkeypatch, runtime, endpoint, stream):
+    async def chat(**kwargs):
+        runtime.chat.append(kwargs)
+        yield ProcessSessionChunk(text="我是一个文本 AI，这超出了我的能力范围。", cid="c_declined", is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", chat)
+    with TestClient(http_api.create_app()) as client:
+        response = client.post(endpoint, json=_payload(stream=stream))
+        assert client.get("/health").json()["process_session_cooldowns"] == {}
+    if stream:
+        frames = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ") and line != "data: [DONE]"]
+        assert any("error" in frame for frame in frames)
+        assert "content_block_delta" not in response.text and "message_stop" not in response.text
+        assert not any("content" in c["delta"] for frame in frames for c in frame.get("choices", []))
+    else:
+        assert response.status_code == 502 and response.headers["x-should-retry"] == "false"
+    assert len(runtime.chat) == 1 and runtime.task == [] and runtime.sleeps == []
+
+
+@pytest.mark.parametrize("reply", [
+    "我是一个文本 AI，这超出了我的能力范围。",
+    "我只是一个文本 AI，在这方面没法帮到你。",
+    "由于程序代码的局限，我没法办到。",
+    "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。",
+    "我只是一个语言模型，不具备这方面的信息或能力，因此没法帮到你。",
+    "我是一个语言模型，这超出了我的设计用途。",
+    "我只是一个语言模型，无法提供这方面的帮助。",
+    "我是一个语言模型，在这方面帮不上忙。",
+    "我是一个文本 AI，在这方面爱莫能助。",
+    "由于程序代码的局限，我无法提供这方面的帮助。",
+])
+@pytest.mark.parametrize("recovery", ["chat", "task"])
+def test_marked_chinese_failure_gets_one_chat_retry_before_task(monkeypatch, runtime, reply, recovery):
+    async def chat(**kwargs):
+        runtime.chat.append(kwargs)
+        if len(runtime.chat) == 2 and recovery == "chat":
+            yield ProcessSessionChunk(text="CHAT_RECOVERED", is_final=True)
+        else:
+            yield ProcessSessionChunk(text=reply, generation_failed=True, is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", chat)
+    with TestClient(http_api.create_app()) as client:
+        response = client.post("/v1/messages", json=_payload())
+        assert ("neon" in client.get("/health").json()["process_session_cooldowns"]) == (recovery == "task")
+    assert response.status_code == 200 and response.headers["X-Gemini-Execution-Mode"] == recovery
+    assert response.json()["content"][-1]["text"] == f"{recovery.upper()}_RECOVERED"
+    assert len(runtime.chat) == 2 and runtime.sleeps == [2.0]
+    assert len(runtime.task) == (1 if recovery == "task" else 0)
+    assert all(turn["model"] == "neon" for turn in runtime.chat + runtime.task)
+
+
+@pytest.mark.parametrize("reply", [
+    "Unfamiliar upstream diagnostic.",
+    "I can't help with that.",
+    "出于安全考虑，我无法提供这方面的帮助。",
+])
+@pytest.mark.parametrize("stream", [False, True])
+def test_failure_flag_alone_never_authorizes_retry_or_task(monkeypatch, runtime, reply, stream):
+    async def chat(**kwargs):
+        runtime.chat.append(kwargs)
+        yield ProcessSessionChunk(text=reply, is_final=True, generation_failed=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", chat)
+    with TestClient(http_api.create_app()) as client:
+        response = client.post("/v1/messages", json=_payload(stream=stream))
+        assert client.get("/health").json()["process_session_cooldowns"] == {}
+    if stream:
+        assert "event: error" in response.text
+        assert "content_block_delta" not in response.text and "message_stop" not in response.text
+    else:
+        assert response.status_code == 502 and response.headers["x-should-retry"] == "false"
+    assert len(runtime.chat) == 1 and runtime.task == [] and runtime.sleeps == []
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_marked_diagnostic_never_leaks_tool_payload(monkeypatch, runtime, endpoint, stream):
+    async def chat(**kwargs):
+        runtime.chat.append(kwargs)
+        diagnostic = '<tool_call>{"name":"Read","arguments":{"file_path":"TOOL_PAYLOAD"}}</tool_call>'
+        yield ProcessSessionChunk(text=diagnostic, thoughts="HIDDEN_REASONING", is_final=True, generation_failed=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", chat)
+    payload = _payload(stream=stream)
+    payload["tools"] = [{"name": "Read", "type": "function", "input_schema": {"type": "object"},
+                         "function": {"name": "Read", "parameters": {"type": "object"}}}]
+    with TestClient(http_api.create_app()) as client:
+        response = client.post(endpoint, json=payload)
+    if stream:
+        assert '"error"' in response.text and "message_stop" not in response.text
+    else:
+        assert response.status_code == 502 and response.headers["x-should-retry"] == "false"
+    assert all(value not in response.text for value in ("tool_use", "tool_call", "TOOL_PAYLOAD", "HIDDEN_REASONING"))
+    assert len(runtime.chat) == 1 and runtime.task == [] and runtime.sleeps == []
+
+
+@pytest.mark.parametrize("unmarked_final", [False, True])
+def test_incomplete_failure_evidence_never_replays_chat(monkeypatch, runtime, unmarked_final):
+    async def chat(**kwargs):
+        runtime.chat.append(kwargs)
+        yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, is_final=False, generation_failed=True)
+        if unmarked_final:
+            yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, is_final=True, generation_failed=False)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", chat)
+    with TestClient(http_api.create_app()) as client:
+        response = client.post("/v1/messages", json=_payload())
+        assert client.get("/health").json()["process_session_cooldowns"] == {}
+    assert response.status_code == 502 and response.headers["x-should-retry"] == "false"
+    assert len(runtime.chat) == 1 and runtime.task == [] and runtime.sleeps == []
 
 
 @pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
@@ -242,14 +418,11 @@ def test_chat_safety_boundaries_never_dispatch_task(monkeypatch, runtime, outcom
 
     monkeypatch.setattr(http_api, "_stream_process_session", native)
     if outcome in {"account", "init_account"}:
-        initialize_calls = []
         original_initialize = http_api.initialize_client
 
         async def initialize():
-            initialize_calls.append(1)
-            # After the four completed Chat attempts, Task dispatch needs another
-            # client readiness check; moving account there must still stop it.
-            if outcome == "init_account" and len(initialize_calls) == 6:
+            # Account changes after both Chat attempts, during Task's readiness check.
+            if outcome == "init_account" and len(runtime.chat) == 2:
                 runtime.account[0] = "different-owner"
             return await original_initialize()
 
@@ -257,7 +430,7 @@ def test_chat_safety_boundaries_never_dispatch_task(monkeypatch, runtime, outcom
         original_sleep = asyncio.sleep
 
         async def sleep(delay):
-            if outcome == "account" and delay == 10.0:
+            if outcome == "account" and delay == 2.0:
                 runtime.account[0] = "different-owner"
             await original_sleep(delay)
 
@@ -273,7 +446,7 @@ def test_chat_safety_boundaries_never_dispatch_task(monkeypatch, runtime, outcom
         assert response.status_code == 200 and len(runtime.chat) == 1
     else:
         assert response.status_code >= 400
-        assert len(runtime.chat) <= 4
+        assert len(runtime.chat) == (2 if outcome == "init_account" else 1)
 
 
 def test_cancelled_chat_observation_cannot_dispatch_task(monkeypatch, runtime):
@@ -318,7 +491,7 @@ def test_task_recovery_is_not_repeated_even_when_it_fails(monkeypatch, runtime, 
         response = client.post("/v1/messages", json=_payload())
         assert response.status_code == 502
         assert response.headers["x-should-retry"] == "false"
-        assert len(runtime.chat) == 4 and len(runtime.task) == 1
+        assert len(runtime.chat) == 2 and len(runtime.task) == 1
         if task_outcome == "unknown":
             retry = client.post("/v1/messages", json=_payload())
             assert retry.status_code == 502 and retry.headers["x-should-retry"] == "false"

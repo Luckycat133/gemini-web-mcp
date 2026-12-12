@@ -4,11 +4,17 @@ Both `/v1/messages` and `/v1/chat/completions` support streaming and ordinary re
 
 | Mode | Execution |
 | --- | --- |
-| `auto` | Chat first. Confirmed terminal generic failures with no images, tools or downstream output retain the 2/5/10-second Chat retries. When exhausted, recover through one same-model Task. A model in Chat retry cooldown can start directly through Task. |
-| `chat` | Chat only, retaining its existing retry and cooldown behavior. |
+| `auto` | Chat first. With Task available, retry a confirmed generic Chat failure once after 2 seconds, then try one Task with the same model and thinking level. Without Task, use the Chat-only retry schedule. |
+| `chat` | Chat only. Eligible failures retry after 2, 5 and 10 seconds. During cooldown a new request gets one attempt. |
 | `task` | Start directly through Task. |
 
 Unknown outcomes, cancellations, policy refusals, rate limits and turns with emitted output do not switch to Task. A Task is never restarted as a transport retry. No mode changes the requested model. The distinct model selector `auto` retains its existing Chat-only model-policy restriction; it is not silently replaced by Hydrogen to obtain Task support. Original MCP Chat, Task, media and research tools remain available.
+
+## Returning to Chat
+
+After the retry budget is exhausted, auto uses Task for that model for 120 seconds. A successful native Chat clears the cooldown early. During cooldown, a matching Task checkpoint can continue the original Task. On the next auto turn after cooldown, the gateway starts Chat from the full client-provided history and attachments, without sending a Task continuation token to Chat. Use explicit `task` for continued access to Task-only state, or `chat` when native Temporary Chat is required.
+
+For native Chat, a verified failure marker is checked before sending text or tool events. The marker alone never authorizes a replay. In addition to the known English generation errors, known exact Chinese notices are eligible only with a marked terminal reply. A separate completion token must match the marked final candidate’s conversation, reply, candidate and text. Intervening status frames must preserve that identity. Unknown diagnostics and unmarked canned refusals surface as errors. HTTP 200 for a streaming response can still contain an error event.
 
 ## Task identity and complete results
 

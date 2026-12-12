@@ -1,6 +1,6 @@
 [project]
 name = "gemini-mcp-server"
-version = "0.25.26"
+version = "0.25.27"
 description = "MCP server for Gemini Web API reverse engineering"
 requires-python = ">=3.11"
 readme = "README.md"

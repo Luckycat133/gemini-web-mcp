@@ -126,10 +126,23 @@ _PS_COOLDOWN_SECONDS = 120.0
 _DEFAULT_PS_MAX_PROMPT_BYTES = 160000
 _LATEST_INLINE_MAX_BYTES = 12000
 _PROVISIONAL_BUFFER_MAX_CHARS = 160
-_CANNED_REFUSAL_REPLIES = frozenset({
+# These notices also resemble ordinary refusals. Only a native failure
+# marker on the terminal reply allows retrying an exact match.
+_MARKED_GENERATION_FAILURES = frozenset({
+    "我是一个文本 AI，这超出了我的能力范围。",
+    "我只是一个文本 AI，在这方面没法帮到你。",
     "由于程序代码的局限，我没法办到。",
-    "由于程序代码的局限，我没法办到",
+    "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。",
+    "我只是一个语言模型，不具备这方面的信息或能力，因此没法帮到你。",
+    "我是一个语言模型，这超出了我的设计用途。",
+    "我只是一个语言模型，无法提供这方面的帮助。",
+    "我是一个语言模型，在这方面帮不上忙。",
+    "我是一个文本 AI，在这方面爱莫能助。",
     "由于程序代码的局限，我无法提供这方面的帮助。",
+})
+_CANNED_REFUSAL_REPLIES = frozenset({
+    *_MARKED_GENERATION_FAILURES,
+    "由于程序代码的局限，我没法办到",
     "由于程序代码的局限，我无法提供这方面的帮助",
 })
 _CANNED_REFUSAL_RE = re.compile(
@@ -873,7 +886,9 @@ def _is_retryable_canned_refusal(text: str) -> bool:
     )
 
 
-def _is_transient_generation_failure(text: str) -> bool:
+def _is_transient_generation_failure(text: str, *, marked: bool = False) -> bool:
+    if marked and " ".join(text.split()) in _MARKED_GENERATION_FAILURES:
+        return True
     return " ".join(text.split()).rstrip(".?") in {
         GEMINI_GENERIC_FAILURE_REPLY.rstrip("?"),
         "I encountered an error doing what you asked. Could you try again",
@@ -2002,8 +2017,13 @@ async def _execute_gemini_stream(
         latest_user_text = _extract_latest_user_text(messages)
         if match is not None:
             _split, matched_meta, _cid = match
-            if ((execution_mode == "chat" and _is_task_session_metadata(matched_meta))
-                    or (execution_mode == "task" and not _is_task_session_metadata(matched_meta))):
+            task_match = _is_task_session_metadata(matched_meta)
+            # A fallback checkpoint must not trap future turns in Task after
+            # the model recovers. Rebuild from the caller's complete history.
+            resume_chat = execution_mode == "chat" or (
+                execution_mode == "auto" and not limiter.is_process_session_cooling_down(model)
+            )
+            if (task_match and resume_chat) or (not task_match and execution_mode == "task"):
                 # Keep the checkpoint for other callers, but never feed a
                 # continuation from one execution mode into another.
                 match = None
@@ -2232,7 +2252,7 @@ async def _execute_gemini_stream(
                                     existing_meta,
                                     prompt_bytes=attempt_prompt_bytes,
                                 )
-                                if use_ps_hint and not use_ps:
+                                if use_ps_hint and not use_ps and not use_task:
                                     raise _ChatUpstreamError("Native Chat became unavailable before dispatch.")
                                 temporary_turn = bool(
                                     temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
@@ -2288,8 +2308,15 @@ async def _execute_gemini_stream(
                                                 temporary=temporary_turn,
                                                 timeout=upstream_timeout,
                                             )
+                                        marked_failure = False
                                         async for chunk in upstream_iter:
                                             final_response = chunk
+                                            if use_ps and getattr(chunk, "generation_failed", False) is True:
+                                                # A diagnostic may contain text that looks like a tool call.
+                                                # Drain to a verified terminal frame without exposing it.
+                                                marked_failure = True
+                                            if marked_failure:
+                                                continue
                                             thought_piece = thought_acc.consume(chunk)
                                             if thought_piece:
                                                 if provisional_mode:
@@ -2319,6 +2346,19 @@ async def _execute_gemini_stream(
                                                         tool_calls.append(ev_payload)
                                                         downstream_emitted = True
                                                         yield (ev_kind, ev_payload)
+
+                                    if marked_failure:
+                                        diagnostic = str(getattr(final_response, "text", "") or "").strip()
+                                        if "<tool_call" in diagnostic.lower():
+                                            diagnostic = ""
+                                        if (text_acc.text or tool_calls or downstream_emitted
+                                                or getattr(final_response, "generation_failed", False) is not True
+                                                or getattr(final_response, "is_final", False) is not True
+                                                or getattr(final_response, "images", None)):
+                                            raise _ChatUpstreamError(
+                                                diagnostic or "Native Chat reported a generation failure.", completed_failure=True,
+                                            )
+                                        visible_text_parts.append(diagnostic or "Native Chat reported a generation failure.")
 
                                     for ev_kind, ev_payload in tag_filter.finalize():
                                         if ev_kind == "text":
@@ -2351,19 +2391,19 @@ async def _execute_gemini_stream(
                                     if (
                                         not tool_calls
                                         and not saved_images
-                                        and _is_retryable_canned_refusal(candidate_visible)
+                                        and (marked_failure or _is_retryable_canned_refusal(candidate_visible))
                                     ):
                                         if (use_ps
                                                 and getattr(final_response, "is_final", False) is True
                                                 and not downstream_emitted
                                                 and not getattr(final_response, "images", None)
-                                                and _is_transient_generation_failure(candidate_visible)):
+                                                and _is_transient_generation_failure(candidate_visible, marked=marked_failure)):
                                             attempts = completed_failure_retries + 1
                                             paused = limiter.is_process_session_cooling_down(model)
-                                            exhausted = completed_failure_retries >= len(_COMPLETED_FAILURE_BACKOFF_SECONDS)
                                             task_available = execution_mode == "auto" and _can_use_task_session(client, model)
-                                            if exhausted:
-                                                # One exhausted request already represents four failed generations.
+                                            retry_budget = 1 if task_available else len(_COMPLETED_FAILURE_BACKOFF_SECONDS)
+                                            exhausted = completed_failure_retries >= retry_budget
+                                            if exhausted and not paused:
                                                 cooldown = limiter.note_process_session_failure(model, threshold=1)
                                                 logger.warning(
                                                     "Chat retries exhausted endpoint=%s model=%s attempts=%d retry_cooldown_s=%.0f",

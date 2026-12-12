@@ -105,7 +105,61 @@ def test_init_frame_encodes_text_file_alongside_continuation():
     assert nested(inner, 72, 8).decode() == "CONT"
 
 
-@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns", "poll_dns", "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
+def _reply_frame(inner: bytes, *, final: bool = False) -> bytes:
+    payload = ps.pb_bytes(4, ps.pb_bytes(4, inner))
+    if final:
+        payload = ps.pb_varint(1, 1) + payload
+    return ps.pb_bytes(2, ps.pb_bytes(7, ps.pb_bytes(1, payload)))
+
+
+def _candidate(text: str, rcid: str = "rc_original") -> bytes:
+    return ps.pb_bytes(5, ps.pb_str(1, rcid) + ps.pb_bytes(2, ps.pb_str(1, text)))
+
+
+@pytest.mark.parametrize("marker, expected", [
+    (ps.pb_varint(32, 1), True),
+    (b"", False),
+    (ps.pb_varint(32, 0), False),
+    (ps.pb_varint(32, 2), False),
+    (ps.pb_bytes(32, b"\x01"), False),
+    (ps.pb_varint(32, 0) + ps.pb_varint(32, 1), False),
+    (ps.pb_varint(32, 1) + ps.pb_varint(32, 0), False),
+    (ps.pb_varint(32, 1) + ps.pb_bytes(32, b"1"), False),
+    (ps.pb_varint(32, 1) + ps.pb_varint(32, 1), False),
+    (ps.pb_varint(32, 1) + b"\x80", False),
+    (ps.pb_varint(32, 1)[:-1] + b"\x81", False),
+])
+def test_generation_failure_requires_an_unambiguous_wire_flag(marker, expected):
+    frame = ps.parse_process_session_frame(_reply_frame(_candidate("response") + marker))
+    assert frame.generation_failed is expected
+    assert frame.text == "response"
+    assert not frame.is_final_candidate and frame.continuation_token is None
+
+
+def test_generation_failure_cannot_cross_reply_or_candidate_boundaries():
+    flag = ps.pb_varint(32, 1)
+    first = _candidate("first")
+    second = _candidate("second", "rc_other")
+    for raw in (
+        _reply_frame(flag),
+        _reply_frame(first + second + flag),
+        _reply_frame(ps.pb_bytes(5, ps.pb_str(1, "rc_a") + ps.pb_str(1, "rc_b") + ps.pb_bytes(2, ps.pb_str(1, "text"))) + flag),
+        _reply_frame(ps.pb_bytes(5, ps.pb_bytes(2, ps.pb_str(1, "text")) + b"\x80") + flag),
+        _reply_frame(first + flag) + _reply_frame(second),
+        _reply_frame(first) + _reply_frame(flag),
+        _reply_frame(first) + flag,
+        _reply_frame(first + flag) + b"\x80",
+        _reply_frame(ps.pb_bytes(5, ps.pb_bytes(2, ps.pb_str(1, "text")) + flag)),
+    ):
+        assert not ps.parse_process_session_frame(raw).generation_failed
+
+
+@pytest.mark.parametrize("phase", [
+    "shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error",
+    "get_empty", "complete", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns", "poll_dns",
+    "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close",
+    "flagged_partial", "flagged_terminal", "flagged_other", "flagged_split", "flagged_changed", "flagged_unfinished", "flagged_interleaved",
+])
 def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
     from src import client_manager
     from curl_cffi import requests
@@ -124,7 +178,11 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     real_monotonic = ps.time.monotonic
     if phase == "late_content":
         monkeypatch.setattr(ps.time, "monotonic", lambda: real_monotonic() + clock_offset[0])
-    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns", "poll_dns", "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
+    successful = {
+        "complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns",
+        "poll_dns", "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content",
+        "flagged_partial", "flagged_terminal", "flagged_other", "flagged_split", "flagged_changed", "flagged_unfinished", "flagged_interleaved",
+    }
     real_sleep = asyncio.sleep
     if phase in {"poll_503", "poll_date"}:
         async def record_sleep(delay):
@@ -166,6 +224,29 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
                 return
             if phase in successful or phase == "partial_close":
                 await submitted.wait()
+                if phase.startswith("flagged_"):
+                    flag = ps.pb_varint(32, 1)
+                    first = _candidate("Read partial") + flag
+                    final = _candidate("Read full attachment", "rc_other" if phase == "flagged_other" else "rc_original")
+                    if phase != "flagged_partial":
+                        final += flag
+                    final += ps.pb_str(26, "TEST_CONTINUATION")
+                    frames = [_reply_frame(first), _reply_frame(final, final=True)]
+                    if phase in {"flagged_split", "flagged_changed", "flagged_unfinished", "flagged_interleaved"}:
+                        def identity(rid):
+                            return ps.pb_bytes(2, ps.pb_str(1, "c_test") + ps.pb_str(2, rid))
+
+                        answer = identity("r_test") + _candidate("Read full attachment") + flag
+                        token = identity("r_other" if phase == "flagged_changed" else "r_test")
+                        frames = [
+                            _reply_frame(answer, final=phase != "flagged_unfinished"),
+                            _reply_frame(identity("r_other" if phase == "flagged_interleaved" else "r_test")
+                                         + ps.pb_bytes(11, b"")),
+                            _reply_frame(token + ps.pb_str(26, "TEST_CONTINUATION")),
+                        ]
+                    batch = json.dumps([[i, [base64.b64encode(raw).decode()]] for i, raw in enumerate(frames, 7)])
+                    yield f"{len(batch)}\n{batch}\n".encode()
+                    return
                 if phase == "late_content":
                     clock_offset[0] = 240.0
                 partial = phase == "partial_close" or (phase == "poll_after_content" and self.number == 1)
@@ -222,15 +303,19 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
     monkeypatch.setattr(ps, "_sdk_upload_file", upload)
     monkeypatch.setattr(requests, "AsyncSession", Session)
-    monkeypatch.setattr(ps, "parse_process_session_frame", lambda raw: ps.ProcessSessionFrame(
-        text="Read partial" if raw == b"partial candidate" else "Read full attachment", cid="c_test",
-        continuation_token=None if raw == b"partial candidate" else "TEST_CONTINUATION",
-    ))
+    if not phase.startswith("flagged_"):
+        monkeypatch.setattr(ps, "parse_process_session_frame", lambda raw: ps.ProcessSessionFrame(
+            text="Read partial" if raw == b"partial candidate" else "Read full attachment", cid="c_test",
+            continuation_token=None if raw == b"partial candidate" else "TEST_CONTINUATION",
+        ))
 
     async def run():
         if phase in successful:
             chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=None if phase in {"prompt_timeout", "poll_tls_text"} else [str(path)], timeout=0)]
             assert chunks[-1].text == "Read full attachment"
+            if phase.startswith("flagged_"):
+                assert [chunk.is_final for chunk in chunks] == [False, True]
+                assert [chunk.generation_failed for chunk in chunks] == [True, phase in {"flagged_terminal", "flagged_split"}]
             if phase == "poll_after_content":
                 assert [chunk.text for chunk in chunks] == ["Read partial", "Read full attachment"]
             return

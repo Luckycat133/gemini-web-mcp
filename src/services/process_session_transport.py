@@ -194,9 +194,11 @@ def pb_str(field_num: int, text: str) -> bytes:
     return pb_bytes(field_num, text.encode("utf-8"))
 
 
-def iter_pb_fields(buf: bytes) -> list[tuple[int, int, Any]]:
-    """Parse top-level protobuf fields as (field_number, wire_type, value)."""
+def iter_pb_fields(buf: bytes, *, require_complete: bool = False) -> list[tuple[int, int, Any]]:
+    """Parse (number, wire type, value), optionally rejecting partial messages."""
     fields: list[tuple[int, int, Any]] = []
+    # Existing callers can read a partial prefix. Replay evidence requires an intact message.
+    incomplete: list[tuple[int, int, Any]] = [] if require_complete else fields
     i = 0
     n = len(buf)
     while i < n:
@@ -210,11 +212,13 @@ def iter_pb_fields(buf: bytes) -> list[tuple[int, int, Any]]:
                 break
             shift += 7
             if shift > 63:
-                return fields
+                return incomplete
+        else:
+            return incomplete
         field_num = tag >> 3
         wire_type = tag & 7
         if field_num == 0:
-            break
+            return incomplete
         if wire_type == 0:
             val = 0
             shift = 0
@@ -226,11 +230,13 @@ def iter_pb_fields(buf: bytes) -> list[tuple[int, int, Any]]:
                     break
                 shift += 7
                 if shift > 63:
-                    return fields
+                    return incomplete
+            else:
+                return incomplete
             fields.append((field_num, 0, val))
         elif wire_type == 1:
             if i + 8 > n:
-                break
+                return incomplete
             fields.append((field_num, 1, buf[i : i + 8]))
             i += 8
         elif wire_type == 2:
@@ -244,18 +250,20 @@ def iter_pb_fields(buf: bytes) -> list[tuple[int, int, Any]]:
                     break
                 shift += 7
                 if shift > 63:
-                    return fields
+                    return incomplete
+            else:
+                return incomplete
             if i + length > n:
-                break
+                return incomplete
             fields.append((field_num, 2, buf[i : i + length]))
             i += length
         elif wire_type == 5:
             if i + 4 > n:
-                break
+                return incomplete
             fields.append((field_num, 5, buf[i : i + 4]))
             i += 4
         else:
-            break
+            return incomplete
     return fields
 
 
@@ -473,10 +481,30 @@ class ProcessSessionFrame:
     thoughts: str = ""
     continuation_token: str | None = None
     is_final_candidate: bool = False
+    generation_failed: bool = False
+
+
+def _verified_failure_flag(raw_pb: bytes) -> bool:
+    """Never combine a failure marker with a sibling reply or a partial message."""
+    node = raw_pb
+    for number in (2, 7, 1, 4, 4):
+        children = [(wire, value) for field, wire, value in iter_pb_fields(node, require_complete=True)
+                    if field == number]
+        if len(children) != 1 or children[0][0] != 2:
+            return False
+        node = children[0][1]
+    fields = iter_pb_fields(node, require_complete=True)
+    flags = [(wire, value) for field, wire, value in fields if field == 32]
+    candidates = [(wire, value) for field, wire, value in fields if field == 5]
+    if flags != [(0, 1)] or len(candidates) != 1 or candidates[0][0] != 2:
+        return False
+    candidate = iter_pb_fields(candidates[0][1], require_complete=True)
+    return bool(candidate) and sum(field == 1 for field, _, _ in candidate) <= 1
 
 
 def parse_process_session_frame(raw_pb: bytes) -> ProcessSessionFrame:
     frame = ProcessSessionFrame()
+    failure_hint = False
     for f2, wt2, b2 in iter_pb_fields(raw_pb):
         if f2 != 2 or wt2 != 2 or not isinstance(b2, (bytes, bytearray)):
             continue
@@ -494,6 +522,8 @@ def parse_process_session_frame(raw_pb: bytes) -> ProcessSessionFrame:
                             if fb != 4 or wtb != 2 or not isinstance(bb, (bytes, bytearray)):
                                 continue
                             for fc, wtc, bc in iter_pb_fields(bytes(bb)):
+                                if fc == 32 and wtc == 0 and bc == 1:
+                                    failure_hint = True
                                 if wtc != 2 or not isinstance(bc, (bytes, bytearray)):
                                     continue
                                 if fc == 2:
@@ -515,6 +545,8 @@ def parse_process_session_frame(raw_pb: bytes) -> ProcessSessionFrame:
                                         frame.thoughts = thoughts
                                 elif fc == 26 and bc:
                                     frame.continuation_token = bytes(bc).decode("utf-8", errors="replace")
+    if failure_hint and frame.text:
+        frame.generation_failed = _verified_failure_flag(raw_pb)
     return frame
 
 
@@ -530,6 +562,7 @@ class ProcessSessionChunk:
     continuation_token: str | None = None
     is_final: bool = False
     images: list[Any] = field(default_factory=list)
+    generation_failed: bool = False
 
     @property
     def metadata(self) -> list[str]:
@@ -860,6 +893,7 @@ async def stream_process_session(
                 nonlocal sid_failure, channel_valid, recovered_cid, recovered_rid, recovered_rcid, recovery_identity_confirmed
                 poll_failures = 0
                 recovery_attempted = False
+                failed_candidate: tuple[str, str, str, str] | None = None
 
                 def verify_recovery_owner() -> None:
                     if recovered_cid is not None and (
@@ -1051,6 +1085,25 @@ async def stream_process_session(
                                                     last_seq = sequence
                                                     saw_progress = True
                                                     poll_failures = 0
+                                                # The terminal token can follow the final candidate in a
+                                                # separate frame. Bind that pair to one exact reply.
+                                                failed = frame.generation_failed and all(
+                                                    not old or not new or old == new
+                                                    for old, new in ((cid, frame.cid), (r_id, frame.rid), (rcid, frame.rcid))
+                                                )
+                                                # Identity-only status updates can occur between these
+                                                # frames. Any new candidate, text or identity cancels the link.
+                                                same_reply = bool(
+                                                    failed_candidate and frame.cid and frame.rid
+                                                    and not (frame.text or frame.thoughts or frame.rcid)
+                                                    and (frame.cid, frame.rid, rcid, best_text) == failed_candidate
+                                                )
+                                                token_confirms_failure = same_reply and bool(frame.continuation_token)
+                                                if not same_reply:
+                                                    failed_candidate = None
+                                                if (failed and frame.is_final_candidate and frame.cid
+                                                        and frame.rid and frame.rcid and not frame.continuation_token):
+                                                    failed_candidate = (frame.cid, frame.rid, frame.rcid, frame.text)
                                                 if frame.cid:
                                                     cid = frame.cid
                                                     server_cid_observed = True
@@ -1083,6 +1136,7 @@ async def stream_process_session(
                                                         rcid=rcid,
                                                         continuation_token=cont_token,
                                                         is_final=bool(frame.continuation_token),
+                                                        generation_failed=token_confirms_failure or (failed and frame.text == best_text),
                                                     )
                                                     await queue.put(chunk)
                                                 if frame.continuation_token:

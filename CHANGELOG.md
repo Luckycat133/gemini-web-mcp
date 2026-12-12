@@ -19,6 +19,14 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.27] - 2026-12-12
+
+### Fixed
+
+- Reject marked native Chat failures before streaming or parsing tools. Known Chinese failure notices require both a verified terminal failure marker and an exact message match for recovery. Unknown diagnostics and policy refusals do not trigger a replay.
+- In auto mode with Task available, retry confirmed generic Chat failures once after 2 seconds, then use one same-model Task. Preserve explicit Chat and Task behavior and handle cooldown changes while queued.
+- Return auto conversations to Chat with the full submitted history and files after the 120-second model cooldown expires or a successful native Chat clears it.
+
 ## [0.25.26] - 2026-12-12
 
 ### Changed
