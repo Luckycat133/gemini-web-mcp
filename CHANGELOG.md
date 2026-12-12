@@ -19,6 +19,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.22] - 2026-12-12
+
+### Fixed
+
+- Retry a confirmed terminal (`is_final=true`) native `processSession` Chat generic generation failure (`I'm having a hard time fulfilling your request. Can I help you with something else instead?`, `I encountered an error doing what you asked. Could you try again?`, or `Sorry, something went wrong. Please try your request again.`) once after a 2-second backoff when no tool calls, images, or downstream output were emitted. Discard the failed remote chat, preserve the same model and native transport (refusing if the account or transport eligibility changes during backoff), and rebuild the full conversation history and attachments (`message.txt`).
+- Keep unconfirmed/unknown outcomes, cancellations, non-final responses, SDK EOF without exact native completion, policy refusals, and second consecutive failures non-replayed (`x-should-retry: false`).
+
 ## [0.25.21] - 2026-12-12
 
 ### Fixed

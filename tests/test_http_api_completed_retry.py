@@ -1,0 +1,165 @@
+"""Only confirmed, unexposed native generation failures can be retried."""
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from starlette.testclient import TestClient
+
+from src import http_api
+from src.constants import GEMINI_GENERIC_FAILURE_REPLY
+from src.services.process_session_transport import ProcessSessionChunk, ProcessSessionUncertainError
+
+
+@pytest.fixture
+def runtime(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
+    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
+    monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
+    client = SimpleNamespace(_running=True, build_label="boq_ready")
+    monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(http_api, "schedule_remote_chat_cleanup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(http_api, "_cleanup_chat_ids", AsyncMock())
+    monkeypatch.setattr(http_api, "_save_generated_images", AsyncMock(return_value=[]))
+    account = ["original-owner"]
+    monkeypatch.setattr(http_api, "current_account_key", lambda: account[0])
+    sleeps = []
+    original_sleep = asyncio.sleep
+
+    async def sleep(delay):
+        if delay == 2.0:
+            sleeps.append(delay)
+            await original_sleep(0)
+        else:
+            await original_sleep(delay)
+
+    monkeypatch.setattr(http_api.asyncio, "sleep", sleep)
+    return client, account, sleeps
+
+
+@pytest.mark.parametrize("model", ["hydrogen", "neon", "carbon"])
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_verified_failure_retries_once_with_same_model_and_full_context(monkeypatch, runtime, model, endpoint, stream):
+    _, _, sleeps = runtime
+    monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100")
+    calls = []
+
+    async def native(**kwargs):
+        files = tuple(Path(p).read_bytes() for p in kwargs.get("files") or [])
+        calls.append((kwargs, files))
+        yield ProcessSessionChunk(
+            text=GEMINI_GENERIC_FAILURE_REPLY if len(calls) == 1 else "RETRY_OK",
+            thoughts="unexposed thinking" if len(calls) == 1 else "",
+            cid=f"c_completed_{len(calls)}", continuation_token="done", is_final=True,
+        )
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    payload = {"model": f"gemini-4-{model}", "stream": stream, "system": "RULES " + "A" * 300,
+               "messages": [{"role": "user", "content": "ORIGINAL_QUESTION"}]}
+    with TestClient(http_api.create_app()) as client:
+        response = client.post(endpoint, json=payload)
+    assert response.status_code == 200
+    assert "RETRY_OK" in response.text and GEMINI_GENERIC_FAILURE_REPLY not in response.text
+    assert "unexposed thinking" not in response.text
+    assert len(calls) == 2 and sleeps == [2.0]
+    assert all(call[0]["model"] == model and call[0]["thinking_level"] == "medium" for call in calls)
+    assert calls[0][1] == calls[1][1]
+    assert all(b"ORIGINAL_QUESTION" in b"".join(call[1]) for call in calls)
+    assert all(not Path(p).exists() for call, _ in calls for p in call.get("files") or [])
+
+
+@pytest.mark.parametrize("outcome", ["twice", "nonterminal", "unknown", "policy", "images", "tool", "account", "init_account", "transport"])
+def test_retry_boundaries(monkeypatch, runtime, outcome):
+    client, account, sleeps = runtime
+    calls = []
+    sdk = AsyncMock()
+    client.generate_content_stream = sdk
+    if outcome == "init_account":
+        initializations = []
+
+        async def initialize():
+            initializations.append(1)
+            if len(initializations) == 3:
+                account[0] = "different-owner"
+            return client
+
+        monkeypatch.setattr(http_api, "initialize_client", initialize)
+
+    async def native(**kwargs):
+        calls.append(kwargs)
+        if outcome == "unknown":
+            yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, cid="c_unknown")
+            raise ProcessSessionUncertainError("original result unknown")
+        text = "I can't help with that." if outcome == "policy" else GEMINI_GENERIC_FAILURE_REPLY
+        if outcome == "tool":
+            text += '\n<tool_call>{"name":"Read","arguments":{"file_path":"x"}}</tool_call>'
+        yield ProcessSessionChunk(text=text, cid=f"c_boundary_{len(calls)}", is_final=outcome != "nonterminal",
+                                  images=[object()] if outcome == "images" else [])
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    original_sleep = asyncio.sleep
+
+    async def change_during_backoff(delay):
+        if delay == 2.0:
+            if outcome == "account":
+                account[0] = "different-owner"
+            elif outcome == "transport":
+                monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "0")
+        await original_sleep(delay)
+
+    if outcome in {"account", "transport"}:
+        monkeypatch.setattr(http_api.asyncio, "sleep", change_during_backoff)
+    with TestClient(http_api.create_app()) as tc:
+        response = tc.post("/v1/messages", json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "once"}],
+            "tools": [{"name": "Read", "input_schema": {"type": "object"}}]})
+    assert response.status_code == (200 if outcome == "tool" else 502)
+    assert len(calls) == (2 if outcome == "twice" else 1)
+    sdk.assert_not_called()
+    if outcome == "twice":
+        assert sleeps == [2.0]
+        assert response.json()["error"]["message"] == GEMINI_GENERIC_FAILURE_REPLY
+        assert response.headers["x-should-retry"] == "false"
+    elif outcome not in {"account", "init_account", "transport"}:
+        assert not sleeps
+
+
+def test_sdk_eof_without_exact_native_completion_is_not_retried(monkeypatch, runtime):
+    client, _, sleeps = runtime
+    client.build_label = None
+    client.start_chat = lambda **kwargs: SimpleNamespace(metadata=[])
+    calls = []
+
+    async def sdk(**kwargs):
+        calls.append(kwargs)
+        yield SimpleNamespace(text=GEMINI_GENERIC_FAILURE_REPLY, thoughts="", images=[], is_final=True)
+
+    client.generate_content_stream = sdk
+    with TestClient(http_api.create_app()) as tc:
+        response = tc.post("/v1/messages", json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "once"}]})
+    assert response.status_code == 502
+    assert len(calls) == 1 and not sleeps
+
+
+def test_completed_failure_in_sticky_chat_rebuilds_entire_history(monkeypatch, runtime):
+    calls = []
+
+    async def native(**kwargs):
+        calls.append(kwargs)
+        text = {1: "FIRST_ANSWER", 2: GEMINI_GENERIC_FAILURE_REPLY}.get(len(calls), "RECOVERED")
+        yield ProcessSessionChunk(text=text, cid=f"c_sticky_{len(calls)}", continuation_token="continue", is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    messages = [{"role": "user", "content": "FIRST_QUESTION"}]
+    with TestClient(http_api.create_app()) as tc:
+        first = tc.post("/v1/messages", json={"model": "gemini-4-neon", "system": "ORIGINAL_RULES", "messages": messages})
+        assert first.status_code == 200
+        messages += [{"role": "assistant", "content": "FIRST_ANSWER"}, {"role": "user", "content": "NEXT_QUESTION"}]
+        second = tc.post("/v1/messages", json={"model": "gemini-4-neon", "system": "ORIGINAL_RULES", "messages": messages})
+    assert second.status_code == 200 and "RECOVERED" in second.text
+    assert len(calls) == 3
+    assert calls[1]["continuation"] is not None and calls[2]["continuation"] is None
+    assert all(marker in calls[2]["prompt"] for marker in ["ORIGINAL_RULES", "FIRST_QUESTION", "FIRST_ANSWER", "NEXT_QUESTION"])

@@ -845,7 +845,8 @@ def test_native_http_chat_never_changes_transport_after_failure_or_cooldown(monk
                     assert response.headers["x-should-retry"] == "false"
                 else:
                     assert "x-should-retry" not in response.headers
-    assert len(calls) == 2 and all(call["model"] == model for call in calls)
+    assert len(calls) == (4 if outcome == "refusal" else 2)
+    assert all(call["model"] == model for call in calls)
     assert sdk_calls == []
 
 

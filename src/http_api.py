@@ -50,7 +50,7 @@ from .client_wrapper import (
     recover_client_connection,
     schedule_remote_chat_cleanup,
 )
-from .constants import is_generation_failure_reply, is_research_refusal_reply
+from .constants import GEMINI_GENERIC_FAILURE_REPLY, is_generation_failure_reply, is_research_refusal_reply
 from .domain.results import DomainErrorCode, classify_exception
 from .domain import CleanupObservation, CleanupState
 from .infrastructure.account_identity import current_account_key
@@ -845,6 +845,14 @@ def _is_retryable_canned_refusal(text: str) -> bool:
         or is_research_refusal_reply(normalized)
         or (len(normalized) <= _PROVISIONAL_BUFFER_MAX_CHARS and bool(_CANNED_REFUSAL_RE.match(normalized)))
     )
+
+
+def _is_transient_generation_failure(text: str) -> bool:
+    return " ".join(text.split()).rstrip(".?") in {
+        GEMINI_GENERIC_FAILURE_REPLY.rstrip("?"),
+        "I encountered an error doing what you asked. Could you try again",
+        "Sorry, something went wrong. Please try your request again",
+    }
 
 
 def _extract_latest_user_text(messages: list[_PreparedMessage]) -> str:
@@ -1996,6 +2004,7 @@ async def _execute_gemini_stream(
         reservation_consumed = False
         attachment_scope_changed = False
         generation_uncertain = False
+        completed_failure_error: str | None = None
         inline_budget = _inline_prompt_max_bytes()
         ps_budget = _ps_max_prompt_bytes()
         if ps_budget > 0 and process_session_enabled() and model in process_session_models():
@@ -2037,6 +2046,8 @@ async def _execute_gemini_stream(
 
         try:
             while True:
+                if completed_failure_error is not None and current_account_key() != cleanup_lease.owner:
+                    raise ProcessSessionAttachmentScopeChanged("Chat account changed before retrying a completed failure.")
                 text_acc = _FieldDeltaAccumulator("text_delta", "text")
                 thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
                 tag_filter = _StreamTagFilter(allowed_tools)
@@ -2116,6 +2127,8 @@ async def _execute_gemini_stream(
                                 existing_meta,
                                 prompt_bytes=attempt_prompt_bytes,
                             )
+                            if completed_failure_error is not None and not use_ps_hint:
+                                raise _ChatUpstreamError(completed_failure_error, completed_failure=True)
                             async with limiter.slot(
                                 reserved=use_reserved,
                                 model=model,
@@ -2128,6 +2141,8 @@ async def _execute_gemini_stream(
                             ) as slot_id:
                                 if not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
+                                if completed_failure_error is not None and current_account_key() != cleanup_lease.owner:
+                                    raise ProcessSessionAttachmentScopeChanged("Chat account changed before retrying a completed failure.")
                                 use_ps = _can_use_process_session(
                                     client,
                                     model,
@@ -2246,17 +2261,32 @@ async def _execute_gemini_stream(
                                         and not saved_images
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
-                                        raise _ChatUpstreamError(candidate_visible, completed_failure=True)
-                                    if use_ps:
-                                        limiter.note_process_session_success(model)
-                                    for ev in _flush_provisional():
-                                        yield ev
-                                    chat_meta = (
-                                        getattr(final_response, "metadata", None)
-                                        if use_ps
-                                        else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
-                                    )
-                                    observed_meta = _normalize_chat_metadata(chat_meta)
+                                        if (completed_failure_error is None and use_ps
+                                                and getattr(final_response, "is_final", False) is True
+                                                and not downstream_emitted
+                                                and not getattr(final_response, "images", None)
+                                                and _is_transient_generation_failure(candidate_visible)):
+                                            completed_failure_error = candidate_visible
+                                            await _discard_attempt_chat(active_chat, final_response)
+                                            retry_requested = retry_fresh = True
+                                            retry_delay = 2.0
+                                            logger.warning(
+                                                "Retrying confirmed Chat generation failure attempt=1 backoff=2s endpoint=%s model=%s",
+                                                endpoint, model,
+                                            )
+                                        else:
+                                            raise _ChatUpstreamError(candidate_visible, completed_failure=True)
+                                    if not retry_requested:
+                                        if use_ps:
+                                            limiter.note_process_session_success(model)
+                                        for ev in _flush_provisional():
+                                            yield ev
+                                        chat_meta = (
+                                            getattr(final_response, "metadata", None)
+                                            if use_ps
+                                            else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
+                                        )
+                                        observed_meta = _normalize_chat_metadata(chat_meta)
                                 except asyncio.CancelledError as error:
                                     if getattr(error, "process_session_uncertain", False):
                                         await _retain_uncertain(error)
