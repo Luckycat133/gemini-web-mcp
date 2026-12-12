@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -72,6 +73,42 @@ def test_schedule_does_not_override_retained_or_completed(monkeypatch, tmp_path)
     store.finish("acc", "c_completed", token, verified=True, diagnostic_id=None)
     store.schedule("acc", "c_completed", 1000.0, "y", retain=False)
     assert store.get("acc", "c_completed")["state"] == "completed"
+
+
+@pytest.mark.parametrize(("source", "retain"), [
+    ("http_api:sticky", False),
+    ("http_api:cleanup_retry", False),
+    ("http_api:active", True),
+    ("http_api:sticky", True),
+    ("gemini_run_task:completed", False),
+])
+def test_legacy_task_repair_from_another_connection(monkeypatch, tmp_path, source, retain):
+    _fixed_clock(monkeypatch)
+    store = CleanupStore(tmp_path / "cleanup.sqlite3")
+    # An old worker can have opened the database before the gateway started.
+    legacy = sqlite3.connect(store.path)
+    try:
+        store.schedule("acc", "c_task", 1600.0, source, retain=retain)
+        before = store.get("acc", "c_task")
+        # Exercise the old writer directly, bypassing current Python guards.
+        with legacy:
+            legacy.execute("""INSERT INTO cleanup (account_key,chat_id,state,delete_at,source)
+                VALUES (?,?,'pending',1000.0,'gemini_run_task:repaired')
+                ON CONFLICT(account_key,chat_id) DO UPDATE SET state='pending',
+                delete_at=excluded.delete_at, source=excluded.source
+                WHERE cleanup.state IN ('retained','pending')""",
+                (before["account_key"], "c_task"))
+    finally:
+        legacy.close()
+
+    if source == "gemini_run_task:completed":
+        assert store.get("acc", "c_task")["source"] == "gemini_run_task:repaired"
+        assert store.claim("acc", "c_task") is not None
+        return
+    assert store.get("acc", "c_task") == before
+    assert store.claim("acc", "c_task") is None
+    _fixed_clock(monkeypatch, 1600.0)
+    assert (store.claim("acc", "c_task") is None) == retain
 
 
 def test_schedule_respects_active_lease(monkeypatch, tmp_path):

@@ -87,6 +87,17 @@ class CleanupStore:
             diagnostic_id TEXT, lease_token TEXT, lease_until REAL,
             PRIMARY KEY (account_key, chat_id))""")
         try:
+            # Other MCP processes can outlive a gateway upgrade. Their legacy
+            # repair UPSERT runs after reading pending state, sometimes after
+            # the gateway has already pinned the next turn. Check ownership
+            # atomically in the shared database, including for old writers.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS preserve_http_task_cleanup_v1
+                BEFORE UPDATE OF source ON cleanup
+                WHEN OLD.state IN ('pending', 'retained') AND OLD.source GLOB 'http_api:*'
+                 AND NEW.state = 'pending' AND NEW.source = 'gemini_run_task:repaired'
+                BEGIN
+                    SELECT RAISE(IGNORE);
+                END""")
             with db:
                 yield db
         finally:

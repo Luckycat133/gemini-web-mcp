@@ -19,6 +19,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.29] - 2026-12-12
+
+### Fixed
+
+- Protect HTTP Task cleanup schedules from older MCP processes sharing the same SQLite database. A legacy repair could claim an active conversation before Claude Code returned its tool result, causing HTTP 502.
+
 ## [0.25.28] - 2026-12-12
 
 ### Fixed

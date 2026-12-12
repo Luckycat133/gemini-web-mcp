@@ -26,6 +26,12 @@ Complete history, system instructions, virtual-tool definitions and all attachme
 
 Task execution is **not native Temporary Chat**. HTTP leases own its retention and verified cleanup. Streaming auto requests do not promise a Temporary Chat header, because recovery may use Task. Native Task may use its existing authorized Gemini capabilities; choose explicit `chat` when only Chat execution is wanted.
 
+## Shared cleanup database
+
+On opening the cleanup store, version 0.25.29 installs the SQLite trigger `preserve_http_task_cleanup_v1`. If a legacy MCP process tries to replace a pending or retained HTTP schedule with an immediate `gemini_run_task:repaired` cleanup, the database ignores that update. Normal expiration, HTTP cleanup retries and explicit cleanup continue to work. Existing deletion claims and completed deletions remain unchanged.
+
+If an older process already claimed the conversation, the gateway can return HTTP 502 with `The Chat conversation could not be protected from cleanup.` The gateway stops before dispatching that continuation. Check the last tool result before resuming so a completed action is never repeated.
+
 ## Response diagnostics
 
 `/health` advertises `chat_only: false`, `automatic_transport_fallback: true` and `execution_modes: ["auto", "chat", "task"]`. `X-Gemini-Execution-Policy` identifies the requested policy. Non-streaming successful responses also identify the actual `X-Gemini-Execution-Mode`, native Temporary Chat status, and `X-Gemini-Operation-Id` for Task results. Recoverable Task errors retain the original operation ID rather than requesting another generation. Streaming errors retain that handle in their error message.
