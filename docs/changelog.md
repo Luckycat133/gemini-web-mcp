@@ -16,6 +16,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.25] - 2026-12-12
+
+### Changed
+
+- HTTP native Chat also recognizes the exact terminal sentence `I seem to be encountering an error. Can I try something else for you?` for guarded same-model retries. After retry exhaustion, suppress automatic retries for that model for 120s, still allow new calls, expose `process_session_cooldowns` in `/health`, and clear on success. JSON and streaming errors report the model, attempt count, and remaining pause alongside the original error.
+
 ## [0.25.24] - 2026-12-12
 
 ### Changed

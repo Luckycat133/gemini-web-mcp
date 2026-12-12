@@ -852,6 +852,7 @@ def _is_transient_generation_failure(text: str) -> bool:
     return " ".join(text.split()).rstrip(".?") in {
         GEMINI_GENERIC_FAILURE_REPLY.rstrip("?"),
         "I encountered an error doing what you asked. Could you try again",
+        "I seem to be encountering an error. Can I try something else for you",
         "Sorry, something went wrong. Please try your request again",
     }
 
@@ -926,6 +927,15 @@ class _ChatUpstreamError(RuntimeError):
         super().__init__(message)
         self.original_error = original_error
         self.completed_failure = completed_failure
+
+
+class _ChatRetriesPaused(_ChatUpstreamError):
+    """A confirmed failure stopped by this model's retry budget."""
+
+    def __init__(self, message: str, model: str, attempts: int) -> None:
+        super().__init__(message, completed_failure=True)
+        self.model = model
+        self.attempts = attempts
 
 
 class _StreamGenerateRateLimitedError(RuntimeError):
@@ -2145,6 +2155,10 @@ async def _execute_gemini_stream(
                                     client = await limiter.acquire_slot_client(slot_id)
                                 if completed_failure_error is not None and current_account_key() != cleanup_lease.owner:
                                     raise ProcessSessionAttachmentScopeChanged("Chat account changed before retrying a completed failure.")
+                                # Another request can exhaust its retries while we sleep or queue.
+                                # Never block a caller's first attempt, even during recovery.
+                                if completed_failure_error is not None and limiter.is_process_session_cooling_down(model):
+                                    raise _ChatRetriesPaused(completed_failure_error, model, completed_failure_retries)
                                 use_ps = _can_use_process_session(
                                     client,
                                     model,
@@ -2263,11 +2277,22 @@ async def _execute_gemini_stream(
                                         and not saved_images
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
-                                        if (completed_failure_retries < len(_COMPLETED_FAILURE_BACKOFF_SECONDS) and use_ps
+                                        if (use_ps
                                                 and getattr(final_response, "is_final", False) is True
                                                 and not downstream_emitted
                                                 and not getattr(final_response, "images", None)
                                                 and _is_transient_generation_failure(candidate_visible)):
+                                            attempts = completed_failure_retries + 1
+                                            if limiter.is_process_session_cooling_down(model):
+                                                raise _ChatRetriesPaused(candidate_visible, model, attempts)
+                                            if completed_failure_retries >= len(_COMPLETED_FAILURE_BACKOFF_SECONDS):
+                                                # One exhausted request already represents four failed generations.
+                                                cooldown = limiter.note_process_session_failure(model, threshold=1)
+                                                logger.warning(
+                                                    "Chat retries exhausted endpoint=%s model=%s attempts=%d retry_cooldown_s=%.0f",
+                                                    endpoint, model, attempts, cooldown,
+                                                )
+                                                raise _ChatRetriesPaused(candidate_visible, model, attempts)
                                             completed_failure_error = candidate_visible
                                             await _discard_attempt_chat(active_chat, final_response)
                                             retry_requested = retry_fresh = True
@@ -2508,6 +2533,22 @@ def create_app() -> Starlette:
     )
     media_dir = _media_dir()
 
+    def _chat_error(err: Exception, *, anthropic: bool) -> tuple[int, dict[str, Any], dict[str, str]]:
+        code, error_type, message, headers = _api_error_response_parts(err, anthropic=anthropic)
+        error: dict[str, Any] = {"type": error_type, "message": message}
+        if isinstance(err, _ChatRetriesPaused):
+            remaining = limiter.process_session_cooldowns().get(err.model, 0)
+            error.update(
+                model=f"gemini-4-{err.model}",
+                attempts=err.attempts,
+                retry_cooldown_seconds=remaining,
+                should_retry=False,
+                hint=(f"{err.model} generation failed. Automatic retries paused for {remaining}s. "
+                      "New requests can still run once." if remaining else "Automatic retries are available again."),
+            )
+        body = {"type": "error", "error": error} if anthropic else {"error": error}
+        return code, body, headers
+
     def _base_headers(
         *,
         request_id: str,
@@ -2661,12 +2702,8 @@ def create_app() -> Starlette:
                 temporary_chat=temporary_chat,
             )
         except Exception as err:
-            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=True)
-            return JSONResponse(
-                {"type": "error", "error": {"type": err_type, "message": msg}},
-                status_code=code,
-                headers=err_hdrs,
-            )
+            code, error_body, err_hdrs = _chat_error(err, anthropic=True)
+            return JSONResponse(error_body, status_code=code, headers=err_hdrs)
 
         msg_id = f"msg_{uuid.uuid4().hex[:24]}"
         headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
@@ -2814,8 +2851,8 @@ def create_app() -> Starlette:
                     })
                     yield _anthropic_sse("message_stop", {"type": "message_stop"})
                 except Exception as err:
-                    _code, err_type, msg, _hdrs = _api_error_response_parts(err, anthropic=True)
-                    yield _anthropic_sse("error", {"type": "error", "error": {"type": err_type, "message": msg}})
+                    _code, error_body, _hdrs = _chat_error(err, anthropic=True)
+                    yield _anthropic_sse("error", error_body)
 
             return StreamingResponse(sse_gen(), media_type="text/event-stream", headers=headers)
 
@@ -2828,12 +2865,8 @@ def create_app() -> Starlette:
                 elif kind == "done" and isinstance(payload, dict):
                     done_info = payload
         except Exception as err:
-            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=True)
-            return JSONResponse(
-                {"type": "error", "error": {"type": err_type, "message": msg}},
-                status_code=code,
-                headers=err_hdrs,
-            )
+            code, error_body, err_hdrs = _chat_error(err, anthropic=True)
+            return JSONResponse(error_body, status_code=code, headers=err_hdrs)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         content_blocks: list[dict[str, Any]] = []
@@ -2914,8 +2947,8 @@ def create_app() -> Starlette:
                 temporary_chat=temporary_chat,
             )
         except Exception as err:
-            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
-            return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
+            code, error_body, err_hdrs = _chat_error(err, anthropic=False)
+            return JSONResponse(error_body, status_code=code, headers=err_hdrs)
 
         req_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
@@ -3004,8 +3037,8 @@ def create_app() -> Starlette:
                         })
                     yield _openai_sse("[DONE]")
                 except Exception as err:
-                    _code, err_type, msg, _hdrs = _api_error_response_parts(err, anthropic=False)
-                    yield _openai_sse({"error": {"message": msg, "type": err_type}})
+                    _code, error_body, _hdrs = _chat_error(err, anthropic=False)
+                    yield _openai_sse(error_body)
                     yield _openai_sse("[DONE]")
 
             return StreamingResponse(oai_sse(), media_type="text/event-stream", headers=headers)
@@ -3016,8 +3049,8 @@ def create_app() -> Starlette:
                 if kind == "done" and isinstance(payload, dict):
                     done_info = payload
         except Exception as err:
-            code, err_type, msg, err_hdrs = _api_error_response_parts(err, anthropic=False)
-            return JSONResponse({"error": {"message": msg, "type": err_type}}, status_code=code, headers=err_hdrs)
+            code, error_body, err_hdrs = _chat_error(err, anthropic=False)
+            return JSONResponse(error_body, status_code=code, headers=err_hdrs)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
         final_text = str(done_info.get("text") or "")

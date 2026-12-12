@@ -1,6 +1,7 @@
 """Only confirmed, unexposed native generation failures can be retried."""
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -171,3 +172,70 @@ def test_completed_failure_in_sticky_chat_rebuilds_entire_history(monkeypatch, r
     assert len(calls) == 3
     assert calls[1]["continuation"] is not None and calls[2]["continuation"] is None
     assert all(marker in calls[2]["prompt"] for marker in ["ORIGINAL_RULES", "FIRST_QUESTION", "FIRST_ANSWER", "NEXT_QUESTION"])
+
+
+@pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
+def test_exhaustion_suppresses_retries_but_not_new_calls_and_recovers(monkeypatch, runtime, endpoint):
+    _, _, sleeps = runtime
+    failure = "I seem to be encountering an error. Can I try something else for you?"
+    calls = []
+    recovered = False
+
+    async def native(**kwargs):
+        calls.append(kwargs["model"])
+        healthy = recovered or kwargs["model"] == "hydrogen"
+        yield ProcessSessionChunk(text="ok" if healthy else failure, is_final=True)
+
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    with TestClient(http_api.create_app()) as tc:
+        def ask(model, stream=False):
+            return tc.post(endpoint, json={"model": model, "stream": stream, "messages": [{"role": "user", "content": "ping"}]})
+
+        response = ask("neon")
+        assert response.status_code == 502 and response.json()["error"]["message"] == failure
+        assert response.headers["x-should-retry"] == "false"
+        details = response.json()["error"]
+        assert details["model"] == "gemini-4-neon" and details["attempts"] == 4
+        assert details["should_retry"] is False and "paused" in details["hint"]
+        assert 0 < details["retry_cooldown_seconds"] <= 120
+        assert calls == ["neon"] * 4
+        assert 0 < tc.get("/health").json()["process_session_cooldowns"]["neon"] <= 120
+        assert ask("hydrogen").status_code == 200
+        stream = ask("neon", stream=True)
+        error = next(json.loads(line[6:])["error"] for line in stream.text.splitlines()
+                     if line.startswith("data: ") and '"error"' in line)
+        assert error["attempts"] == 1 and error["message"] == failure
+        assert error["model"] == "gemini-4-neon" and error["should_retry"] is False
+        assert 0 < error["retry_cooldown_seconds"] <= 120
+        assert sleeps == [2.0, 5.0, 10.0]
+        assert calls == ["neon"] * 4 + ["hydrogen", "neon"]
+        recovered = True
+        assert ask("neon").status_code == 200
+        assert tc.get("/health").json()["process_session_cooldowns"] == {}
+
+
+def test_retry_stops_if_another_turn_exhausts_during_backoff(monkeypatch, runtime):
+    limiter = http_api._ConcurrencyLimiter()
+    monkeypatch.setattr(http_api, "_ConcurrencyLimiter", lambda **kwargs: limiter)
+    calls = []
+
+    async def native(**kwargs):
+        calls.append(kwargs["model"])
+        yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, is_final=True)
+
+    original_sleep = asyncio.sleep
+
+    async def concurrent_failure(delay):
+        if delay == 2.0:
+            limiter.note_process_session_failure("neon", threshold=1)
+        await original_sleep(delay)
+
+    monkeypatch.setattr(http_api.asyncio, "sleep", concurrent_failure)
+    monkeypatch.setattr(http_api, "_stream_process_session", native)
+    with TestClient(http_api.create_app()) as tc:
+        resp = tc.post("/v1/messages", json={"model": "neon", "messages": [{"role": "user", "content": "ping"}]})
+        assert resp.status_code == 502
+        assert resp.json()["error"]["message"] == GEMINI_GENERIC_FAILURE_REPLY
+        assert resp.json()["error"]["attempts"] == 1
+        assert calls == ["neon"]
+        assert limiter.snapshot()["active"] == limiter.snapshot()["queued"] == 0

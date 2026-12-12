@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.24)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.25)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -36,9 +36,11 @@
 
 HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Hydrogen Chat 仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
 
-HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提交提示的初始握手最多尝试 3 次，并遵守 `Retry-After` 和显式时间预算。未确认回合不会重放；仅当原生 Chat 返回明确终态的三句通用生成失败且无工具调用、图片或下游输出时，按 2/5/10 秒退避，以同模型、同原生协议最多自动重试三次并重建完整历史与附件（`message.txt`），结果未确认（unknown）、取消、SDK EOF 与拒绝仍不重放。相同凭据认证失败后共享 30 秒退避，新同账号缓存可立即触发恢复；关闭未完成的旧连接会被隔离。这些机制仍需有效登录凭据和浏览器访问权限。
+HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提交提示的初始握手最多尝试 3 次，并遵守 `Retry-After` 和显式时间预算。未确认回合不会重放；仅当原生 Chat 返回明确终态的四句通用生成失败之一且无工具调用、图片或下游输出时，按 2/5/10 秒退避，以同模型、同原生协议最多自动重试三次并重建完整历史与附件（`message.txt`），结果未确认（unknown）、取消、SDK EOF 与拒绝仍不重放。相同凭据认证失败后共享 30 秒退避，新同账号缓存可立即触发恢复；关闭未完成的旧连接会被隔离。这些机制仍需有效登录凭据和浏览器访问权限。
 
-当前源码／本地修复版本为 `0.25.24`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+若连续四次都收到明确的通用生成错误，网关会暂停该模型的自动重试 120 秒。期间每个新请求仍可执行一次，原生 Chat 一旦成功就立即恢复重试。可在 `/health` 的 `process_session_cooldowns` 查看各模型剩余的暂停秒数。网关不会自动更换模型或通道。暂停重试时，JSON 和流式错误事件中的 `error.message` 保留上游原文，`error` 同时提供 `model`、`attempts`、`retry_cooldown_seconds`、`should_retry` 和 `hint`。
+
+当前源码／本地修复版本为 `0.25.25`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
 统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
@@ -100,7 +102,7 @@ HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提�
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
 - 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库源码运行时 Skill 版本为 `0.25.24`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库源码运行时 Skill 版本为 `0.25.25`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
