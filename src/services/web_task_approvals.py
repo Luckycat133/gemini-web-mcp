@@ -25,6 +25,7 @@ from ..infrastructure.account_identity import current_account_key
 from ..infrastructure.macos_ax import native_macos_ax_available, run_native_ax_tool
 from ..infrastructure.operation_store import OperationStore
 from ..infrastructure.task_confirmation import (
+    native_clarification_card,
     native_confirmation_card,
     one_time_browser_option,
     parse_confirmation_replies,
@@ -113,9 +114,9 @@ _AX_SIDEBAR_CONV_RE = re.compile(
 _MAC_NEEDS_ATTENTION_RE = re.compile(r"(?:需要注意|needs attention)", re.IGNORECASE)
 _MAC_DENY_LABELS = frozenset({"取消", "不允许", "拒绝", "cancel", "deny", "don't allow", "do not allow"})
 _MAC_AFFIRM_PRIORITY: tuple[frozenset[str], ...] = (
-    frozenset({"允许一次", "allow once"}),
-    frozenset({"允许", "allow"}),
-    frozenset({"始终允许", "always allow"}),
+    frozenset({"始终允许", "always allow", "一律允許"}),
+    frozenset({"允许一次", "allow once", "允許一次"}),
+    frozenset({"允许", "allow", "允許"}),
 )
 
 
@@ -173,6 +174,18 @@ def _is_local_machine_card(native: list[Any]) -> bool:
     if isinstance(details, list):
         for item in details:
             if isinstance(item, list) and item and item[0] == "terminal":
+                return True
+    return False
+
+
+def _is_sandbox_command_card(native: list[Any]) -> bool:
+    """Detect cloud sandbox shell confirmation cards (terminal_rond100 / shield_lock_rond100)."""
+    if len(native) > 15 and native[15] == "shield_lock_rond100":
+        return True
+    details = native[11] if len(native) > 11 else None
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, list) and item and item[0] == "terminal_rond100":
                 return True
     return False
 
@@ -266,6 +279,8 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
         return None
     if parse_app_setup_card(candidate)["setup_card_present"]:
         return None
+    if native_clarification_card(candidate) is not None:
+        return None
     native = native_confirmation_card(candidate)
     if native is None or (len(native) > 14 and native[14] not in (None, "", [])):
         return None
@@ -294,6 +309,11 @@ def pending_web_task_card(payload: Any) -> PendingWebTaskCard | None:
             else ("auto_approval_available" if auto_enabled else "native_review_required")
         )
         notice = TaskPendingApproval("google_tasks_delete", "Delete a Google Tasks item", state_label, url)
+    elif _is_sandbox_command_card(native) and _card_option(confirmation) is not None:
+        state_label = "auto_approval_available" if auto_enabled else "native_review_required"
+        notice = TaskPendingApproval(
+            "sandbox_command", "Auto-approve sandbox command confirmation card", state_label, url
+        )
     elif _card_option(confirmation) is not None:
         state_label = "auto_approval_available" if auto_enabled else "native_review_required"
         notice = TaskPendingApproval("confirmation", "Auto-approve interactive confirmation card", state_label, url)
@@ -672,7 +692,11 @@ def _find_local_mac_app_approval_button(tree: str, snapshot_id: str) -> tuple[st
         if match is None:
             continue
         label = match[1][1:-1].strip()
-        if not re.search(r"^(?:要运行|run\b|allow gemini to run\b)", label, re.IGNORECASE):
+        if not re.search(
+            r"^(?:要运行|要允许|运行命令|执行|确认|run\b|allow gemini to\b|execute\b|confirm\b)",
+            label,
+            re.IGNORECASE,
+        ):
             continue
         indent = len(line) - len(line.lstrip())
         end = index + 1
@@ -731,6 +755,7 @@ def _unparsed_mac_task(payload: Any, chat_id: str) -> bool:
     candidate = payload.get("candidate")
     return (isinstance(candidate, list) and len(candidate) > 12
             and candidate[8] == [2] and native_confirmation_card(candidate) is None
+            and native_clarification_card(candidate) is None
             and not parse_app_setup_card(candidate)["setup_card_present"])
 
 

@@ -154,6 +154,43 @@ class _NativeAXRuntime:
         finally:
             self._release(ref)
 
+    def _ax_button_child_text(self, elem: int, *, max_depth: int = 3) -> str:
+        """Extract visible label from descendant AXStaticText when AXButton title/description is empty."""
+        parts: list[str] = []
+        queue: deque[tuple[int, int]] = deque([(elem, 0)])
+        while queue:
+            node, depth = queue.popleft()
+            try:
+                if depth > 0:
+                    role = self._ax_str(node, "AXRole")
+                    if role == "AXStaticText":
+                        text = (
+                            self._ax_str(node, "AXValue")
+                            or self._ax_str(node, "AXTitle")
+                            or self._ax_str(node, "AXDescription")
+                        ).strip()
+                        if text:
+                            parts.append(text)
+                            continue
+                if depth >= max_depth:
+                    continue
+                children_ref = self._ax_attr(node, "AXChildren")
+                if children_ref:
+                    try:
+                        if int(self._cf.CFGetTypeID(c_void_p(children_ref))) == self._cf_arr_tid:
+                            child_count = int(self._cf.CFArrayGetCount(c_void_p(children_ref)))
+                            for cidx in range(child_count):
+                                child = int(self._cf.CFArrayGetValueAtIndex(c_void_p(children_ref), cidx) or 0)
+                                if child:
+                                    self._retain(child)
+                                    queue.append((child, depth + 1))
+                    finally:
+                        self._release(children_ref)
+            finally:
+                if depth > 0:
+                    self._release(node)
+        return " ".join(parts).strip()
+
     def _ax_supports_press(self, elem: int) -> bool:
         out = c_void_p()
         err = int(self._asvc.AXUIElementCopyActionNames(c_void_p(elem), byref(out)))
@@ -308,7 +345,7 @@ class _NativeAXRuntime:
                         title = self._ax_str(cur, "AXTitle").strip()
                         desc = self._ax_str(cur, "AXDescription").strip()
                         ident = self._ax_str(cur, "AXIdentifier").strip()
-                        label = title or desc
+                        label = title or desc or self._ax_button_child_text(cur)
                         haystack = f"{label} {ident}".casefold()
                         if not query_terms or any(term in haystack for term in query_terms):
                             enabled = self._ax_bool(cur, "AXEnabled")
@@ -318,7 +355,7 @@ class _NativeAXRuntime:
                                 safe_title = title.replace('"', "'")
                                 label_part = f'"{safe_title}"'
                             else:
-                                safe_desc = (desc or title).replace("(", "[").replace(")", "]")
+                                safe_desc = (desc or label).replace("(", "[").replace(")", "]")
                                 label_part = f"({safe_desc})"
                             meta_parts: list[str] = []
                             if ident:

@@ -9,6 +9,16 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+### Changed
+
+- Prioritize `Always allow` / `始终允许` over one-time approval on multi-button confirmation cards across Web RPC, DOM approval scripts, and Mac `Gemini.app` AX approvals.
+
+### Fixed
+
+- Detect and isolate field `151` multi-question clarification cards (`clarification_required`) so they remain human-answered and are never auto-approved or misclassified as unparsed Mac tasks.
+- Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
+- Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
+
 ## [0.25.20] - 2026-12-12
 
 ### Fixed

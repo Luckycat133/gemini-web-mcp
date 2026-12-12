@@ -57,3 +57,30 @@ def test_native_ax_reports_truncation_instead_of_implying_card_disappeared():
     runtime, _elements = _runtime()
     result = runtime.get_window_state(pid=1, window_id=0, query="允许|取消|Allow", max_elements=2)
     assert result["truncated"] is True
+
+
+def test_native_ax_extracts_child_static_text_when_button_title_and_description_are_empty():
+    runtime, elements = _runtime()
+    nodes = {
+        1: {"AXRole": "AXWindow", "AXTitle": "Gemini - ChildText"},
+        2: {"AXRole": "AXGroup", "AXDescription": "要允许“GitHub MCP Server”吗？"},
+        3: {"AXRole": "AXButton"},
+        4: {"AXRole": "AXStaticText", "AXValue": "不允许"},
+        5: {"AXRole": "AXButton"},
+        6: {"AXRole": "AXStaticText", "AXValue": "始终允许"},
+    }
+    arrays = {200: [1], 1001: [2], 1002: [3, 5], 1003: [4], 1005: [6]}
+    runtime._cf = SimpleNamespace(
+        CFGetTypeID=lambda _ref: 1,
+        CFArrayGetCount=lambda ref: len(arrays[ref.value]),
+        CFArrayGetValueAtIndex=lambda ref, index: arrays[ref.value][index],
+    )
+    runtime._ax_attr = lambda elem, attr: (200 if elem == 100 else None) if attr == "AXWindows" else (
+        1000 + elem if attr == "AXChildren" and 1000 + elem in arrays else None
+    )
+    runtime._ax_str = lambda elem, attr: nodes.get(elem, {}).get(attr, "")
+    result = runtime.get_window_state(pid=1, window_id=0, query="始终允许|不允许")
+    assert result["truncated"] is False
+    assert "(始终允许)" in result["tree_markdown"]
+    assert "(不允许)" in result["tree_markdown"]
+    assert set(elements.values()) == {3, 5}

@@ -416,7 +416,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     asyncio.run(watcher_inst.scan(client, store))
 
     client.generate_content.assert_awaited_once_with(
-        prompt="Allow once",
+        prompt="Always allow",
         model="hydrogen",
         chat=[sub_cid, "r_sub", "rc_sub"],
         timeout=0,
@@ -1814,5 +1814,142 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
     assert "c_web_fast" in watcher_inst.last_scan_summary["approved"] or web_reads >= 3
 
 
+def test_clarification_card_151_is_never_approved_or_treated_as_unparsed_mac_task(tmp_path, monkeypatch):
+    from src.infrastructure.rpc_parsers import parse_workflow_turn
 
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_MAC_APP_APPROVALS", "true")
+    monkeypatch.setattr(approvals.sys, "platform", "darwin")
+
+    details = [None] * 35
+    details[34] = [[{"151": [[["Which scope?", [["Option A", "Option A"], ["Option B", "Option B"]], 1]]]}]]
+    candidate = ["rc_clarify", ["Question prompt"], None, None, None, None, None, None, [2], None, None, None, details]
+    turn_payload = {
+        "chat_id": "c_clarify",
+        "response_id": "r_clarify",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    assert approvals.pending_web_task_card(turn_payload) is None
+    assert approvals._unparsed_mac_task(turn_payload, "c_clarify") is False
+
+    wf = parse_workflow_turn(
+        [[[["c_clarify", "r_clarify"], None, None, [[candidate]]]]],
+        chat_id="c_clarify",
+        rid="r_clarify",
+    )
+    assert wf.ok and wf.value is not None
+    assert wf.value["input_required"] is True
+    assert wf.value["input_options"] == []
+    assert wf.value["input_card"] == {"unsupported": True, "clarification_required": True}
+
+    cua_called = False
+
+    async def fail_cua(*_a, **_kw):
+        nonlocal cua_called
+        cua_called = True
+        raise AssertionError("Clarification card must never invoke Mac AX")
+
+    monkeypatch.setattr(approvals, "_run_cua_tool", fail_cua)
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", AsyncMock(return_value={
+        "items": [{"chat_id": "c_clarify", "upstream_status": 5}], "next_page_token": None,
+    }))
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(return_value=turn_payload))
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+
+    client = SimpleNamespace(generate_content=AsyncMock())
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    assert cua_called is False
+    assert client.generate_content.await_count == 0
+    assert watcher_inst.last_scan_summary["approved"] == []
+
+
+def test_sandbox_command_card_rond100_is_classified_and_auto_approved_via_web_rpc(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+
+    native = [
+        None,
+        "运行命令",
+        "This action has been flagged as potentially unsafe.",
+        None,
+        None,
+        None,
+        [["允许", [None, None, None, "允许"], None, None, None, None, None, None, None, "已允许"]],
+        None,
+        [["不允许", [None, None, None, "不允许"], None, None, None, None, None, None, None, "已拒绝"]],
+        1,
+        "请审核你认为可能敏感的操作和信息。",
+        [["terminal_rond100", "命令", "`git status`"]],
+        None,
+        None,
+        None,
+        "shield_lock_rond100",
+    ]
+    details = [None] * 35
+    details[34] = [[[""], {"154": native}]]
+    candidate = ["rc_rond1", ["run"], None, None, None, None, None, None, [2], None, None, None, details]
+    pending_turn = {
+        "chat_id": "c_rond100",
+        "response_id": "r_rond1",
+        "candidate": candidate,
+        "latest_verified": True,
+        "upstream_status": 5,
+    }
+    continued_turn = {
+        "chat_id": "c_rond100",
+        "response_id": "r_rond2",
+        "candidate": ["rc_rond2", ["done"]],
+        "latest_verified": True,
+        "upstream_status": 3,
+    }
+    card = approvals.pending_web_task_card(pending_turn)
+    assert card is not None
+    assert card.local_machine is False
+    assert card.summary.kind == "sandbox_command"
+
+    reads = 0
+
+    async def fake_turn(_client, _cid):
+        nonlocal reads
+        reads += 1
+        return pending_turn if reads <= 2 else continued_turn
+
+    monkeypatch.setattr(approvals, "fetch_task_metadata_page", AsyncMock(return_value={
+        "items": [{"chat_id": "c_rond100", "upstream_status": 5}], "next_page_token": None,
+    }))
+    monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
+    monkeypatch.setattr(approvals, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+
+    client = SimpleNamespace(
+        generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
+        start_chat=lambda metadata=None: metadata,
+        task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),
+    )
+    store = OperationStore(tmp_path / "operations.sqlite3")
+    watcher_inst = approvals.WebTaskApprovalWatcher()
+    asyncio.run(watcher_inst.scan(client, store))
+
+    assert client.generate_content.await_count == 1
+    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
+    assert watcher_inst.last_scan_summary["approved"] == ["c_rond100"]
+
+
+def test_mac_app_approval_prefers_always_allow_and_matches_expanded_group_prefixes():
+    tree = (
+        '- AXGroup (要允许 Gemini 使用“GitHub MCP Server”吗？)\n'
+        '  - AXStaticText = "Allow Gemini to run tool on your machine?"\n'
+        '  - [30] AXButton (不允许) [actions=[press]]\n'
+        '  - [31] AXButton (允许一次) [actions=[press]]\n'
+        '  - [32] AXButton (始终允许) [actions=[press]]\n'
+    )
+    assert approvals._find_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
+    assert approvals._find_local_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
 

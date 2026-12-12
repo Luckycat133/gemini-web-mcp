@@ -21,13 +21,13 @@ _CARD_DENY_LABELS = frozenset({
     "不允许", "拒绝", "取消", "否", "不允許", "拒絕",
 })
 _CARD_AFFIRM_PRIORITY = (
+    _BROWSER_ALWAYS_ALLOW,
     frozenset({"allow once", "允许一次", "允許一次"}),
     frozenset({"allow", "允许", "允許"}),
     frozenset({"confirm", "确认", "確認", "确定"}),
     frozenset({"continue", "proceed", "继续", "繼續"}),
     frozenset({"approve", "批准", "同意", "accept"}),
     frozenset({"yes", "ok", "run", "submit", "authorize", "grant", "delete", "send", "create", "update", "是", "执行", "授权", "提交"}),
-    _BROWSER_ALWAYS_ALLOW,
 )
 
 
@@ -151,6 +151,25 @@ def native_confirmation_card(candidate: list[Any]) -> list[Any] | None:
         if any(_present(_field(card, slot)) for slot in (6, 7, 8)):
             return card
     return fallback
+
+
+def native_clarification_card(candidate: list[Any]) -> list[Any] | None:
+    """Detect native multi-choice clarification/question cards (field 151) requiring human answers."""
+    details = _field(candidate, 12)
+    cards = _field(details, 34) if isinstance(details, list) else None
+    if not isinstance(cards, list):
+        return None
+    for entry in cards:
+        groups: list[Any] = []
+        if isinstance(entry, dict):
+            groups.append(entry)
+        elif isinstance(entry, list):
+            groups.extend(item for item in entry if isinstance(item, dict))
+        for group in groups:
+            card = group.get("151")
+            if isinstance(card, list) and card:
+                return card
+    return None
 
 
 def _query_button(button: Any) -> tuple[str, str] | None:

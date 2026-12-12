@@ -110,8 +110,12 @@ def test_disabled_native_button_is_not_an_executable_option_and_empty_override_u
     assert parsed['input_card']['replies'][0]['action_choice_id'] == 'vm'
 
 
-def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
-    from src.infrastructure.task_confirmation import native_confirmation_card, select_auto_approve_option
+def test_button_slot9_post_click_label_is_accepted_and_prefers_always_allow():
+    from src.infrastructure.task_confirmation import (
+        native_clarification_card,
+        native_confirmation_card,
+        select_auto_approve_option,
+    )
 
     def _btn9(label, clicked):
         return [label, [None, None, None, label], None, None, None, None, None, None, None, clicked]
@@ -133,8 +137,8 @@ def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
     assert parsed['input_card'].get('unsupported') is not True
     assert [o['label'] for o in parsed['input_options']] == ['Always allow', 'Allow once', "Don't allow"]
     assert select_auto_approve_option(parsed) == {
-        'input_option_id': parsed['input_options'][1]['input_option_id'],
-        'prompt': 'Allow once',
+        'input_option_id': parsed['input_options'][0]['input_option_id'],
+        'prompt': 'Always allow',
     }
 
     # Invalid non-string at slot 9 must still fail closed.
@@ -152,3 +156,11 @@ def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
     cand = [None] * 13
     cand[0], cand[8], cand[12] = 'rc_multi', [2], details
     assert native_confirmation_card(cand) == card
+
+    # Field 151 multi-question clarification card must be detected separately and never auto-answered.
+    clarify_details = [None] * 35
+    clarify_details[34] = [[{'151': [[['Which scope?', [['Option A', 'Option A'], ['Option B', 'Option B']], 1]]]}]]
+    clarify_cand = [None] * 13
+    clarify_cand[0], clarify_cand[8], clarify_cand[12] = 'rc_clarify', [2], clarify_details
+    assert native_confirmation_card(clarify_cand) is None
+    assert native_clarification_card(clarify_cand) is not None
