@@ -274,6 +274,9 @@ def test_canned_chinese_reply_without_failure_flag_is_an_error_without_replay(mo
     "我只是一个语言模型，无法提供这方面的帮助。",
     "我是一个语言模型，在这方面帮不上忙。",
     "我是一个文本 AI，在这方面爱莫能助。",
+    "请恕我爱莫能助，我只是一个语言模型，不能理解或回复你的这个问题。",
+    "我没法提供这方面的帮助，因为我只是一个语言模型。",
+    "我没法提供帮助。我只是一个语言模型，无法处理和理解这个问题。",
     "由于程序代码的局限，我无法提供这方面的帮助。",
 ])
 @pytest.mark.parametrize("recovery", ["chat", "task"])
