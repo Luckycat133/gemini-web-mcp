@@ -326,6 +326,68 @@ def test_repair_does_not_release_fresh_recoverable_partial(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.parametrize(("source", "delay"), [
+    ("http_api:sticky", 600),
+    ("http_api:sticky", 0),
+    ("http_api:cleanup_retry", 0),
+    ("gemini_run_task:completed", 0),
+])
+def test_task_repair_preserves_http_cleanup_ownership(monkeypatch, source, delay):
+    record = replace(_repair_record(
+        operation_id="op_http", state="completed", phase="task_answer_saved", updated_at=1.0,
+        media_type=None, retain_chat=True, cleanup_protected=False,
+    ), operation="gemini_run_task", cleanup_state="retained")
+    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
+    monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
+    calls, schedule = _schedule_capture()
+    observation = CleanupObservation(
+        state=CleanupState.PENDING, upstream_chat_id=record.upstream_chat_id,
+        source=source, delete_at=delay,
+    )
+    repaired = background.repair_operation_cleanup(_RepairStore([record]), lambda _: observation, schedule)
+    if source.startswith("http_api:"):
+        assert repaired == 0 and not calls
+    else:
+        assert repaired == 1 and calls == [(record.upstream_chat_id, 0, True, "gemini_run_task:repaired")]
+
+
+def test_http_task_tool_result_can_repin_after_cleanup_scan(monkeypatch, tmp_path):
+    from src import http_api
+    from src.remote_chat_cleanup_manager import RemoteChatCleanupManager
+
+    record = replace(_repair_record(
+        operation_id="op_" + "1" * 32, state="completed", phase="task_answer_saved", updated_at=1.0,
+        media_type=None, retain_chat=True, cleanup_protected=False,
+    ), operation="gemini_run_task", cleanup_state="retained")
+    cid = record.upstream_chat_id
+    manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3",
+                                       account_key_provider=lambda: "acc", cleanup_guard=lambda _: False)
+    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
+    monkeypatch.setattr(background, "operation_account_matches", lambda record: True)
+    monkeypatch.setattr(http_api, "current_account_key", lambda: "acc")
+    monkeypatch.setattr(http_api, "schedule_remote_chat_cleanup", manager.schedule_cleanup_result)
+
+    async def exercise():
+        store = http_api.StickyChatStore()
+        key = dict(model="neon", thinking_level="medium", system_hash="system")
+        meta = [cid, "r_reply", "rc_candidate", "task:" + record.operation_id]
+        await store.record(**key, fingerprints=["prompt", "tool_use"], metadata=meta)
+        before = manager.get_cleanup_observation(cid)
+        assert before.source == "http_api:sticky"
+        background.repair_operation_cleanup(_RepairStore([record]), manager.get_cleanup_observation,
+                                            manager.schedule_cleanup_result)
+        assert manager._store.claim("acc", cid) is None
+        assert manager.get_cleanup_observation(cid).delete_at == before.delete_at
+        lease = store.cleanup_lease()
+        match = await store.match_prefix(**key, fingerprints=["prompt", "tool_use", "tool_result"], cleanup_lease=lease)
+        assert match and match[2] == cid
+        assert manager.get_cleanup_observation(cid).state == CleanupState.RETAINED
+        await lease.release()
+        assert manager.get_cleanup_observation(cid).source == "http_api:sticky"
+
+    asyncio.run(exercise())
+
+
 def test_repair_does_not_release_retained_op(monkeypatch):
     calls, schedule = _schedule_capture()
     old = 1.0

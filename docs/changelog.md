@@ -16,6 +16,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.28] - 2026-12-12
+
+### Fixed
+
+- Keep the HTTP gateway’s cleanup deadline and Task metadata cleanup policy when reconciling completed operations. This prevents premature cleanup from blocking the next tool result with HTTP 502.
+
 ## [0.25.27] - 2026-12-12
 
 ### Fixed

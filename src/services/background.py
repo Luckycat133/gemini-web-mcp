@@ -482,6 +482,12 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
                      reschedule_pending=True, source=f"{record.operation}:repaired")
             repaired += 1
             continue
+        # HTTP owns both the continuation window and Task metadata deletion.
+        # Replacing this schedule can race the next tool result and lose the
+        # source that tells the cleanup worker to verify Task metadata.
+        if (obs is not None and obs.state == CleanupState.PENDING
+                and (obs.source or "").startswith("http_api:")):
+            continue
         # Already-unprotected rows: overdue or still-pending entries become
         # immediately eligible for the due-cleanup drain.
         if (not record.cleanup_protected
