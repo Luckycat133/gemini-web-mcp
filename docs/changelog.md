@@ -6,6 +6,12 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.20] - 2026-12-12
+
+### Fixed
+
+- Reconnect native Chat observation after TLS connection failures (`curl 35`) using the original SID/AID, without repeating the Prompt. Cover fileless and attachment turns with regression tests that assert a single submission and successful same-session observation.
+
 ## [0.25.19] - 2026-12-12
 
 ### Fixed

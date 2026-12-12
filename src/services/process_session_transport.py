@@ -1070,7 +1070,7 @@ async def stream_process_session(
                             verify_attachment_account()
                             # GET observes the accepted turn. Reconnect the same SID/AID;
                             # neither a poll timeout nor a reset justifies a new Prompt.
-                            if int(error.code) not in {18, 28, 52, 55, 56, 92}:
+                            if int(error.code) not in {18, 28, 35, 52, 55, 56, 92}:
                                 raise
                             logger.warning(
                                 "process_session poll_reconnect request=%s code=%d aid=%d",

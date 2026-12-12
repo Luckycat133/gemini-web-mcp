@@ -105,7 +105,7 @@ def test_init_frame_encodes_text_file_alongside_continuation():
     assert nested(inner, 72, 8).decode() == "CONT"
 
 
-@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
+@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_tls", "poll_tls_text", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
 def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
     from src import client_manager
     from curl_cffi import requests
@@ -124,7 +124,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     real_monotonic = ps.time.monotonic
     if phase == "late_content":
         monkeypatch.setattr(ps.time, "monotonic", lambda: real_monotonic() + clock_offset[0])
-    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
+    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_tls", "poll_tls_text", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
     real_sleep = asyncio.sleep
     if phase in {"poll_503", "poll_date"}:
         async def record_sleep(delay):
@@ -152,6 +152,9 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
                 monkeypatch.setenv("GEMINI_PSID", "other-account")
             if phase == "poll_timeout" and self.number == 1:
                 raise requests.exceptions.Timeout("observation expired", code=28)
+            if phase in {"poll_tls", "poll_tls_text"} and self.number == 1:
+                await submitted.wait()
+                raise requests.exceptions.RequestException("TLS connection closed abruptly", code=35)
             return self
 
         async def __aexit__(self, *args):
@@ -225,7 +228,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
 
     async def run():
         if phase in successful:
-            chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=None if phase == "prompt_timeout" else [str(path)], timeout=0)]
+            chunks = [chunk async for chunk in ps.stream_process_session(client=client, prompt="Read attached context", files=None if phase in {"prompt_timeout", "poll_tls_text"} else [str(path)], timeout=0)]
             assert chunks[-1].text == "Read full attachment"
             if phase == "poll_after_content":
                 assert [chunk.text for chunk in chunks] == ["Read partial", "Read full attachment"]
@@ -249,7 +252,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     if phase in {"init", "init_error", "init_cancel"}:
         assert not any("ofs=2" in post.get("data", "") for post in posts)
         assert not any(post.get("params", {}).get("TYPE") == "terminate" for post in posts)
-    if phase in successful and phase != "prompt_timeout":
+    if phase in successful and phase not in {"prompt_timeout", "poll_tls_text"}:
         forms = [urllib.parse.parse_qs(post.get("data", "")) for post in posts]
         turns = [form for form in forms if form.get("ofs") == ["0"]]
         assert len(turns) == 1 and turns[0]["count"] == ["2"]
@@ -267,7 +270,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
         assert polls[-1]["params"]["AID"] == ("7" if phase == "poll_after_content" else "0")
     if phase in {"poll_503", "poll_date"}:
         assert any(119 <= delay <= 120 for delay in delays)
-    if phase == "prompt_timeout":
+    if phase in {"prompt_timeout", "poll_tls_text"}:
         assert sum("ofs=1" in post.get("data", "") for post in posts) == 1
 
 

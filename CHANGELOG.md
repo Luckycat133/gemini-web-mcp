@@ -9,6 +9,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.20] - 2026-12-12
+
+### Fixed
+
+- Reconnect native Chat GET observation after TLS connection failures (`curl 35`) using the original SID/AID. Preserve the accepted turn and avoid repeating the Prompt or permanently fencing later requests after a recoverable observation failure.
+- Cover fileless and attachment turns with regression tests that verify a single Prompt submission and successful same-session observation.
+
 ## [0.25.19] - 2026-12-12
 
 ### Fixed
