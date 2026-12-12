@@ -41,7 +41,7 @@
 
 提供 `notebook_ids` 时启动后台普通 Chat，返回 `execution_mode="chat"` 与持久操作句柄。这条路径支持调用方提供 `operation_id` ，无需设置生成时限。完整回答先保存并校验本地产物，再按默认策略清理自有线程。
 
-`gemini_run_task(prompt, model="flash", thinking_level="standard", notebook_ids=None, retain_chat=false, delete_after_seconds=None, operation_id=None)` 明确启动后台 Task，返回 `execution_mode="task"`。使用 `gemini_get_operation_status/result` 读取同一操作，不能通过重发提示查询进度。该工具可按用户提示执行应用修改，注解为 destructive；Task 完成不替代应用侧修改的独立核验。见 [Notebook 与 Task 工作流](notebook-task-workflows.md)。
+`gemini_run_task(prompt, model="flash", thinking_level="standard", notebook_ids=None, retain_chat=false, delete_after_seconds=None, operation_id=None)` 明确启动后台 Task，返回 `execution_mode="task"`。为兼容现有调用保留 `thinking_level`，无法确认 Task 的实际思考级别。使用 `gemini_get_operation_status/result` 读取同一操作，不能通过重发提示查询进度。该工具可按用户提示执行应用修改，注解为 destructive；Task 完成不替代应用侧修改的独立核验。见 [Notebook 与 Task 工作流](notebook-task-workflows.md)。
 
 功能面的 `gemini_create_media(kind="video")` 默认省略 `model`，选择发现的 Hydrogen 并进入 Gemini 网页的「创建视频」模式。网页路径支持 10／15 秒及横／竖画幅。只有明确选择 API 模型 ID 时才使用单独计费的 Developer API 路径。见[视频生成参数与示例](#gemini_generate_video)。
 

@@ -36,7 +36,7 @@
 
 HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Hydrogen Chat 仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
 
-HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提交提示的初始握手最多尝试 3 次，并遵守 `Retry-After` 和显式时间预算。未确认回合不会重放；当原生 Chat 确认发生通用生成失败，且没有工具调用、图片或下游输出时，auto 在 Task 可用时等 2 秒重试一次，再失败则用同一模型和思考强度执行一次 Task。显式 chat 或无 Task 时仍按 2/5/10 秒退避。重试保留完整历史与附件（`message.txt`）。结果未确认（unknown）、取消、SDK EOF 与拒绝仍不重放。相同凭据认证失败后共享 30 秒退避，新同账号缓存可立即触发恢复；关闭未完成的旧连接会被隔离。这些机制仍需有效登录凭据和浏览器访问权限。
+HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提交提示的初始握手最多尝试 3 次，并遵守 `Retry-After` 和显式时间预算。未确认回合不会重放；当原生 Chat 确认发生通用生成失败，且没有工具调用、图片或下游输出时，auto 在 Task 可用时等 2 秒重试一次，再失败则用同一模型执行一次 Task。网关无法确认 Task 的实际思考强度。需要指定档位时，请使用 `execution_mode=chat`。显式 chat 或无 Task 时仍按 2/5/10 秒退避。重试保留完整历史与附件（`message.txt`）。结果未确认（unknown）、取消、SDK EOF 与拒绝仍不重放。相同凭据认证失败后共享 30 秒退避，新同账号缓存可立即触发恢复；关闭未完成的旧连接会被隔离。这些机制仍需有效登录凭据和浏览器访问权限。
 
 若明确的通用生成错误耗尽重试次数，网关会暂停该模型的自动重试 120 秒。期间显式 Chat 的每个新请求仍可执行一次，auto 可直接使用同模型 Task，原生 Chat 一旦成功就立即解除暂停。暂停到期或提前解除后，即使匹配到 Task 会话，下一轮 auto 也会携带客户端提供的完整历史回到 Chat。可在 `/health` 的 `process_session_cooldowns` 查看各模型剩余的暂停秒数。网关保留所选模型；auto 模式在 Chat 明确失败后可转同模型 Task，显式 chat 不转模式。暂停重试时，JSON 和流式错误事件中的 `error.message` 保留上游原文，`error` 同时提供 `model`、`attempts`、`retry_cooldown_seconds`、`should_retry` 和 `hint`。
 
@@ -58,7 +58,7 @@ HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提�
 - **auto** / **自动** → 当前账号的自动 Chat 选择，不用于 Task 或媒体
 - 旧 **pro** / **argon** 只有账号仍返回对应家族时才可用，不静默替换为 Neon
 - **flash-lite** → 受运行时额度证据门控的兼容候选
-- 思考等级接受 `low` / `medium` / `high`，请求体与模型请求头同步使用已验证的三档选择；`standard` / `extended` 兼容低／高
+- 支持选择思考等级的 Chat 模型可用 `low` / `medium` / `high`，旧参数 `standard` / `extended` 兼容低／高。Task 为兼容客户端保留该参数，记录的是请求值
 - 不自动选择 3.1 Pro；Flash-Lite 由运行时限制为基础 Flash 额度耗尽后的快速文本／搜索降级，且不可选思考强度
 - **thinking** 仍保留为旧兼容别名
 - `learning_mode` 可触发网页 `学习辅导` companion：互动测验、抽认卡、模拟测试、备考/学习指南

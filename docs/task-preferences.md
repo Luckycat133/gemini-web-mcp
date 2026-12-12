@@ -35,7 +35,7 @@ gemini_preferences(action="set_permission", permission_id=<返回的句柄>,
 
 服务在修改前新读、比较原状态并检查账号；这不是服务器原子 CAS。每次写入只派发一次，随后独立读取完整目标状态。`mutation_sent`、`changed=null` 或写响应回显都不是修改成功；未知结果不自动重发。结果不返回 Cookie、原生授权 ID 或完整权限对象。
 
-`thinking_level="low" | "medium" | "high"` 用于 Chat 和 Task 请求；旧 `standard` / `extended` 仍对应低／高。档位与浏览器、权限的持久设置分开管理；Lite 的不可选思考限制继续由运行时执行。
+支持选择思考级别的 Chat 模型可用 `thinking_level="low" | "medium" | "high"`，旧 `standard` / `extended` 仍对应低／高。Task 为兼容现有客户端保留该参数，无法核实实际档位。此参数与浏览器、权限的持久设置相互独立。Lite 不可选思考级别。
 
 ## 后台一次性批准
 

@@ -1,10 +1,10 @@
 # HTTP execution modes
 
-Both `/v1/messages` and `/v1/chat/completions` support streaming and ordinary responses with `execution_mode: auto|chat|task`. A request's value overrides `GEMINI_API_EXECUTION_MODE`; the default is `auto`. The chosen model and thinking level remain unchanged.
+Both `/v1/messages` and `/v1/chat/completions` support streaming and ordinary responses with `execution_mode: auto|chat|task`. A request's value overrides `GEMINI_API_EXECUTION_MODE`; the default is `auto`. The gateway preserves the selected model. Choose `execution_mode=chat` if you need a specific thinking level. For Task, the gateway records the requested effort for compatibility and session matching. It cannot verify or guarantee the level Gemini uses.
 
 | Mode | Execution |
 | --- | --- |
-| `auto` | Chat first. With Task available, retry a confirmed generic Chat failure once after 2 seconds, then try one Task with the same model and thinking level. Without Task, use the Chat-only retry schedule. |
+| `auto` | Chat first. With Task available, retry a confirmed generic Chat failure once after 2 seconds, then try one Task with the same model. Without Task, use the Chat-only retry schedule. |
 | `chat` | Chat only. Eligible failures retry after 2, 5 and 10 seconds. During cooldown a new request gets one attempt. |
 | `task` | Start directly through Task. |
 
@@ -20,7 +20,7 @@ For native Chat, a verified failure marker is checked before sending text or too
 
 Each HTTP Task turn submits one durable operation and observes the same `operation_id` until its complete answer Artifact is verified. A completed goal or a truncated preview is insufficient. Full answers retain virtual-tool XML and JSON beyond the 4,000-character preview limit. Only explicit final virtual-tool output becomes an API tool call; native Task actions and approval cards are not forwarded as caller tool calls.
 
-A subsequent legitimate user/tool-result turn creates a new operation bound to the exact previous CID, RID and candidate, continuing the original Task conversation. It does not replay the old turn or create a replacement conversation. Account, model, thinking-level and identity checks apply to dispatch and result delivery.
+A subsequent legitimate user/tool-result turn creates a new operation bound to the exact previous CID, RID and candidate, continuing the original Task conversation. It does not replay the old turn or create a replacement conversation. The gateway checks the account, model, requested effort and operation identity at dispatch and delivery. These checks compare local request records.
 
 Complete history, system instructions, virtual-tool definitions and all attachments are preserved. File bytes travel to the worker through its anonymous input pipe and are materialized in a private temporary directory; prompts and attachment contents do not enter SQLite or an ordinary request spool. A client disconnect does not kill an accepted worker or cause duplicate submission. Unknown work remains protected and recoverable by its original operation handle.
 
