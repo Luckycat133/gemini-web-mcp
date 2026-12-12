@@ -793,6 +793,7 @@ def test_native_http_chat_never_changes_transport_after_failure_or_cooldown(monk
     from src.services.process_session_transport import ProcessSessionChunk
 
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_SWEEP_INTERVAL", "0")
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
@@ -817,6 +818,12 @@ def test_native_http_chat_never_changes_transport_after_failure_or_cooldown(monk
         limiter.note_stream_generate_1095(cooldown_seconds=60)
     monkeypatch.setattr(http_api, "_ConcurrencyLimiter", lambda **_kwargs: limiter)
     monkeypatch.setattr(http_api, "initialize_client", AsyncMock(return_value=client))
+    original_sleep = asyncio.sleep
+
+    async def skip_retry_wait(delay):
+        await original_sleep(0 if delay in {2.0, 5.0, 10.0} else delay)
+
+    monkeypatch.setattr(http_api.asyncio, "sleep", skip_retry_wait)
 
     async def native(**kwargs):
         calls.append(kwargs)
@@ -845,7 +852,7 @@ def test_native_http_chat_never_changes_transport_after_failure_or_cooldown(monk
                     assert response.headers["x-should-retry"] == "false"
                 else:
                     assert "x-should-retry" not in response.headers
-    assert len(calls) == (4 if outcome == "refusal" else 2)
+    assert len(calls) == (8 if outcome == "refusal" else 2)
     assert all(call["model"] == model for call in calls)
     assert sdk_calls == []
 

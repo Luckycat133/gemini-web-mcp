@@ -140,6 +140,106 @@ def test_expired_initialized_client_keeps_bound_credentials_and_verified_snapsho
     cookies.update_cookie.assert_not_called()
 
 
+def test_background_auth_failure_cannot_consume_foreground_helper_recovery(monkeypatch, tmp_path):
+    from src.services import browser_cookie_refresh
+    real_load = client_manager._load_verified_browser_session_cache
+    real_signature = client_manager._verified_browser_session_cache_signature
+    manager, client, cookies, _ = auth_fixture(monkeypatch)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: tmp_path / "cache.json")
+    monkeypatch.setattr(client_manager, "_load_verified_browser_session_cache", real_load)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_signature", real_signature)
+    source = "browser_chrome:Default"
+    old = {"__Secure-1PSID": "bound-account", "__Secure-1PSIDTS": "old-token"}
+    fresh = {**old, "__Secure-1PSIDTS": "new-helper-token"}
+    assert client_manager._save_verified_browser_session_cache(old, source)
+    manager._loaded_cache_sig = real_signature()
+    monkeypatch.setattr(browser_cookie_refresh, "_installed_on_demand_helper", browser_cookie_refresh.browser_cookie_refresh_allowed)
+
+    async def helper(account):
+        assert browser_cookie_refresh.browser_cookie_refresh_allowed()
+        assert account == "bound-account"
+        assert client_manager._save_verified_browser_session_cache(fresh, source)
+        return browser_cookie_refresh.VerifiedBrowserRefresh(fresh, source, real_signature())
+
+    helper_mock = AsyncMock(side_effect=helper)
+    # The real helper checks this context before doing any work.
+    async def allowed_helper(account):
+        if browser_cookie_refresh.browser_cookie_refresh_allowed():
+            return await helper_mock(account)
+        return None
+
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", allowed_helper)
+
+    async def run():
+        with browser_cookie_refresh.without_browser_cookie_refresh():
+            with pytest.raises(ClientAuthenticationRequired):
+                await manager.initialize()
+            with pytest.raises(ClientAuthenticationRequired):
+                await manager.initialize()
+        helper_mock.assert_not_awaited()
+        assert manager._auth_retry_background_only
+        client.init.side_effect = None
+        assert await manager.initialize() is client
+
+    asyncio.run(run())
+    helper_mock.assert_awaited_once()
+    assert client.cookies == fresh
+    assert real_load() == (fresh, source)
+
+
+def test_foreground_joining_inflight_background_auth_recovers_in_same_call(monkeypatch, tmp_path):
+    import threading
+    from src.services import browser_cookie_refresh
+    real_load = client_manager._load_verified_browser_session_cache
+    real_signature = client_manager._verified_browser_session_cache_signature
+    manager, client, cookies, _ = auth_fixture(monkeypatch)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: tmp_path / "cache.json")
+    monkeypatch.setattr(client_manager, "_load_verified_browser_session_cache", real_load)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_signature", real_signature)
+    source = "browser_chrome:Default"
+    old = {"__Secure-1PSID": "bound-account", "__Secure-1PSIDTS": "old-token"}
+    fresh = {**old, "__Secure-1PSIDTS": "fresh-token"}
+    assert client_manager._save_verified_browser_session_cache(old, source)
+    manager._loaded_cache_sig = real_signature()
+    started, release = threading.Event(), threading.Event()
+
+    def denied(**_kwargs):
+        started.set()
+        assert release.wait(3)
+        return BrowserCookieDiscovery(reason="BROWSER_COOKIE_ACCESS_DENIED")
+
+    cookies.discover_browser_cookies.side_effect = denied
+    monkeypatch.setattr(browser_cookie_refresh, "_installed_on_demand_helper", browser_cookie_refresh.browser_cookie_refresh_allowed)
+    calls = []
+
+    async def helper(account):
+        if not browser_cookie_refresh.browser_cookie_refresh_allowed():
+            return None
+        calls.append(account)
+        assert client_manager._save_verified_browser_session_cache(fresh, source)
+        client.init.side_effect = None
+        return browser_cookie_refresh.VerifiedBrowserRefresh(fresh, source, real_signature())
+
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", helper)
+
+    async def run():
+        with browser_cookie_refresh.without_browser_cookie_refresh():
+            background = asyncio.create_task(manager.initialize())
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            foreground = asyncio.create_task(manager.initialize())
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+        result = await asyncio.gather(background, foreground, return_exceptions=True)
+        assert isinstance(result[0], ClientAuthenticationRequired)
+        assert result[1] is client
+
+    asyncio.run(run())
+    assert calls == ["bound-account"]
+    assert manager.auth_status_snapshot()["auth_status"] == "ready"
+
+
 @pytest.mark.parametrize("new_owner", ["bound-account", "another-account"])
 def test_initialization_probe_cannot_overwrite_a_newer_published_snapshot(monkeypatch, tmp_path, new_owner):
     real_load = client_manager._load_verified_browser_session_cache

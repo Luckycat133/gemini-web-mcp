@@ -1518,6 +1518,7 @@ class WebTaskApprovalWatcher:
 async def watch_web_task_approvals() -> None:
     from ..client_manager import ClientAuthenticationRequired, ClientRateLimited
     from ..client_wrapper import get_gemini_client, initialize_client, recover_client_connection
+    from .browser_cookie_refresh import without_browser_cookie_refresh
 
     watcher = WebTaskApprovalWatcher(background_mac_approvals=True)
     consecutive_failures = 0
@@ -1538,7 +1539,8 @@ async def watch_web_task_approvals() -> None:
         explicit_poll = bool(os.environ.get("GEMINI_TASK_APPROVAL_POLL_SECONDS", "").strip())
         sleep_seconds = _approval_poll_seconds()
         try:
-            await await_before_deadline(initialize_client(), timeout=60)
+            with without_browser_cookie_refresh():
+                await await_before_deadline(initialize_client(), timeout=60)
             await await_before_deadline(
                 watcher.scan(get_gemini_client(), OperationStore()),
                 timeout=_WATCHER_SCAN_TIMEOUT_SECONDS,

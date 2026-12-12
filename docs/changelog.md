@@ -16,6 +16,14 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.24] - 2026-12-12
+
+### Changed
+
+- Replace periodic macOS Cookie synchronization with authentication-triggered one-shot refresh. Migrate the known five-minute service by stopping its exact legacy worker, preserve the existing signed App and permission grant, and load a job with no timer, KeepAlive or automatic login run.
+- Join concurrent same-account refresh requests through a separate cross-process request lock. Bound observation to 95 seconds, accept only a newly verified same-account snapshot, preserve credentials on failure, and adopt the helper's published signature before client recovery. Background metadata scans cannot launch the helper or consume foreground recovery; the refresh CLI never recursively launches it.
+- Retry confirmed terminal native Chat generic generation failures up to three times after 2, 5 and 10 seconds (four total attempts), retaining the selected model, native protocol, full history and attachments. Preserve no-replay guards for uncertain outcomes, refusals, tools, images, emitted output and account/transport changes. Exhaustion returns the original error; retries do not guarantee upstream success.
+
 ## [0.25.23] - 2026-12-12
 
 ### Fixed

@@ -96,6 +96,7 @@ _SSE_KEEPALIVE_INTERVAL_SECONDS = 20.0
 _DEFAULT_CONTEXT_FILE_BYTES = 96000
 _DEFAULT_INLINE_PROMPT_MAX_BYTES = 180000
 _CODE_1095_BACKOFF_SECONDS = (2.0,)
+_COMPLETED_FAILURE_BACKOFF_SECONDS = (2.0, 5.0, 10.0)
 _CODE_1095_PACE_SECONDS = 4.0
 _CODE_1095_COOLDOWN_SECONDS = 20.0
 _PS_FAILURE_THRESHOLD = 2
@@ -2005,6 +2006,7 @@ async def _execute_gemini_stream(
         attachment_scope_changed = False
         generation_uncertain = False
         completed_failure_error: str | None = None
+        completed_failure_retries = 0
         inline_budget = _inline_prompt_max_bytes()
         ps_budget = _ps_max_prompt_bytes()
         if ps_budget > 0 and process_session_enabled() and model in process_session_models():
@@ -2261,7 +2263,7 @@ async def _execute_gemini_stream(
                                         and not saved_images
                                         and _is_retryable_canned_refusal(candidate_visible)
                                     ):
-                                        if (completed_failure_error is None and use_ps
+                                        if (completed_failure_retries < len(_COMPLETED_FAILURE_BACKOFF_SECONDS) and use_ps
                                                 and getattr(final_response, "is_final", False) is True
                                                 and not downstream_emitted
                                                 and not getattr(final_response, "images", None)
@@ -2269,10 +2271,11 @@ async def _execute_gemini_stream(
                                             completed_failure_error = candidate_visible
                                             await _discard_attempt_chat(active_chat, final_response)
                                             retry_requested = retry_fresh = True
-                                            retry_delay = 2.0
+                                            retry_delay = _COMPLETED_FAILURE_BACKOFF_SECONDS[completed_failure_retries]
+                                            completed_failure_retries += 1
                                             logger.warning(
-                                                "Retrying confirmed Chat generation failure attempt=1 backoff=2s endpoint=%s model=%s",
-                                                endpoint, model,
+                                                "Retrying confirmed Chat generation failure attempt=%d backoff=%.0fs endpoint=%s model=%s",
+                                                completed_failure_retries, retry_delay, endpoint, model,
                                             )
                                         else:
                                             raise _ChatUpstreamError(candidate_visible, completed_failure=True)

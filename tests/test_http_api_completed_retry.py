@@ -16,6 +16,7 @@ from src.services.process_session_transport import ProcessSessionChunk, ProcessS
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_API_SKIP_WARMUP", "1")
+    monkeypatch.setenv("GEMINI_API_SWEEP_INTERVAL", "0")
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION", "1")
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
     monkeypatch.setenv("GEMINI_API_MEDIA_DIR", str(tmp_path / "media"))
@@ -30,7 +31,7 @@ def runtime(monkeypatch, tmp_path):
     original_sleep = asyncio.sleep
 
     async def sleep(delay):
-        if delay == 2.0:
+        if delay in {2.0, 5.0, 10.0}:
             sleeps.append(delay)
             await original_sleep(0)
         else:
@@ -43,7 +44,8 @@ def runtime(monkeypatch, tmp_path):
 @pytest.mark.parametrize("model", ["hydrogen", "neon", "carbon"])
 @pytest.mark.parametrize("endpoint", ["/v1/messages", "/v1/chat/completions"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_verified_failure_retries_once_with_same_model_and_full_context(monkeypatch, runtime, model, endpoint, stream):
+@pytest.mark.parametrize("failed_attempts", [1, 3])
+def test_verified_failure_retries_with_same_model_and_full_context(monkeypatch, runtime, model, endpoint, stream, failed_attempts):
     _, _, sleeps = runtime
     monkeypatch.setenv("GEMINI_API_CONTEXT_FILE_BYTES", "100")
     calls = []
@@ -52,8 +54,8 @@ def test_verified_failure_retries_once_with_same_model_and_full_context(monkeypa
         files = tuple(Path(p).read_bytes() for p in kwargs.get("files") or [])
         calls.append((kwargs, files))
         yield ProcessSessionChunk(
-            text=GEMINI_GENERIC_FAILURE_REPLY if len(calls) == 1 else "RETRY_OK",
-            thoughts="unexposed thinking" if len(calls) == 1 else "",
+            text=GEMINI_GENERIC_FAILURE_REPLY if len(calls) <= failed_attempts else "RETRY_OK",
+            thoughts="unexposed thinking" if len(calls) <= failed_attempts else "",
             cid=f"c_completed_{len(calls)}", continuation_token="done", is_final=True,
         )
 
@@ -65,15 +67,16 @@ def test_verified_failure_retries_once_with_same_model_and_full_context(monkeypa
     assert response.status_code == 200
     assert "RETRY_OK" in response.text and GEMINI_GENERIC_FAILURE_REPLY not in response.text
     assert "unexposed thinking" not in response.text
-    assert len(calls) == 2 and sleeps == [2.0]
+    assert len(calls) == failed_attempts + 1 and sleeps == [2.0, 5.0, 10.0][:failed_attempts]
     assert all(call[0]["model"] == model and call[0]["thinking_level"] == "medium" for call in calls)
-    assert calls[0][1] == calls[1][1]
+    assert all(call[1] == calls[0][1] for call in calls)
     assert all(b"ORIGINAL_QUESTION" in b"".join(call[1]) for call in calls)
     assert all(not Path(p).exists() for call, _ in calls for p in call.get("files") or [])
 
 
-@pytest.mark.parametrize("outcome", ["twice", "nonterminal", "unknown", "policy", "images", "tool", "account", "init_account", "transport"])
-def test_retry_boundaries(monkeypatch, runtime, outcome):
+@pytest.mark.parametrize("outcome", ["exhausted", "nonterminal", "unknown", "policy", "images", "tool", "emitted", "account", "init_account", "transport"])
+@pytest.mark.parametrize("failures_before_boundary", [0, 2])
+def test_retry_boundaries(monkeypatch, runtime, outcome, failures_before_boundary):
     client, account, sleeps = runtime
     calls = []
     sdk = AsyncMock()
@@ -83,7 +86,7 @@ def test_retry_boundaries(monkeypatch, runtime, outcome):
 
         async def initialize():
             initializations.append(1)
-            if len(initializations) == 3:
+            if len(initializations) == failures_before_boundary + 3:
                 account[0] = "different-owner"
             return client
 
@@ -91,12 +94,17 @@ def test_retry_boundaries(monkeypatch, runtime, outcome):
 
     async def native(**kwargs):
         calls.append(kwargs)
+        if len(calls) <= failures_before_boundary:
+            yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, cid=f"c_prefix_{len(calls)}", is_final=True)
+            return
         if outcome == "unknown":
             yield ProcessSessionChunk(text=GEMINI_GENERIC_FAILURE_REPLY, cid="c_unknown")
             raise ProcessSessionUncertainError("original result unknown")
         text = "I can't help with that." if outcome == "policy" else GEMINI_GENERIC_FAILURE_REPLY
         if outcome == "tool":
             text += '\n<tool_call>{"name":"Read","arguments":{"file_path":"x"}}</tool_call>'
+        if outcome == "emitted":
+            monkeypatch.setattr(http_api, "_PROVISIONAL_BUFFER_MAX_CHARS", 1)
         yield ProcessSessionChunk(text=text, cid=f"c_boundary_{len(calls)}", is_final=outcome != "nonterminal",
                                   images=[object()] if outcome == "images" else [])
 
@@ -104,7 +112,7 @@ def test_retry_boundaries(monkeypatch, runtime, outcome):
     original_sleep = asyncio.sleep
 
     async def change_during_backoff(delay):
-        if delay == 2.0:
+        if delay in {2.0, 5.0, 10.0} and len(calls) > failures_before_boundary:
             if outcome == "account":
                 account[0] = "different-owner"
             elif outcome == "transport":
@@ -117,14 +125,14 @@ def test_retry_boundaries(monkeypatch, runtime, outcome):
         response = tc.post("/v1/messages", json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "once"}],
             "tools": [{"name": "Read", "input_schema": {"type": "object"}}]})
     assert response.status_code == (200 if outcome == "tool" else 502)
-    assert len(calls) == (2 if outcome == "twice" else 1)
+    assert len(calls) == (4 if outcome == "exhausted" else failures_before_boundary + 1)
     sdk.assert_not_called()
-    if outcome == "twice":
-        assert sleeps == [2.0]
+    if outcome == "exhausted":
+        assert sleeps == [2.0, 5.0, 10.0]
         assert response.json()["error"]["message"] == GEMINI_GENERIC_FAILURE_REPLY
         assert response.headers["x-should-retry"] == "false"
     elif outcome not in {"account", "init_account", "transport"}:
-        assert not sleeps
+        assert sleeps == [2.0, 5.0, 10.0][:failures_before_boundary]
 
 
 def test_sdk_eof_without_exact_native_completion_is_not_retried(monkeypatch, runtime):

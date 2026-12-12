@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 LABEL = "com.gemini-web-mcp.cookie-refresh"
 APP_NAME = "Gemini Cookie Refresh.app"
@@ -61,22 +64,47 @@ def start_service(app: Path) -> None:
     agent = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
     payload = {
         "Label": LABEL,
-        "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(app)],
-        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 60,
+        "ProgramArguments": ["/usr/bin/open", "-g", "-W", str(app), "--args", "--once"],
+        "RunAtLoad": False, "KeepAlive": False,
         "LimitLoadToSessionType": "Aqua", "ProcessType": "Background",
         "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null",
     }
     encoded = plistlib.dumps(payload)
+    target = f"gui/{os.getuid()}/{LABEL}"
     if agent.exists() and agent.read_bytes() != encoded:
-        raise SystemExit(f"An existing service has different settings: {agent}")
+        previous = plistlib.loads(agent.read_bytes())
+        if previous.get("Label") != LABEL or previous.get("ProgramArguments") != ["/usr/bin/open", "-g", "-W", str(app)]:
+            raise SystemExit(f"An existing service has different settings: {agent}")
+        # Migrate only this known legacy timer. Changing open's arguments does
+        # not stop an already-running App's internal five-minute Timer.
+        receipt = Path.home() / ".local/state/gemini-web-mcp/cookie-refresh/status.json"
+        try:
+            pid = int(json.loads(receipt.read_text())["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pid = 0
+        executable = str(app / "Contents/MacOS" / BINARY)
+        command = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True)
+        owned = pid > 1 and (command.stdout.strip() == executable or command.stdout.strip().startswith(executable + " "))
+        subprocess.run(["/bin/launchctl", "bootout", target], capture_output=True)
+        if owned:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            for _ in range(40):
+                remaining = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True)
+                if remaining.returncode != 0 or remaining.stdout.strip().startswith("Z"):
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("The legacy helper did not exit; refusing to start a second worker.")
     agent.parent.mkdir(parents=True, exist_ok=True)
     agent.write_bytes(encoded)
     agent.chmod(0o600)
-    target = f"gui/{os.getuid()}/{LABEL}"
     existing = subprocess.run(["/bin/launchctl", "print", target], capture_output=True)
     if existing.returncode != 0:
         subprocess.run(["/bin/launchctl", "bootstrap", f"gui/{os.getuid()}", str(agent)], check=True)
-    print(f"Installed service: {agent}")
+    print(f"Installed on-demand service (no timer): {agent}")
     print(f"Permission target: {app}")
     print(f"Receipt: {Path.home()}/.local/state/gemini-web-mcp/cookie-refresh/status.json")
 

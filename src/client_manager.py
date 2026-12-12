@@ -370,16 +370,23 @@ class ClientManager:
         with self._lock:
             failure, retry_at, inputs = self._auth_retry_failure, self._auth_retry_at, self._auth_retry_inputs
         if failure is not None and time.monotonic() < retry_at and inputs == self._authentication_inputs():
+            from .services.browser_cookie_refresh import _installed_on_demand_helper
+            if getattr(self, "_auth_retry_background_only", False) and _installed_on_demand_helper():
+                # Metadata observation cannot consume the user's first chance
+                # to recover with the permission-owning foreground helper.
+                return
             raise ClientAuthenticationRequired(auth_reason=failure[0], browser_auth_reason=failure[1])
 
     def _remember_auth_failure(
         self, error: ClientAuthenticationRequired, client: Any, generation: int,
         inputs: tuple[int, str, str | None],
     ) -> None:
+        from .services.browser_cookie_refresh import browser_cookie_refresh_allowed
         with self._lock:
             if self._generation != generation or self._client is not client:
                 return
             self._auth_retry_failure = (error.auth_reason, error.browser_auth_reason)
+            self._auth_retry_background_only = not browser_cookie_refresh_allowed()
             self._auth_retry_inputs = inputs
             self._auth_retry_at = time.monotonic() + 30.0
             self.browser_auth_reason = error.browser_auth_reason or error.auth_reason
@@ -543,6 +550,7 @@ class ClientManager:
         """Initialize one current client and share the attempt across callers."""
         loop = asyncio.get_running_loop()
         retried_closed_reset = False
+        retried_background_auth = False
 
         while True:
             self._check_auth_retry()
@@ -600,7 +608,20 @@ class ClientManager:
             # A cancelled caller must not cancel the shared initialization used by
             # other requests. Reset explicitly cancels the underlying task.
             assert init_task is not None
-            return await asyncio.shield(init_task)
+            try:
+                return await asyncio.shield(init_task)
+            except ClientAuthenticationRequired:
+                from .services.browser_cookie_refresh import (
+                    _installed_on_demand_helper, browser_cookie_refresh_allowed,
+                )
+                if (not retried_background_auth and getattr(self, "_auth_retry_background_only", False)
+                        and browser_cookie_refresh_allowed() and _installed_on_demand_helper()):
+                    # A foreground request can have joined a metadata task
+                    # created under a context that cannot wake the helper.
+                    # Retry initialization once in this caller's context.
+                    retried_background_auth = True
+                    continue
+                raise
 
     async def _initialize_generation(self, client: Any, generation: int, *, restore_auth: bool = False) -> Any:
         """Initialize one client generation without publishing stale state."""
@@ -637,10 +658,12 @@ class ClientManager:
             ):
                 current_sig = _verified_browser_session_cache_signature()
                 if current_sig == self._rejected_stale_cache_sig:
-                    raise ClientAuthenticationRequired(
-                        auth_reason="GEMINI_SESSION_REJECTED",
-                        browser_auth_reason="BROWSER_COOKIE_ACCESS_DENIED",
-                    )
+                    from .services.browser_cookie_refresh import _installed_on_demand_helper
+                    if not _installed_on_demand_helper():
+                        raise ClientAuthenticationRequired(
+                            auth_reason="GEMINI_SESSION_REJECTED",
+                            browser_auth_reason="BROWSER_COOKIE_ACCESS_DENIED",
+                        )
                 auth_reason = "GEMINI_SESSION_REJECTED"
             init_timeout = float(os.environ.get("GEMINI_CLIENT_INIT_TIMEOUT_SECONDS", "45") or "45")
             init_timeout = max(5.0, init_timeout)
@@ -757,6 +780,15 @@ class ClientManager:
                 resolved_source = disk_source
                 from_disk_cache = True
                 logger.info("Reloading fresher verified browser session cache from disk source=%s", resolved_source)
+        if not from_disk_cache:
+            from .services.browser_cookie_refresh import refresh_browser_cookies_on_demand
+            cookie_source = str(getattr(manager.get_cookie(), "source", "") or "")
+            refreshed = (await refresh_browser_cookies_on_demand(old_psid)
+                         if cookie_source.startswith(("browser_", "browser_worker")) else None)
+            if refreshed is not None:
+                cookies, resolved_source, disk_sig = refreshed.cookies, refreshed.source, refreshed.signature
+                published_payload = (cookies, resolved_source)
+                from_disk_cache = True
         if not from_disk_cache:
             try:
                 discovery = await asyncio.wait_for(

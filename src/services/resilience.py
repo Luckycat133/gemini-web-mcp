@@ -144,6 +144,7 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
     if not owner_current():
         return False
     cached = _load_verified_browser_session_cache()
+    helper_published = False
     if (
         cached is not None and previous_signature is not None
         and previous_signature != getattr(client_manager, "_loaded_cache_sig", None)
@@ -153,9 +154,17 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
             return False
         discovery = await manager._verify_cookie_candidates([(cached_source, cached_cookies)])
     else:
-        discovery = await asyncio.to_thread(
-            manager.discover_browser_cookies, expected_psid=bound_psid, **_configured_browser_profile(),
-        )
+        from .browser_cookie_refresh import refresh_browser_cookies_on_demand
+        refreshed = await refresh_browser_cookies_on_demand(bound_psid)
+        if refreshed is not None:
+            from ..cookie_manager import BrowserCookieDiscovery
+            discovery = BrowserCookieDiscovery(cookies=refreshed.cookies, source=refreshed.source)
+            previous_signature = refreshed.signature
+            helper_published = True
+        else:
+            discovery = await asyncio.to_thread(
+                manager.discover_browser_cookies, expected_psid=bound_psid, **_configured_browser_profile(),
+            )
     cookies = discovery.cookies
     if not cookies or cookies.get("__Secure-1PSID") != bound_psid or not owner_current():
         return False
@@ -165,7 +174,9 @@ async def _refresh_verified_browser_cookies(manager: Any, client_manager: Any, b
         # A newer session published by another process wins over this probe.
         return owner_current() and _verified_browser_session_cache_signature() == previous_signature
 
-    if not _save_verified_browser_session_cache(cookies, source, guard=publish_current):
+    if helper_published and not publish_current():
+        return False
+    if not helper_published and not _save_verified_browser_session_cache(cookies, source, guard=publish_current):
         return False
     published = _load_verified_browser_session_cache()
     if published != (cookies, source) or not owner_current():

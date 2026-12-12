@@ -60,6 +60,26 @@ def test_denied_refresh_preserves_cache_environment_and_active_sessions(refresh)
     f.session_reset.assert_not_awaited()
 
 
+def test_auth_recovery_adopts_cache_published_by_permission_owning_helper(refresh, monkeypatch):
+    from src.services import browser_cookie_refresh
+    f = refresh
+
+    async def helper(bound):
+        assert bound == "bound-owner"
+        assert client_manager._save_verified_browser_session_cache(f.fresh, "browser_chrome:Default")
+        return browser_cookie_refresh.VerifiedBrowserRefresh(
+            f.fresh, "browser_chrome:Default", client_manager._verified_browser_session_cache_signature(),
+        )
+
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", helper)
+    assert asyncio.run(resilience.try_auto_refresh_auth(f.error))
+    assert f.cookies.get_cookie().extra_cookies == f.fresh
+    f.discover.assert_not_called()
+    f.verify.assert_not_awaited()
+    f.transport_reset.assert_awaited_once()
+    f.session_reset.assert_not_awaited()
+
+
 def test_verified_browser_refresh_retires_only_transport_after_publication(refresh):
     f = refresh
     f.discover.return_value = BrowserCookieDiscovery(cookies=f.fresh, source="browser_chrome:Default")
