@@ -81,6 +81,65 @@ def test_worker_cache_restores_environment_and_removes_cookie_bytes(tmp_path, mo
     assert os.environ.get("GEMINI_COOKIE_PATH") == configured
 
 
+def test_worker_reads_the_explicit_verified_snapshot_while_sdk_cache_stays_private(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("GEMINI_WEB_CLI_NO_CONFIG", raising=False)
+    shared = tmp_path / "shared" / ".cli_browser_session.json"
+    monkeypatch.setenv("GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH", str(shared))
+    old = {"__Secure-1PSID": "synthetic-worker-bound", "__Secure-1PSIDTS": "old"}
+    fresh = {**old, "__Secure-1PSIDTS": "fresh"}
+    with client_manager.isolated_worker_cookie_cache() as private:
+        assert client_manager._verified_browser_session_cache_path() == shared
+        assert Path(os.environ["GEMINI_COOKIE_PATH"]) == private
+        assert client_manager._save_verified_browser_session_cache(old, "browser_test:Default")
+        original = client_manager._verified_browser_session_cache_signature()
+        # The permission-owning helper publishes into this same shared snapshot.
+        assert client_manager._save_verified_browser_session_cache(fresh, "browser_test:Default")
+        assert client_manager._load_verified_browser_session_cache() == (fresh, "browser_test:Default")
+        assert client_manager._verified_browser_session_cache_signature() != original
+        client_manager.prepare_browser_cookie_cache(force=True)
+        assert shared.is_file()  # Worker SDK preparation must not invalidate the shared receipt.
+        assert client_manager._load_verified_browser_session_cache() == (fresh, "browser_test:Default")
+    assert not private.exists() and shared.is_file()
+
+
+def test_explicit_verified_snapshot_does_not_bypass_test_or_no_config_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH", str(tmp_path / "shared.json"))
+    assert client_manager._verified_browser_session_cache_path() is None
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("GEMINI_WEB_CLI_NO_CONFIG", "1")
+    assert client_manager._verified_browser_session_cache_path() is None
+
+
+def test_worker_launcher_pins_an_absolute_verified_snapshot_separately_from_sdk_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.infrastructure.operation_store import OperationStore
+    from src.services import background
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_COOKIE_PATH", "relative-sdk-cache")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: Path("shared/session.json"))
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: {})
+    monkeypatch.setattr("src.cookie_manager.get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: None))
+    captured = {}
+
+    class Process:
+        pid = 4321
+        stdin = io.BytesIO()
+
+        def wait(self):
+            return 0
+
+    def popen(*args, **kwargs):
+        captured.update(kwargs)
+        return Process()
+
+    monkeypatch.setattr(background.subprocess, "Popen", popen)
+    background._launch_detached_worker({"kind": "task"}, OperationStore(tmp_path / "operations.sqlite3"))
+    assert captured["env"]["GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH"] == str(tmp_path / "shared/session.json")
+    assert captured["env"]["GEMINI_COOKIE_PATH"] == str(tmp_path / "relative-sdk-cache")
+
+
 def test_web_main_avoids_write_chmod_race_and_preserves_parent_cache(tmp_path, monkeypatch):
     shared = _shared_cache(tmp_path, monkeypatch)
     parent_file = shared / ".cached_cookies_parent-synthetic.json"

@@ -14,7 +14,7 @@ import threading
 import uuid
 from typing import Any
 
-from ..constants import OMNI_VIDEO_API_BACKEND, resolve_media_request, resolve_thinking_level_id
+from ..constants import OMNI_VIDEO_API_BACKEND, gemini_4_model_family, resolve_media_request, resolve_thinking_level_id
 from ..domain import CleanupState
 from ..domain.operations import LongOperationData, operation_failure_code
 from ..domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
@@ -61,10 +61,19 @@ def _launch_detached_worker(
     # process environment (e.g. GEMINI_COOKIE_PATH).
     environment = os.environ.copy()
     if omni_job:
-        for key in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
+        for key in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH"):
             environment.pop(key, None)
     else:
         environment.pop("GEMINI_API_KEY", None)
+        from ..client_manager import _verified_browser_session_cache_path
+
+        # Preserve the parent's verified receipt independently of the worker's
+        # private SDK cache and its different working directory.
+        verified_snapshot = _verified_browser_session_cache_path()
+        if verified_snapshot is not None:
+            environment["GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH"] = str(verified_snapshot.resolve())
+        else:
+            environment.pop("GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH", None)
     environment["GEMINI_OPERATION_DB_PATH"] = str(store.path.resolve())
     for key in ("GEMINI_CLEANUP_DB_PATH", "XDG_STATE_HOME", "GEMINI_COOKIE_PATH"):
         if environment.get(key):
@@ -297,11 +306,34 @@ async def submit_task(request: dict[str, Any], *, operation_id: str | None = Non
         return await submit_task_input(request, operation_id=operation_id)
     store = OperationStore()
     try:
+        expected_account = request.get("http_expected_account_key")
+        if expected_account is not None and expected_account != current_account_key():
+            return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
+                                        verification_status="account_mismatch_or_unbound")
+        context = request.get("chat_context")
+        if context is not None:
+            previous = store.get(request.get("http_previous_operation_id", ""))
+            if (not isinstance(context, list) or len(context) != 3
+                    or not all(isinstance(value, str) and value for value in context)
+                    or notebook_chat or previous is None or not operation_account_matches(previous)
+                    or previous.operation != operation or previous.state not in {"completed", "failed"}
+                    or context != [previous.upstream_chat_id, previous.upstream_response_id, previous.upstream_candidate_id]
+                    or previous.cleanup_state in {"completed", "already_completed"}
+                    or gemini_4_model_family(request.get("model", "")) not in {"hydrogen", "neon", "carbon"}
+                    or gemini_4_model_family(previous.requested_model or "") != gemini_4_model_family(request.get("model", ""))
+                    or resolve_thinking_level_id(previous.thinking_level or "") != resolve_thinking_level_id(level)):
+                return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task continuation does not match its original turn.")
+            from .task_result_storage import load_task_result
+            if load_task_result(store, previous, include_text=False) is None or not store.task_files_committed(previous.operation_id):
+                return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task continuation answer is not verified.")
         record, created = store.create_or_get(
             handle, operation, retain_chat=request.get("retain_chat", False),
             delete_after_seconds=request.get("delete_after_seconds"), requested_model=request.get("model", "flash"),
             thinking_level=request.get("thinking_level", "standard"),
         )
+        if expected_account is not None and record.account_key != expected_account:
+            return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
+                                        verification_status="account_mismatch_or_unbound")
         if not created:
             if not operation_account_matches(record):
                 return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
@@ -311,6 +343,10 @@ async def submit_task(request: dict[str, Any], *, operation_id: str | None = Non
             if store.clock() - record.created_at >= RETENTION_SECONDS and not record.cleanup_protected:
                 return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "The operation handle has expired.")
             return _accepted(record)
+        if context is not None:
+            if not operation_account_matches(record) or not store.attach_late_chat(handle, context[0]):
+                return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task continuation could not be bound.")
+            record = store.get(handle) or record
         payload = {**request}
         payload.pop("timeout_seconds", None)
         return await _dispatch(store, record, "notebook_chat" if notebook_chat else "task", payload)

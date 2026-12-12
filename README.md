@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (0.25.25)</h1>
+<h1 align="center">Gemini Web MCP (0.25.26)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
@@ -22,7 +22,7 @@
 
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Hydrogen Chat can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> **Status: Local Source / Unreleased Fix (`0.25.25`; verified releases on `main`, active development on `dev`)**
+> **Status: Local Source / Unreleased Fix (`0.25.26`; verified releases on `main`, active development on `dev`)**
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
 
@@ -30,9 +30,9 @@ HTTP Chat preserves upstream 1095 error text and the selected model. Text attach
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes.
 
-Current local source/fix version is `0.25.25` (unreleased). Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Current local source/fix version is `0.25.26` (unreleased). Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
-Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
+Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen, Neon and Carbon with Chat and Task execution with same-model recovery, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
 `ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
 
@@ -56,7 +56,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.25` (unreleased). Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.26` (unreleased). Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp
@@ -115,7 +115,7 @@ Oversized HTTP context is written completely to `message.txt`; retries retain th
 
 Transient DNS, connection and TLS failures during native Chat observation reconnect the original SID/AID without submitting another prompt. Initial handshakes can retry up to three times before dispatch, honoring server `Retry-After` and explicit time budgets; unconfirmed turns are never replayed. A confirmed terminal native Chat failure matching one of four generic generation-failure phrases (with no tool calls, images, or downstream output) retries up to three times after 2, 5 and 10 seconds using the same model and native transport, rebuilding the full history and attachments (`message.txt`). Unknown outcomes, cancellations, SDK EOF, and refusals are still never replayed.
 
-After all four attempts fail with a confirmed generation error, the gateway pauses automatic retries for that model for 120 seconds. New calls still get one attempt. A successful native Chat call clears the pause immediately. Check `process_session_cooldowns` in `/health` for the remaining seconds per model. The gateway keeps the selected model and transport. During the pause, JSON and streaming errors preserve the upstream `error.message` and include `model`, `attempts`, `retry_cooldown_seconds`, `should_retry` and `hint` in the error object.
+After all four attempts fail with a confirmed generation error, the gateway pauses automatic retries for that model for 120 seconds. Explicit Chat calls still get one attempt; auto can use the same-model Task path during this cooldown. A successful native Chat call clears the pause immediately. Check `process_session_cooldowns` in `/health` for the remaining seconds per model. The gateway keeps the selected model. Default auto mode can recover confirmed Chat failures through Task; explicit chat mode keeps Chat only. During the pause, JSON and streaming errors preserve the upstream `error.message` and include `model`, `attempts`, `retry_cooldown_seconds`, `should_retry` and `hint` in the error object.
 
 Repeated authentication failures share a 30-second retry delay for unchanged credentials. A fresh same-account browser cache bypasses that delay immediately. Failed connections close under a local deadline, and a client that cannot finish closing is isolated from recovered connections. These changes do not grant browser Cookie access or replace expired credentials.
 
@@ -125,7 +125,7 @@ Key optional gateway environment variables:
 - `GEMINI_API_UPSTREAM_TIMEOUT=0` (default: no generation deadline; a positive value opts into a model-scaled budget)
 - `GEMINI_API_QUEUE_TIMEOUT=0` (default: wait for an available slot; the bounded queue still rejects excess requests)
 - `GEMINI_API_TEMPORARY_CHAT=1` (default `1` — native Temporary Chat keeps personal memory & history clean; set `0` to retain chats)
-- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon` (default — native non-Task Chat for all three models, with the existing prompt byte cap; native failures return their original error without switching transport. An explicit list overrides the default; excluded models use ordinary SDK Chat with Task mode disabled)
+- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon` (default — native non-Task Chat for all three models, with the existing prompt byte cap; this selects the Chat transport, while auto execution can recover confirmed exhausted failures through Task. An explicit list overrides the Chat defaults; excluded models use ordinary SDK Chat, and explicit Task remains available)
 - `GEMINI_API_CONTEXT_FILE_BYTES=96000` (full context above this UTF-8 byte threshold is attached as `message.txt`; `0` disables auto-spill)
 - `GEMINI_API_PS_MAX_PROMPT_BYTES=160000` (native Chat inline budget; auto-spill uses the smaller of this budget, `GEMINI_API_INLINE_MAX_BYTES`, and the context-file threshold; `0` removes this inline eligibility cap)
 
@@ -336,6 +336,8 @@ Gemini Web MCP provides access to Gemini Web's native browser ecosystem, includi
 ### Q: Where can I find more troubleshooting and installation guides?
 Detailed guides are available in [docs/faq.md](docs/faq.md), [docs/quickstart.md](docs/quickstart.md), and [docs/notebook-task-workflows.md](docs/notebook-task-workflows.md).
 
-macOS authentication recovery uses an on-demand one-shot helper, without periodic Cookie validation; confirmed terminal Chat failures have up to three retries (2/5/10 seconds). For setup, see [macOS Cookie refresh](docs/cookie-refresh-macos.md). Cookie recovery: run `gemini-web-cli refresh-cookies`. If browser database access is denied, an authorized browser integration can pipe scoped Gemini Cookie JSON directly into `gemini-web-cli refresh-cookies --stdin`. Credentials are verified against the same account before atomic publication; failures preserve the previous cache. Never put credentials in arguments, logs or ordinary temporary files. `/health` reports `chat_only: true` and `automatic_transport_fallback: false`.
+macOS authentication recovery uses an on-demand one-shot helper, without periodic Cookie validation; confirmed terminal Chat failures have up to three retries (2/5/10 seconds). For setup, see [macOS Cookie refresh](docs/cookie-refresh-macos.md). Cookie recovery: run `gemini-web-cli refresh-cookies`. If browser database access is denied, an authorized browser integration can pipe scoped Gemini Cookie JSON directly into `gemini-web-cli refresh-cookies --stdin`. Credentials are verified against the same account before atomic publication; failures preserve the previous cache. Never put credentials in arguments, logs or ordinary temporary files. `/health` reports `chat_only: false` and `automatic_transport_fallback: true`.
 
 Accepted Chat turns without file attachments can recover one failed WebChannel session after HTTP 400 using the original request UUID and conversation. Account or reply identity changes refuse recovery. Attachment turns retain their uncertain outcome because attachment recovery has not been verified. This does not remove upstream model errors or guarantee short response times.
+
+HTTP execution supports `execution_mode: auto` (default), `chat`, and `task` on both completion APIs. Auto recovers exhausted, confirmed Chat failures through one same-model Task; unknown results and emitted output are not replayed. See [HTTP execution modes](docs/http-execution-modes.md) for full context, operation tracking, response headers, and retention semantics.

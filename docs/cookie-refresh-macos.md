@@ -45,3 +45,5 @@ launchctl bootout gui/$(id -u)/com.gemini-web-mcp.cookie-refresh
 ```
 
 If a helper remains alive, verify its exact executable path and receipt PID before terminating it. Do not kill unrelated Python, Chrome or Gemini processes. To prevent loading at login, move only this installed LaunchAgent out of `~/Library/LaunchAgents`; preserve the shared verified Cookie cache. Remove its privacy grant separately in System Settings if desired.
+
+Detached Web workers retain an explicit locator for the parent verified browser snapshot while keeping their SDK cookie caches private. Authentication recovery still checks the original account. Clearing a worker SDK cache does not delete the shared verified snapshot.

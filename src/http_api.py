@@ -83,6 +83,28 @@ from .tools.utils import extract_remote_chat_id
 
 logger = logging.getLogger(__name__)
 
+
+def _is_task_session_metadata(metadata: Any) -> bool:
+    from .services.http_task_transport import is_task_session_metadata
+    return is_task_session_metadata(metadata)
+
+
+def _can_use_task_session(client: Any, model: str) -> bool:
+    return model in {"hydrogen", "neon", "carbon"} and callable(getattr(client, "task_generation_scope", None))
+
+
+async def _stream_task_session(**kwargs: Any) -> AsyncIterator[Any]:
+    from .services.http_task_transport import stream_task_session
+    async for chunk in stream_task_session(**kwargs):
+        yield chunk
+
+
+def _resolve_execution_mode(body: Mapping[str, Any]) -> str:
+    mode = body.get("execution_mode", os.environ.get("GEMINI_API_EXECUTION_MODE", "auto"))
+    if not isinstance(mode, str) or mode.strip().lower() not in {"auto", "chat", "task"}:
+        raise ValueError("execution_mode must be auto, chat, or task.")
+    return mode.strip().lower()
+
 _STICKY_MAX_SESSIONS = 128
 _STICKY_IDLE_TTL_SECONDS = 600.0
 _STICKY_MAX_CHECKPOINTS_PER_CHAT = 4
@@ -585,10 +607,13 @@ def _cors_origins() -> list[str]:
 
 def gateway_runtime_summary() -> dict[str, Any]:
     """Return active non-secret gateway configuration for /health and CLI startup banner."""
+    execution_mode = os.environ.get("GEMINI_API_EXECUTION_MODE", "auto").strip().lower()
     return {
         "temporary_chat": _temporary_chat_enabled(),
-        "chat_only": True,
-        "automatic_transport_fallback": False,
+        "chat_only": False,
+        "automatic_transport_fallback": execution_mode == "auto",
+        "execution_mode": execution_mode,
+        "execution_modes": ["auto", "chat", "task"],
         "process_session_models": sorted(process_session_models()) if process_session_enabled() else [],
         "process_session_max_prompt_bytes": _ps_max_prompt_bytes(),
         "auth_required": bool(_gateway_api_keys()),
@@ -787,7 +812,7 @@ def _sweep_interval() -> float:
 def _normalize_chat_metadata(chat_meta: Any) -> list[str]:
     if not isinstance(chat_meta, (list, tuple)):
         return []
-    if is_process_session_metadata(chat_meta):
+    if is_process_session_metadata(chat_meta) or _is_task_session_metadata(chat_meta):
         return [str(x) for x in chat_meta[:4] if isinstance(x, str)]
     # StreamGenerate ChatSession metadata only needs [cid, rid, rcid]; stripping
     # positional Nones from the 10-slot SDK array shifts the trailing "" into
@@ -1159,6 +1184,9 @@ def _queue_timeout() -> float:
 def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, str, str, dict[str, str]]:
     """Map exceptions to cloud-compatible HTTP status, error type, message, and headers."""
     retry_headers = {"x-should-retry": "false"} if isinstance(err, ProcessSessionUncertainError) else {}
+    operation_id = getattr(err, "operation_id", None) or getattr(getattr(err, "original_error", None), "operation_id", None)
+    if isinstance(operation_id, str) and re.fullmatch(r"op_[0-9a-f]{32}", operation_id):
+        retry_headers["X-Gemini-Operation-Id"] = operation_id
     if isinstance(err, _GatewayOverloadedError):
         status = 529 if anthropic else 429
         err_type = "overloaded_error" if anthropic else "rate_limit_error"
@@ -1166,7 +1194,7 @@ def _api_error_response_parts(err: Exception, *, anthropic: bool) -> tuple[int, 
     if isinstance(err, _StreamGenerateRateLimitedError):
         return 429, "rate_limit_error", str(err), {"Retry-After": str(max(1, err.retry_after_seconds))}
     if isinstance(err, _ChatUpstreamError) and err.completed_failure:
-        return 502, "api_error", str(err), {"x-should-retry": "false"}
+        return 502, "api_error", str(err), {**retry_headers, "x-should-retry": "false"}
     if is_generation_failure_reply(str(err)):
         return 502, "api_error", str(err), retry_headers
     raw_upstream = isinstance(err, (_ChatUpstreamError, ProcessSessionUncertainError, ProcessSessionAttachmentError))
@@ -1948,9 +1976,12 @@ async def _execute_gemini_stream(
     base_url: str,
     one_shot: bool = False,
     temporary_chat: bool | None = None,
+    execution_mode: str = "auto",
 ) -> tuple[bool, str | None, int, AsyncIterator[tuple[str, Any]]]:
     """Resolve sticky session + reserve concurrency slot, then yield normalized stream events."""
-    if model in _SERIALIZED_STREAM_MODELS and not (process_session_enabled() and model in process_session_models()):
+    if execution_mode not in {"auto", "chat", "task"}:
+        raise ValueError("execution_mode must be auto, chat, or task.")
+    if execution_mode != "task" and model in _SERIALIZED_STREAM_MODELS and not (process_session_enabled() and model in process_session_models()):
         cooldown_rem = limiter.stream_generate_cooldown_remaining()
         if cooldown_rem > 0:
             raise _StreamGenerateRateLimitedError(retry_after=max(1, int(cooldown_rem + 0.99)))
@@ -1970,6 +2001,14 @@ async def _execute_gemini_stream(
         fresh_prompt = _serialize_fresh_prompt(effective_system, messages)
         latest_user_text = _extract_latest_user_text(messages)
         if match is not None:
+            _split, matched_meta, _cid = match
+            if ((execution_mode == "chat" and _is_task_session_metadata(matched_meta))
+                    or (execution_mode == "task" and not _is_task_session_metadata(matched_meta))):
+                # Keep the checkpoint for other callers, but never feed a
+                # continuation from one execution mode into another.
+                match = None
+                sticky_hit = False
+        if match is not None:
             split_idx, prev_meta, prev_cid = match
             delta_msgs = messages[split_idx:]
             prompt_text = _serialize_delta_prompt(delta_msgs)
@@ -1986,6 +2025,16 @@ async def _execute_gemini_stream(
             cached_tokens = 0
 
         client = await initialize_client()
+        if execution_mode == "task" and not _can_use_task_session(client, model):
+            raise ValueError("Task execution is unavailable for the requested model or client.")
+        initial_task = execution_mode == "task" or (execution_mode == "auto" and (
+            _is_task_session_metadata(existing_meta)
+            or (_can_use_task_session(client, model) and limiter.is_process_session_cooling_down(model))
+        ))
+        if initial_task and not _is_task_session_metadata(existing_meta):
+            prompt_text, attach_msgs = fresh_prompt, messages
+            existing_meta, prev_cid = None, None
+            sticky_hit, cached_tokens = False, 0
         if cleanup_lease.owner is None and not cleanup_lease.cids:
             cleanup_lease.owner = current_account_key()
     except BaseException:
@@ -2011,12 +2060,14 @@ async def _execute_gemini_stream(
         stability_retried = False
         code_1095_retries = 0
         used_process_session = False
+        used_task_session = False
         used_temporary = False
         reservation_consumed = False
         attachment_scope_changed = False
         generation_uncertain = False
         completed_failure_error: str | None = None
         completed_failure_retries = 0
+        task_requested = initial_task
         inline_budget = _inline_prompt_max_bytes()
         ps_budget = _ps_max_prompt_bytes()
         if ps_budget > 0 and process_session_enabled() and model in process_session_models():
@@ -2060,6 +2111,11 @@ async def _execute_gemini_stream(
             while True:
                 if completed_failure_error is not None and current_account_key() != cleanup_lease.owner:
                     raise ProcessSessionAttachmentScopeChanged("Chat account changed before retrying a completed failure.")
+                if (completed_failure_error is not None and execution_mode == "auto"
+                        and _can_use_task_session(client, model) and limiter.is_process_session_cooling_down(model)):
+                    task_requested = True
+                    prompt_text, attach_msgs = fresh_prompt, messages
+                    existing_meta, prev_cid = None, None
                 text_acc = _FieldDeltaAccumulator("text_delta", "text")
                 thought_acc = _FieldDeltaAccumulator("thoughts_delta", "thoughts")
                 tag_filter = _StreamTagFilter(allowed_tools)
@@ -2131,7 +2187,8 @@ async def _execute_gemini_stream(
                             use_reserved = not reservation_consumed
                             reservation_consumed = True
                             attempt_prompt_bytes = len(attempt_prompt.encode("utf-8"))
-                            use_ps_hint = _can_use_process_session(
+                            use_task = task_requested
+                            use_ps_hint = not use_task and _can_use_process_session(
                                 client,
                                 model,
                                 thinking_level,
@@ -2139,7 +2196,7 @@ async def _execute_gemini_stream(
                                 existing_meta,
                                 prompt_bytes=attempt_prompt_bytes,
                             )
-                            if completed_failure_error is not None and not use_ps_hint:
+                            if completed_failure_error is not None and not use_ps_hint and not use_task:
                                 raise _ChatUpstreamError(completed_failure_error, completed_failure=True)
                             async with limiter.slot(
                                 reserved=use_reserved,
@@ -2149,17 +2206,25 @@ async def _execute_gemini_stream(
                                 # share its lane even for Hydrogen. Fileless PS
                                 # retains its independent WebChannel concurrency.
                                 serialized=(not use_ps_hint) or bool(file_paths) or (model in _SERIALIZED_STREAM_MODELS),
-                                check_sg_cooldown=not use_ps_hint,
+                                check_sg_cooldown=not use_ps_hint and not use_task,
                             ) as slot_id:
                                 if not getattr(client, "_running", True):
                                     client = await limiter.acquire_slot_client(slot_id)
                                 if completed_failure_error is not None and current_account_key() != cleanup_lease.owner:
                                     raise ProcessSessionAttachmentScopeChanged("Chat account changed before retrying a completed failure.")
+                                if use_task and current_account_key() != cleanup_lease.owner:
+                                    raise ProcessSessionAttachmentScopeChanged("Task account changed before dispatch.")
                                 # Another request can exhaust its retries while we sleep or queue.
                                 # Never block a caller's first attempt, even during recovery.
-                                if completed_failure_error is not None and limiter.is_process_session_cooling_down(model):
-                                    raise _ChatRetriesPaused(completed_failure_error, model, completed_failure_retries)
-                                use_ps = _can_use_process_session(
+                                if completed_failure_error is not None and not use_task and limiter.is_process_session_cooling_down(model):
+                                    if execution_mode == "auto" and _can_use_task_session(client, model):
+                                        # The retry already rebuilt full context;
+                                        # a failure during queueing can therefore
+                                        # recover in Task without a Chat replay.
+                                        use_task = task_requested = True
+                                    else:
+                                        raise _ChatRetriesPaused(completed_failure_error, model, completed_failure_retries)
+                                use_ps = not use_task and _can_use_process_session(
                                     client,
                                     model,
                                     thinking_level,
@@ -2173,9 +2238,10 @@ async def _execute_gemini_stream(
                                     temporary_chat if temporary_chat is not None else (one_shot or _temporary_chat_enabled())
                                 )
                                 used_process_session = use_ps
-                                used_temporary = temporary_turn
+                                used_task_session = use_task
+                                used_temporary = temporary_turn and not use_task
                                 chat = None
-                                if not use_ps:
+                                if not use_ps and not use_task:
                                     chat = (
                                         client.start_chat(metadata=list(existing_meta), model=model)
                                         if existing_meta is not None
@@ -2185,13 +2251,23 @@ async def _execute_gemini_stream(
                                 try:
                                     stream_ctx = (
                                         nullcontext()
-                                        if use_ps
+                                        if use_ps or use_task
                                         else (client.no_hang_scope(enabled=False) if hasattr(client, "no_hang_scope") else nullcontext())
                                     )
                                     cleanup_ctx = observe_cleanup_frames(_on_observed_identity)
                                     with stream_ctx, cleanup_ctx:
-                                        if use_ps:
-                                            upstream_iter: AsyncIterator[Any] = _stream_process_session(
+                                        if use_task:
+                                            upstream_iter = _stream_task_session(
+                                                client=client, prompt=attempt_prompt,
+                                                files=file_paths or None, model=model,
+                                                thinking_level=thinking_level,
+                                                temporary=temporary_turn,
+                                                continuation=existing_meta if _is_task_session_metadata(existing_meta) else None,
+                                                timeout=upstream_timeout,
+                                                first_content_timeout=None,
+                                            )
+                                        elif use_ps:
+                                            upstream_iter = _stream_process_session(
                                                 client=client,
                                                 prompt=attempt_prompt,
                                                 files=file_paths or None,
@@ -2283,25 +2359,31 @@ async def _execute_gemini_stream(
                                                 and not getattr(final_response, "images", None)
                                                 and _is_transient_generation_failure(candidate_visible)):
                                             attempts = completed_failure_retries + 1
-                                            if limiter.is_process_session_cooling_down(model):
-                                                raise _ChatRetriesPaused(candidate_visible, model, attempts)
-                                            if completed_failure_retries >= len(_COMPLETED_FAILURE_BACKOFF_SECONDS):
+                                            paused = limiter.is_process_session_cooling_down(model)
+                                            exhausted = completed_failure_retries >= len(_COMPLETED_FAILURE_BACKOFF_SECONDS)
+                                            task_available = execution_mode == "auto" and _can_use_task_session(client, model)
+                                            if exhausted:
                                                 # One exhausted request already represents four failed generations.
                                                 cooldown = limiter.note_process_session_failure(model, threshold=1)
                                                 logger.warning(
                                                     "Chat retries exhausted endpoint=%s model=%s attempts=%d retry_cooldown_s=%.0f",
                                                     endpoint, model, attempts, cooldown,
                                                 )
+                                            if (paused or exhausted) and not task_available:
                                                 raise _ChatRetriesPaused(candidate_visible, model, attempts)
                                             completed_failure_error = candidate_visible
                                             await _discard_attempt_chat(active_chat, final_response)
                                             retry_requested = retry_fresh = True
-                                            retry_delay = _COMPLETED_FAILURE_BACKOFF_SECONDS[completed_failure_retries]
-                                            completed_failure_retries += 1
-                                            logger.warning(
-                                                "Retrying confirmed Chat generation failure attempt=%d backoff=%.0fs endpoint=%s model=%s",
-                                                completed_failure_retries, retry_delay, endpoint, model,
-                                            )
+                                            if paused or exhausted:
+                                                task_requested = True
+                                                logger.warning("Recovering completed Chat failure with same-model Task endpoint=%s model=%s", endpoint, model)
+                                            else:
+                                                retry_delay = _COMPLETED_FAILURE_BACKOFF_SECONDS[completed_failure_retries]
+                                                completed_failure_retries += 1
+                                                logger.warning(
+                                                    "Retrying confirmed Chat generation failure attempt=%d backoff=%.0fs endpoint=%s model=%s",
+                                                    completed_failure_retries, retry_delay, endpoint, model,
+                                                )
                                         else:
                                             raise _ChatUpstreamError(candidate_visible, completed_failure=True)
                                     if not retry_requested:
@@ -2311,7 +2393,7 @@ async def _execute_gemini_stream(
                                             yield ev
                                         chat_meta = (
                                             getattr(final_response, "metadata", None)
-                                            if use_ps
+                                            if use_ps or use_task
                                             else (getattr(chat, "metadata", None) or getattr(final_response, "metadata", None))
                                         )
                                         observed_meta = _normalize_chat_metadata(chat_meta)
@@ -2329,6 +2411,11 @@ async def _execute_gemini_stream(
                                         raise
                                     if isinstance(error, _ChatUpstreamError):
                                         raise
+                                    if use_task:
+                                        # The adapter owns one durable Task and
+                                        # observes that operation. Never enter
+                                        # the SDK Chat resubmission branch.
+                                        raise _ChatUpstreamError(str(error), original_error=error, completed_failure=True) from error
                                     if use_ps:
                                         raise _ChatUpstreamError(str(error), original_error=error) from error
                                     classified = classify_exception(error)
@@ -2471,7 +2558,7 @@ async def _execute_gemini_stream(
                 endpoint,
                 model,
                 thinking_level,
-                "process_session" if used_process_session else "stream_generate",
+                "task" if used_task_session else ("process_session" if used_process_session else "stream_generate"),
                 1 if used_temporary else 0,
                 "hit" if sticky_hit else "miss",
                 len(allowed_tools),
@@ -2486,6 +2573,8 @@ async def _execute_gemini_stream(
                     "text": full_visible,
                     "thinking": thought_acc.text,
                     "tool_calls": tool_calls,
+                    "execution_mode": "task" if used_task_session else "chat",
+                    "operation_id": getattr(final_response, "operation_id", None) if used_task_session else None,
                 },
             )
         finally:
@@ -2555,6 +2644,7 @@ def create_app() -> Starlette:
         sticky_hit: bool,
         chat_id: str | None,
         temporary_chat: bool | None = None,
+        execution_mode: str = "chat",
     ) -> dict[str, str]:
         snap = limiter.snapshot()
         effective_temp = _temporary_chat_enabled() if temporary_chat is None else temporary_chat
@@ -2563,12 +2653,28 @@ def create_app() -> Starlette:
             "X-Gemini-Sticky-Session": "hit" if sticky_hit else "miss",
             "X-Gemini-Temporary-Chat": "1" if effective_temp else "0",
             "X-Gemini-Cache-TTL": str(int(store.idle_ttl_seconds)),
+            "X-Gemini-Execution-Policy": execution_mode,
             "X-RateLimit-Limit-Requests": str(snap["max"]),
             "X-RateLimit-Remaining-Requests": str(max(0, snap["max"] - snap["active"])),
         }
         if chat_id:
             hdrs["X-Gemini-Chat-Id"] = chat_id
+        if execution_mode == "auto":
+            # A streaming auto request may later recover through Task, which
+            # has no native Temporary Chat guarantee.
+            hdrs.pop("X-Gemini-Temporary-Chat", None)
+        elif execution_mode == "task":
+            hdrs["X-Gemini-Temporary-Chat"] = "0"
         return hdrs
+
+    def _final_execution_headers(headers: dict[str, str], info: dict[str, Any], temporary_chat: bool) -> None:
+        actual = info.get("execution_mode")
+        if actual in {"chat", "task"}:
+            headers["X-Gemini-Execution-Mode"] = actual
+            headers["X-Gemini-Temporary-Chat"] = "1" if actual == "chat" and temporary_chat else "0"
+        operation = info.get("operation_id")
+        if isinstance(operation, str) and re.fullmatch(r"op_[0-9a-f]{32}", operation):
+            headers["X-Gemini-Operation-Id"] = operation
 
     async def hello(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
@@ -2594,6 +2700,8 @@ def create_app() -> Starlette:
             "mac_app_ax_backend": mac_app_ax_backend_status(),
             "chat_only": summary["chat_only"],
             "automatic_transport_fallback": summary["automatic_transport_fallback"],
+            "execution_mode": summary["execution_mode"],
+            "execution_modes": summary["execution_modes"],
             "temporary_chat": summary["temporary_chat"],
             "process_session_models": summary["process_session_models"],
             "process_session_max_prompt_bytes": summary["process_session_max_prompt_bytes"],
@@ -2655,6 +2763,10 @@ def create_app() -> Starlette:
                 {"error": {"type": "invalid_request_error", "message": "Expected JSON object"}},
                 status_code=400,
             )
+        try:
+            execution_mode = _resolve_execution_mode(body)
+        except ValueError as error:
+            return JSONResponse({"error": {"type": "invalid_request_error", "message": str(error)}}, status_code=400)
         system_text, messages = _prepare_conversation(body)
         if not messages:
             return JSONResponse(
@@ -2700,13 +2812,14 @@ def create_app() -> Starlette:
                 base_url=base_url,
                 one_shot=one_shot,
                 temporary_chat=temporary_chat,
+                execution_mode=execution_mode,
             )
         except Exception as err:
             code, error_body, err_hdrs = _chat_error(err, anthropic=True)
             return JSONResponse(error_body, status_code=code, headers=err_hdrs)
 
         msg_id = f"msg_{uuid.uuid4().hex[:24]}"
-        headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
+        headers = _base_headers(request_id=msg_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat, execution_mode=execution_mode)
         if sticky_hit:
             cache_read_tokens = min(cached_tokens, max(0, total_input_tokens - 1))
             cache_creation_tokens = 0
@@ -2869,6 +2982,7 @@ def create_app() -> Starlette:
             return JSONResponse(error_body, status_code=code, headers=err_hdrs)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
+        _final_execution_headers(headers, done_info, temporary_chat)
         content_blocks: list[dict[str, Any]] = []
         if thinking_buf:
             content_blocks.append({"type": "thinking", "thinking": "".join(thinking_buf), "signature": "gemini-web"})
@@ -2906,6 +3020,10 @@ def create_app() -> Starlette:
         body = await request.json()
         if not isinstance(body, Mapping):
             return JSONResponse({"error": {"message": "Expected JSON object", "type": "invalid_request_error"}}, status_code=400)
+        try:
+            execution_mode = _resolve_execution_mode(body)
+        except ValueError as error:
+            return JSONResponse({"error": {"type": "invalid_request_error", "message": str(error)}}, status_code=400)
         system_text, messages = _prepare_conversation(body)
         if not messages:
             return JSONResponse({"error": {"message": "messages must not be empty", "type": "invalid_request_error"}}, status_code=400)
@@ -2945,13 +3063,14 @@ def create_app() -> Starlette:
                 base_url=base_url,
                 one_shot=one_shot,
                 temporary_chat=temporary_chat,
+                execution_mode=execution_mode,
             )
         except Exception as err:
             code, error_body, err_hdrs = _chat_error(err, anthropic=False)
             return JSONResponse(error_body, status_code=code, headers=err_hdrs)
 
         req_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-        headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat)
+        headers = _base_headers(request_id=req_id, sticky_hit=sticky_hit, chat_id=chat_id, temporary_chat=temporary_chat, execution_mode=execution_mode)
         created = int(time.time())
         stream_opts = body.get("stream_options")
         include_usage = isinstance(stream_opts, Mapping) and bool(stream_opts.get("include_usage"))
@@ -3053,6 +3172,7 @@ def create_app() -> Starlette:
             return JSONResponse(error_body, status_code=code, headers=err_hdrs)
         if done_info.get("chat_id"):
             headers["X-Gemini-Chat-Id"] = str(done_info["chat_id"])
+        _final_execution_headers(headers, done_info, temporary_chat)
         final_text = str(done_info.get("text") or "")
         raw_done_tools = done_info.get("tool_calls")
         done_tools: list[dict[str, Any]] = raw_done_tools if isinstance(raw_done_tools, list) else []
@@ -3221,6 +3341,9 @@ def create_app() -> Starlette:
                     "X-Request-Id",
                     "X-Gemini-Sticky-Session",
                     "X-Gemini-Temporary-Chat",
+                    "X-Gemini-Execution-Policy",
+                    "X-Gemini-Execution-Mode",
+                    "X-Gemini-Operation-Id",
                     "X-Gemini-Chat-Id",
                     "X-Gemini-Cache-TTL",
                     "X-RateLimit-Limit-Requests",

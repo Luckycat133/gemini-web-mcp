@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.25)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.26)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -38,11 +38,11 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 
 HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提交提示的初始握手最多尝试 3 次，并遵守 `Retry-After` 和显式时间预算。未确认回合不会重放；仅当原生 Chat 返回明确终态的四句通用生成失败之一且无工具调用、图片或下游输出时，按 2/5/10 秒退避，以同模型、同原生协议最多自动重试三次并重建完整历史与附件（`message.txt`），结果未确认（unknown）、取消、SDK EOF 与拒绝仍不重放。相同凭据认证失败后共享 30 秒退避，新同账号缓存可立即触发恢复；关闭未完成的旧连接会被隔离。这些机制仍需有效登录凭据和浏览器访问权限。
 
-若连续四次都收到明确的通用生成错误，网关会暂停该模型的自动重试 120 秒。期间每个新请求仍可执行一次，原生 Chat 一旦成功就立即恢复重试。可在 `/health` 的 `process_session_cooldowns` 查看各模型剩余的暂停秒数。网关不会自动更换模型或通道。暂停重试时，JSON 和流式错误事件中的 `error.message` 保留上游原文，`error` 同时提供 `model`、`attempts`、`retry_cooldown_seconds`、`should_retry` 和 `hint`。
+若连续四次都收到明确的通用生成错误，网关会暂停该模型的自动重试 120 秒。期间显式 Chat 的每个新请求仍可执行一次，auto 可直接使用同模型 Task，原生 Chat 一旦成功就立即恢复重试。可在 `/health` 的 `process_session_cooldowns` 查看各模型剩余的暂停秒数。网关保留所选模型；auto 模式在 Chat 明确失败后可转同模型 Task，显式 chat 不转模式。暂停重试时，JSON 和流式错误事件中的 `error.message` 保留上游原文，`error` 同时提供 `model`、`attempts`、`retry_cooldown_seconds`、`should_retry` 和 `hint`。
 
-当前源码／本地修复版本为 `0.25.25`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+当前源码／本地修复版本为 `0.25.26`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
-统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
+统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，支持 auto/chat/task，auto 在 Chat 明确失败后可转同模型 Task、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
 `ask-gemini` 支持纯文本、多模态 `inputs`（图片/文件/URL/文本）及基于 Notebook 来源的聊天；`run-task` 启动后台 Task（默认自动批准交互式确认卡片）。长耗时工具均支持通过 MCP `notifications/progress` 上报等待进度，并在等待超时后返回可恢复的 `operation_id`，通过 `get-operation` 无重复重发地查询状态与完整产物。`check-quota` 直接调用 `GET_USAGE_INFO` 返回 5 小时与每周额度剩余/总量、百分比与重置时间。
 
@@ -102,7 +102,7 @@ HTTP Chat 的 DNS、连接与 TLS 断线会继续观察原 SID/AID；尚未提�
 - 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
 - 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
 - 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库源码运行时 Skill 版本为 `0.25.25`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+- 当前仓库源码运行时 Skill 版本为 `0.25.26`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -147,7 +147,7 @@ HTTP 默认不按本地时间截止中断生成或排队；读流重连继续观
 - `GEMINI_API_UPSTREAM_TIMEOUT=0`（默认无生成期限；正值可显式设置按模型调整的预算）
 - `GEMINI_API_QUEUE_TIMEOUT=0`（默认等待空闲名额；队列数量仍有上限，超量请求仍拒绝）
 - `GEMINI_API_TEMPORARY_CHAT=1`（默认 `1`，原生临时对话，不污染个人历史与记忆；设 `0` 可保留记录）
-- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon`（默认三个模型均优先走原生纯 Chat `/v1/processSession`，保留提示字节上限，原生失败不切换通道；显式列表覆盖默认值，未列入的模型走关闭 Task 模式的普通 SDK Chat）
+- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon`（默认三个模型均优先走原生纯 Chat `/v1/processSession`，保留提示字节上限；此项选择 Chat 通道，auto 仍可在明确失败且重试耗尽后转 Task。显式列表覆盖 Chat 默认值，未列入的模型使用普通 SDK Chat；显式 Task 保持可用）
 - `GEMINI_API_CONTEXT_FILE_BYTES=96000`（完整上下文超过该 UTF-8 字节阈值时转为 `message.txt` 附件；`0` 关闭自动附件化）
 - `GEMINI_API_PS_MAX_PROMPT_BYTES=160000`（原生 Chat 行内预算；自动附件化取此预算、`GEMINI_API_INLINE_MAX_BYTES` 和附件化阈值中的较小值；`0` 取消该行内资格上限）
 
@@ -576,6 +576,8 @@ mcp dev src/server.py
 
 MCP 服务器源码与仓库开发 skill 使用 [AGPL-3.0-only](LICENSE)。ClawHub 上的运行 skill 包使用 MIT-0。
 
-macOS Cookie 恢复改为认证失败时按需触发一次，不定时验证；配置见 [Cookie 刷新](docs/cookie-refresh-macos.md)。Cookie 恢复：运行 `gemini-web-cli refresh-cookies`；浏览器数据库访问被拒绝时，由已授权的浏览器集成仅获取 Gemini 站点 Cookie，以内存管道传给 `gemini-web-cli refresh-cookies --stdin`。验证同一账号后才原子发布，失败保留旧缓存；禁止把凭据放入命令参数、日志或普通临时文件。`/health` 返回 `chat_only: true`、`automatic_transport_fallback: false`。
+macOS Cookie 恢复改为认证失败时按需触发一次，不定时验证；配置见 [Cookie 刷新](docs/cookie-refresh-macos.md)。Cookie 恢复：运行 `gemini-web-cli refresh-cookies`；浏览器数据库访问被拒绝时，由已授权的浏览器集成仅获取 Gemini 站点 Cookie，以内存管道传给 `gemini-web-cli refresh-cookies --stdin`。验证同一账号后才原子发布，失败保留旧缓存；禁止把凭据放入命令参数、日志或普通临时文件。`/health` 返回 `chat_only: false`、`automatic_transport_fallback: true`。
 
 已接受且已观察到对话身份的无附件 Chat，遇到 WebChannel HTTP 400 后可用原请求 UUID 与原对话恢复一次；账号或返回身份变化时拒绝恢复。附件回合的恢复尚未验证，仍保留未知结果并保护原对话。此处理不消除上游模型错误，也不保证低延迟。
+
+两个 HTTP 补全端点均保留 `execution_mode: auto`（默认）、`chat` 和 `task`。auto 在 Chat 明确失败且重试耗尽后用同模型 Task 恢复；结果未知或已经输出的回合不重发。完整上下文、操作 ID、响应头和保留语义见 [HTTP 执行模式](docs/http-execution-modes.md)。

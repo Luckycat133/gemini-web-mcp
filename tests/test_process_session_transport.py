@@ -925,8 +925,9 @@ def test_http_api_defaults_all_chat_models_to_process_session_and_returns_native
         r_health = tc.get("/health")
         assert r_health.status_code == 200
         assert r_health.json()["process_session_models"] == ["carbon", "hydrogen", "neon"]
-        assert r_health.json()["chat_only"] is True
-        assert r_health.json()["automatic_transport_fallback"] is False
+        assert r_health.json()["chat_only"] is False
+        assert r_health.json()["automatic_transport_fallback"] is True
+        assert r_health.json()["execution_modes"] == ["auto", "chat", "task"]
         assert r_health.json()["process_session_cooldowns"] == {}
         assert r_health.json()["process_session_max_prompt_bytes"] == http_api._DEFAULT_PS_MAX_PROMPT_BYTES
 

@@ -102,6 +102,9 @@ def _verified_browser_session_cache_path() -> Optional[Path]:
     """Return shared verified-browser-session cache path so CLI/MCP and gateway stay synced."""
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return None
+    shared_snapshot = os.environ.get("GEMINI_VERIFIED_BROWSER_SESSION_CACHE_PATH", "").strip()
+    if shared_snapshot:
+        return Path(shared_snapshot).expanduser()
     configured = os.environ.get("GEMINI_COOKIE_PATH", "").strip()
     cache_dir = Path(configured).expanduser() if configured else _default_verified_browser_session_dir()
     if cache_dir.name.startswith("gemini-web-worker-cookies-"):
@@ -217,6 +220,11 @@ def invalidate_verified_browser_session_cache() -> None:
 
 def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_session_cache: bool = False) -> None:
     """Avoid stale gemini_webapi cache when cookies were refreshed from a browser."""
+    configured_cache = os.environ.get("GEMINI_COOKIE_PATH")
+    # Workers isolate only the SDK cache. Their shared verified snapshot remains
+    # owned by the parent/helper and must survive a local forced SDK refresh.
+    if configured_cache and Path(configured_cache).name.startswith("gemini-web-worker-cookies-"):
+        return
     if force and not preserve_verified_session_cache:
         invalidate_verified_browser_session_cache()
     if not COOKIE_MANAGER_AVAILABLE:
@@ -226,12 +234,8 @@ def prepare_browser_cookie_cache(force: bool = False, *, preserve_verified_sessi
         if not cookie_data or not str(getattr(cookie_data, "source", "")).startswith("browser_"):
             return
     cache_dir = Path(tempfile.gettempdir()) / "gemini_web_mcp_webapi_cookie_cache"
-    configured_cache = os.environ.get("GEMINI_COOKIE_PATH")
     if configured_cache and Path(configured_cache) != cache_dir:
         configured_dir = Path(configured_cache)
-        # Never touch a detached worker's ephemeral cache directory.
-        if configured_dir.name.startswith("gemini-web-worker-cookies-"):
-            return
         if configured_dir.is_dir():
             for cache_file in configured_dir.glob(".cached_cookies_*.json"):
                 try:

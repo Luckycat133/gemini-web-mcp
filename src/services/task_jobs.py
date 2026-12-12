@@ -10,10 +10,15 @@ Task metadata and answer only for the exact saved turn and candidate.
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
+import base64
+import binascii
+from contextlib import contextmanager, nullcontext
+import hashlib
 import inspect
 import logging
+import os
 from pathlib import Path
+import tempfile
 from typing import Any
 from urllib.parse import quote
 
@@ -64,6 +69,50 @@ _TASK_CLEANUP_REMOVED = "task_removed_after_cleanup"
 
 class _LostTaskLease(RuntimeError):
     """The worker lost its lease or the account changed; stop without replaying generation."""
+
+
+class _InvalidTaskAttachment(ValueError):
+    """Only the anonymous request pipe can supply an HTTP Task attachment."""
+
+
+@contextmanager
+def _http_task_attachment_paths(request: dict[str, Any]):
+    """Own byte-exact private files for one worker's single generation call."""
+    raw = request.pop("http_files", None)
+    if raw is None or raw == []:
+        yield []
+        return
+    if not isinstance(raw, list):
+        raise _InvalidTaskAttachment("Invalid HTTP Task attachments.")
+    decoded: list[tuple[str, bytes]] = []
+    names: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise _InvalidTaskAttachment("Invalid HTTP Task attachments.")
+        name, encoded, size, expected = (item.get(key) for key in ("filename", "data_base64", "size_bytes", "sha256"))
+        if (not isinstance(name, str) or not name or Path(name).name != name or name in {".", ".."}
+                or name in names or "\\" in name or any(ord(char) < 32 for char in name)
+                or not isinstance(encoded, str) or type(size) is not int or size < 0
+                or not isinstance(expected, str)):
+            raise _InvalidTaskAttachment("Invalid HTTP Task attachments.")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise _InvalidTaskAttachment("Invalid HTTP Task attachment encoding.") from None
+        if len(content) != size or hashlib.sha256(content).hexdigest() != expected:
+            raise _InvalidTaskAttachment("HTTP Task attachment bytes could not be verified.")
+        names.add(name)
+        decoded.append((name, content))
+    with tempfile.TemporaryDirectory(prefix="gemini-http-task-") as directory:
+        os.chmod(directory, 0o700)
+        paths = []
+        for name, content in decoded:
+            path = Path(directory) / name
+            with path.open("xb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(content)
+            paths.append(str(path))
+        yield paths
 
 
 def _task_unknown(
@@ -346,15 +395,21 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
         pass
 
     try:
-        with (
-            nullcontext() if notebook_chat else _optional_scope(
-                client, "task_generation_scope", *([chat_context[0]] if chat_context is not None else []),
-                **({"action_choice_id": action_choice_id} if action_choice_id is not None else {})),
-            _optional_scope(client, "notebook_scope", resolved_notebooks),
-            model_policy_scope("notebook_chat" if notebook_chat else "task", allow_fallback=False),
-            observe_cleanup_frames(observe),
-        ):
-            response = await client.generate_content(**arguments)
+        with _http_task_attachment_paths(request) as input_files:
+            if input_files:
+                arguments["files"] = input_files
+            with (
+                nullcontext() if notebook_chat else _optional_scope(
+                    client, "task_generation_scope", *([chat_context[0]] if chat_context is not None else []),
+                    **({"action_choice_id": action_choice_id} if action_choice_id is not None else {})),
+                _optional_scope(client, "notebook_scope", resolved_notebooks),
+                model_policy_scope("notebook_chat" if notebook_chat else "task", allow_fallback=False),
+                observe_cleanup_frames(observe),
+            ):
+                response = await client.generate_content(**arguments)
+    except _InvalidTaskAttachment:
+        _task_input_rejected(store, operation_id, worker_token)
+        return
     except _LostTaskLease:
         return
     except asyncio.CancelledError:
