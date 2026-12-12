@@ -105,7 +105,7 @@ def test_init_frame_encodes_text_file_alongside_continuation():
     assert nested(inner, 72, 8).decode() == "CONT"
 
 
-@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_tls", "poll_tls_text", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
+@pytest.mark.parametrize("phase", ["shell", "handshake", "init", "init_error", "init_cancel", "init_timeout", "prompt_timeout", "get_error", "get_empty", "complete", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns", "poll_dns", "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content", "partial_close"])
 def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, tmp_path, phase):
     from src import client_manager
     from curl_cffi import requests
@@ -124,7 +124,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     real_monotonic = ps.time.monotonic
     if phase == "late_content":
         monkeypatch.setattr(ps.time, "monotonic", lambda: real_monotonic() + clock_offset[0])
-    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_tls", "poll_tls_text", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
+    successful = {"complete", "init_timeout", "prompt_timeout", "poll_timeout", "poll_tls", "poll_tls_text", "poll_proxy_dns", "poll_dns", "poll_connect", "poll_empty", "poll_503", "poll_date", "poll_after_content", "late_content"}
     real_sleep = asyncio.sleep
     if phase in {"poll_503", "poll_date"}:
         async def record_sleep(delay):
@@ -152,9 +152,10 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
                 monkeypatch.setenv("GEMINI_PSID", "other-account")
             if phase == "poll_timeout" and self.number == 1:
                 raise requests.exceptions.Timeout("observation expired", code=28)
-            if phase in {"poll_tls", "poll_tls_text"} and self.number == 1:
+            poll_codes = {"poll_tls": 35, "poll_tls_text": 35, "poll_proxy_dns": 5, "poll_dns": 6, "poll_connect": 7}
+            if phase in poll_codes and self.number == 1:
                 await submitted.wait()
-                raise requests.exceptions.RequestException("TLS connection closed abruptly", code=35)
+                raise requests.exceptions.RequestException("observation connection interrupted", code=poll_codes[phase])
             return self
 
         async def __aexit__(self, *args):
@@ -267,11 +268,163 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
     if phase.startswith("poll_"):
         assert len(polls) == 2
         assert {poll["params"]["SID"] for poll in polls} == {"test-sid"}
+        assert {poll["params"]["gsessionid"] for poll in polls} == {"test-session"}
+        assert polls[0]["params"]["AID"] == "0"
         assert polls[-1]["params"]["AID"] == ("7" if phase == "poll_after_content" else "0")
     if phase in {"poll_503", "poll_date"}:
         assert any(119 <= delay <= 120 for delay in delays)
     if phase in {"prompt_timeout", "poll_tls_text"}:
         assert sum("ofs=1" in post.get("data", "") for post in posts) == 1
+
+
+@pytest.mark.parametrize("scenario", [
+    "tls", "tls_attachment", "server_error", "server_retry_seconds", "server_retry_date", "server_retry_budget",
+    "exhausted_tls", "exhausted_server_error",
+    "certificate", "http_400", "http_401", "http_403", "http_408", "http_429",
+    "account_error", "account_backoff", "cancel_post", "cancel_backoff", "deadline", "unknown_shape",
+])
+def test_initial_handshake_retries_only_safe_transient_failures(monkeypatch, tmp_path, scenario):
+    from curl_cffi import requests
+    from src import client_manager
+
+    monkeypatch.setenv("GEMINI_PSID", "handshake-owner")
+    cookies = {"__Secure-1PSID": "handshake-owner", "SAPISID": "test-auth"}
+    client = SimpleNamespace(_running=True, _live_client=object(), push_id="feeds/test", cookies=cookies)
+    posts, polls, delays, uploads = [], [], [], []
+    handshake_offsets = []
+    offset = [0.0]
+    clock = ps.time
+    monkeypatch.setattr(ps, "time", SimpleNamespace(monotonic=lambda: clock.monotonic() + offset[0], time=clock.time))
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay):
+        delays.append(delay)
+        offset[0] += delay
+        if scenario == "account_backoff":
+            monkeypatch.setenv("GEMINI_PSID", "different-owner")
+        if scenario == "cancel_backoff":
+            raise asyncio.CancelledError
+        await real_sleep(0)
+
+    async def shell(*_args):
+        return "test-api-key", None
+
+    async def upload(*_args, **_kwargs):
+        uploads.append(1)
+        return "/contrib_service/ttl_1d/test_attachment"
+
+    class Response:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def aiter_content(self):
+            batch = json.dumps([[8, [base64.b64encode(b"synthetic final candidate").decode()]]])
+            yield f"{len(batch)}\n{batch}\n".encode()
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def post(self, *_args, **kwargs):
+            posts.append(kwargs)
+            form = urllib.parse.parse_qs(kwargs.get("data", ""))
+            if form.get("count") == ["0"]:
+                handshake_offsets.append(offset[0])
+                attempt = sum(post.get("data") == "count=0" for post in posts)
+                if scenario == "cancel_post":
+                    raise asyncio.CancelledError
+                if scenario == "account_error":
+                    monkeypatch.setenv("GEMINI_PSID", "different-owner")
+                if scenario == "deadline":
+                    offset[0] += 0.9
+                if scenario in {"exhausted_tls", "certificate", "account_error", "deadline"} or (
+                    attempt == 1 and scenario in {"tls", "tls_attachment", "account_backoff", "cancel_backoff"}
+                ):
+                    raise requests.exceptions.RequestException("synthetic connection failure", code=60 if scenario == "certificate" else 35)
+                status = 200
+                if scenario.startswith("http_"):
+                    status = int(scenario.removeprefix("http_"))
+                elif scenario == "exhausted_server_error" or (
+                    (scenario == "server_error" or scenario.startswith("server_retry_")) and attempt == 1
+                ):
+                    status = 503
+                payload = '[[0,["c","initial-sid"]]]' if scenario != "unknown_shape" else "[]"
+                headers = {"x-http-session-id": "initial-gsession"}
+                if scenario.startswith("server_retry_"):
+                    headers["Retry-After"] = formatdate(clock.time() + 120, usegmt=True) if scenario == "server_retry_date" else "120"
+                return SimpleNamespace(status_code=status, headers=headers, text=f"{len(payload)}\n{payload}\n")
+            return SimpleNamespace(status_code=200)
+
+        def stream(self, *_args, **kwargs):
+            polls.append(kwargs)
+            return Response()
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
+    monkeypatch.setattr(ps, "_ensure_shell_config", shell)
+    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(requests, "AsyncSession", Session)
+    monkeypatch.setattr(ps, "parse_process_session_frame", lambda _raw: ps.ProcessSessionFrame(
+        text="verified result", cid="c_test", continuation_token="TEST_CONTINUATION",
+    ))
+    attachment = tmp_path / "message.txt"
+    attachment.write_text("full context")
+    successful = scenario in {"tls", "tls_attachment", "server_error", "server_retry_seconds", "server_retry_date"}
+
+    async def run():
+        stream = ps.stream_process_session(
+            client=client, prompt="perform once", files=[str(attachment)] if scenario == "tls_attachment" else None,
+            timeout=1 if scenario in {"deadline", "server_retry_budget"} else 0,
+        )
+        if successful:
+            chunks = [chunk async for chunk in stream]
+            assert chunks[-1].text == "verified result"
+        else:
+            expected = asyncio.CancelledError if scenario.startswith("cancel_") else (
+                ps.ProcessSessionAttachmentScopeChanged if scenario.startswith("account_") else (
+                    asyncio.TimeoutError if scenario in {"deadline", "server_retry_budget"} else (
+                        requests.exceptions.RequestException if scenario in {"certificate", "exhausted_tls"} else RuntimeError
+                    )
+                )
+            )
+            with pytest.raises(expected):
+                _ = [chunk async for chunk in stream]
+
+    asyncio.run(run())
+    handshakes = [post for post in posts if post.get("data") == "count=0"]
+    assert len(handshakes) == (2 if successful else 3 if scenario.startswith("exhausted_") else 1)
+    assert all(post["params"]["$httpHeaders"].split("\r\n")[1:] == handshakes[0]["params"]["$httpHeaders"].split("\r\n")[1:] for post in handshakes)
+    forms = [urllib.parse.parse_qs(post.get("data", "")) for post in posts]
+    prompts = [form for form in forms if form.get("ofs") == ["1"] or form.get("count") == ["2"]]
+    assert len(prompts) == int(successful)
+    assert len(uploads) == int(scenario == "tls_attachment")
+    if successful:
+        assert {poll["params"]["SID"] for poll in polls} == {"initial-sid"}
+        assert {poll["params"]["gsessionid"] for poll in polls} == {"initial-gsession"}
+        assert all(poll["params"]["AID"] == "0" for poll in polls)
+    else:
+        assert not polls
+    if scenario == "deadline":
+        assert handshakes[0]["timeout"] <= 1
+        assert sum(delays) <= 0.100001
+    if scenario in {"server_retry_seconds", "server_retry_date"}:
+        assert 119 <= delays[0] <= 120
+        assert handshake_offsets[1] >= delays[0]
+    if scenario == "server_retry_budget":
+        assert not delays
+    if scenario in {"certificate", "cancel_post", "unknown_shape"} or scenario.startswith("http_"):
+        assert not delays
 
 
 @pytest.mark.parametrize("phase", [

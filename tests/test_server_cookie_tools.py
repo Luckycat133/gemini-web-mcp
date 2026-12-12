@@ -251,6 +251,7 @@ def test_get_cookie_from_browser_success_with_profile(monkeypatch):
 def test_get_cookie_from_browser_failure(monkeypatch):
     """success=False → '❌ 获取失败...'。"""
     monkeypatch.setattr(server, "get_cookie_from_browser", lambda b, profile="": False)
+    monkeypatch.setattr(server, "get_cookie_status", lambda: {"browser_auth_reason": None})
 
     async def run():
         return await _call_tool("gemini_get_cookie_from_browser", browser="chrome")

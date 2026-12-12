@@ -3,6 +3,7 @@
 """
 
 import asyncio
+import hashlib
 import inspect
 import json
 import math
@@ -343,6 +344,35 @@ class ClientManager:
         self.browser_auth_reason: str | None = None
         self._loaded_cache_sig: str | None = None
         self._rejected_stale_cache_sig: str | None = None
+        self._auth_retry_failure: tuple[str | None, str | None] | None = None
+        self._auth_retry_at = 0.0
+        self._auth_retry_inputs: tuple[int, str, str | None] | None = None
+
+    def _authentication_inputs(self) -> tuple[int, str, str | None]:
+        with self._lock:
+            generation = self._generation
+        credential_digest = hashlib.sha256(json.dumps([
+            os.environ.get("GEMINI_PSID", ""), os.environ.get("GEMINI_PSIDTS", ""),
+        ]).encode()).hexdigest()
+        return generation, credential_digest, _verified_browser_session_cache_signature()
+
+    def _check_auth_retry(self) -> None:
+        with self._lock:
+            failure, retry_at, inputs = self._auth_retry_failure, self._auth_retry_at, self._auth_retry_inputs
+        if failure is not None and time.monotonic() < retry_at and inputs == self._authentication_inputs():
+            raise ClientAuthenticationRequired(auth_reason=failure[0], browser_auth_reason=failure[1])
+
+    def _remember_auth_failure(
+        self, error: ClientAuthenticationRequired, client: Any, generation: int,
+        inputs: tuple[int, str, str | None],
+    ) -> None:
+        with self._lock:
+            if self._generation != generation or self._client is not client:
+                return
+            self._auth_retry_failure = (error.auth_reason, error.browser_auth_reason)
+            self._auth_retry_inputs = inputs
+            self._auth_retry_at = time.monotonic() + 30.0
+            self.browser_auth_reason = error.browser_auth_reason or error.auth_reason
 
     def auth_status_snapshot(self) -> dict[str, Any]:
         """Return side-effect-free auth readiness state for /health diagnostics."""
@@ -506,6 +536,7 @@ class ClientManager:
         retried_closed_reset = False
 
         while True:
+            self._check_auth_retry()
             client = self.get_client()
             need_closed_reset = False
             with self._lock:
@@ -575,9 +606,9 @@ class ClientManager:
     async def _initialize_generation(self, client: Any, generation: int) -> Any:
         """Initialize one client generation without publishing stale state."""
         current_task = asyncio.current_task()
+        attempt_inputs = self._authentication_inputs()
         try:
             suppress_sdk_auth_logs()
-            logger.info("正在调用 client.init()...")
             from gemini_webapi.exceptions import AuthError
 
             cookie_source = ""
@@ -616,6 +647,7 @@ class ClientManager:
             init_timeout = max(5.0, init_timeout)
             if auth_reason is None:
                 try:
+                    logger.info("正在调用 client.init()...")
                     await await_before_deadline(client.init(**init_options), timeout=init_timeout)
                     if _explicitly_unauthenticated(client):
                         auth_reason = "GEMINI_SESSION_REJECTED"
@@ -635,17 +667,31 @@ class ClientManager:
                     raise ClientInitializationResetError("client reset during initialization")
                 self._initialized = True
                 self._client_loop = asyncio.get_running_loop()
+                self._auth_retry_failure = None
+                self._auth_retry_inputs = None
+                self._auth_retry_at = 0.0
             self.browser_auth_reason = None
             self._browser_retry_at = 0.0
             self._rejected_stale_cache_sig = None
             logger.info("✅ GeminiClient 初始化完成！")
             return client
-        except ClientAuthenticationRequired:
+        except ClientAuthenticationRequired as error:
+            self._remember_auth_failure(error, client, generation, attempt_inputs)
             with self._lock:
                 current = self._generation == generation and self._client is client
             if current:
-                with suppress(Exception):
-                    await client.close()
+                try:
+                    await await_before_deadline(client.close(), timeout=5.0)
+                except Exception:
+                    # A late close must never retire a subsequently recovered
+                    # connection on this same object. Keep the auth retry gate.
+                    with self._lock:
+                        if self._generation == generation and self._client is client:
+                            self._generation += 1
+                            self._client = None
+                            self._initialized = False
+                            self._client_loop = None
+                            self._auth_retry_inputs = (self._generation, *attempt_inputs[1:])
             raise
         except Exception as error:
             if classify_exception(error).error_code == "RATE_LIMITED":
@@ -833,6 +879,9 @@ class ClientManager:
             self._initialized = False
             self._init_task = None
             self._client_loop = None
+            self._auth_retry_failure = None
+            self._auth_retry_inputs = None
+            self._auth_retry_at = 0.0
         return client, init_task, owner_loop
 
     def _schedule_retirement(

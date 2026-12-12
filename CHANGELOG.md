@@ -19,6 +19,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.21] - 2026-12-12
+
+### Fixed
+
+- Share authentication failures for 30 seconds while credentials and the shared browser cache stay unchanged. Newly published same-account credentials bypass the delay immediately, including refreshes arriving during a failed probe.
+- Bound authentication-failure connection close and isolate an old client when close cannot finish, so a late close cannot interrupt a recovered connection.
+- Retry only initial, undispatched Chat handshakes up to three times for transient network errors and HTTP 5xx. Honor server Retry-After and explicit time budgets, while retaining model, account and request identity. Never repeat the Prompt.
+- Reconnect DNS and connection failures (curl 5/6/7) while observing the original Chat SID/AID. Certificate, account, cancellation and HTTP 4xx failures retain their existing refusal behavior.
+
 ## [0.25.20] - 2026-12-12
 
 ### Fixed

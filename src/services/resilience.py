@@ -75,6 +75,7 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
     """Silently reload fresh browser cookies once when a borrowed session expired."""
     from ..client_manager import (
         COOKIE_MANAGER_AVAILABLE,
+        ClientAuthenticationRequired,
         browser_cookie_auto_load_enabled,
         get_cookie_manager,
         invalidate_verified_browser_session_cache,
@@ -91,6 +92,14 @@ async def try_auto_refresh_auth(error: BaseException) -> bool:
         DomainErrorCode.AUTH_REQUIRED,
     }:
         return False
+    check_retry = getattr(_client_manager, "_check_auth_retry", None)
+    if callable(check_retry):
+        try:
+            check_retry()
+        except ClientAuthenticationRequired:
+            # A reset must not turn one rejected credential into a probe storm.
+            # New credential/cache inputs already bypass this gate immediately.
+            return False
     cookie_source = ""
     if COOKIE_MANAGER_AVAILABLE:
         try:
