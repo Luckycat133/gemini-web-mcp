@@ -3,7 +3,7 @@ name: gemini-assist
 description: "Use this skill when the user wants a second opinion, critique, code or design review, current-web search that names its sources, image or screenshot understanding, file, URL, or mixed-input understanding, or Deep Research. Prefer this focused skill over the gemini-web-mcp compatibility skill for pure assistance and understanding workloads. Do not use it for pure image, video, or music generation, Gemini account administration, or repository development; route those requests to the creation, account, or development capability instead."
 license: MIT-0
 metadata:
-  version: "0.25.11"
+  version: "0.25.19"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -120,3 +120,5 @@ Deep Research requires an AI Plus subscription; report the typed `CAPABILITY_UNA
 3. Read the structured result before trusting the compatibility text.
 4. Continue the user's task with the returned information.
 5. For Deep Research, preserve the handle and recover the report later.
+
+When browser database access is denied, use the authorized browser integration on the existing Gemini tab to read only Gemini-scoped Cookies, then pipe the JSON name/value map directly in memory to `gemini-web-cli refresh-cookies --stdin`. It verifies the same account before atomic publication and preserves the previous cache on failure. Never put credentials in arguments, logs or ordinary temporary files; do not ask for Full Disk Access or manual Cookie copying.

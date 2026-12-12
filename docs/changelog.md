@@ -6,6 +6,74 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.19] - 2026-12-12
+
+### Fixed
+
+- Recover an accepted fileless Chat turn after a WebChannel HTTP 400 using the native same-request recovery handshake. Preserve the original request UUID, conversation, prompt frame, model and thinking level; never switch to Task or create a replacement request UUID.
+- Limit session recovery to one attempt with a known conversation identity. Account drift, changed reply identity, attachment turns and failed recovery preserve the original uncertain outcome instead of dispatching a fresh generation. Keep uncertain work protected from cleanup.
+- Do not send End or terminate frames for accepted turns with an unverified outcome, including an interrupted recovery. Verified completed turns still close their final active channel.
+- Tell supported HTTP clients not to retry accepted turns whose outcome remains unknown. Preserve their original error and existing replay fence instead of repeatedly resending an unrecoverable request.
+
+## [0.25.18] - 2026-12-12
+
+### Fixed
+
+- Keep HTTP inference strictly in Chat mode. Native ProcessSession errors, completed failure replies and cooldowns preserve the selected model and original error instead of switching transport or re-dispatching the completed turn. Explicit SDK compatibility Chat disables Task mode locally; explicit MCP Task tools remain available.
+- Make Cookie refresh transactional: verify fresh credentials and the existing account before atomic cache publication, preserve the previous cache on failure, and reject account drift. Add `refresh-cookies --stdin` for secure in-memory browser integration when local browser database access is denied.
+- Expose `chat_only` and `automatic_transport_fallback` in gateway health diagnostics.
+- Mark completed upstream failure replies with `x-should-retry: false` on HTTP errors, preserving the original status and message while preventing supported clients from repeatedly dispatching the failed request.
+
+## [0.25.17] - 2026-12-11
+
+### Fixed
+
+- Protect HTTP Chat identities while turns are queued or generating, including the first observed upstream identity. Idle expiry and LRU eviction must preserve active chats and their existing per-chat serial locks; release verified results back to the normal idle-retention policy.
+- Preserve accepted turns with uncertain outcomes under their original account instead of allowing background cleanup to delete them. Cleanup guards apply before deleting associated Task metadata as well as the conversation.
+- Return the original recognized upstream generation-failure reply when retries are exhausted, rather than replacing it with a generic transient-error message. The requested model remains unchanged.
+- Bind ProcessSession dispatch diagnostics to the selected model, thinking level, continuation state and first observed chat identity, without logging request text or credentials.
+
+### Known limitations
+
+- A prepared HTTP response that is never consumed conservatively retains its referenced chat. That persisted retention survives a gateway restart and requires explicit result verification before cleanup.
+
+## [0.25.16] - 2026-12-11
+
+### Fixed
+
+- Preserve the original upstream 1095 message in HTTP and SSE errors, while retaining HTTP 429 and Retry-After. Remove the automatic model-switch suggestion; the selected model is unchanged.
+- Serialize native Chat attachments with StreamGenerate's shared SDK lane, so another request's SDK close cannot interrupt a Hydrogen text upload. Fileless Hydrogen Chat retains its independent concurrency.
+
+## [0.25.15] - 2026-12-11
+
+### Fixed
+
+- Remove implicit HTTP generation and first-content deadlines. `GEMINI_API_UPSTREAM_TIMEOUT=0` now consistently means uncapped generation; explicit positive budgets remain available. Queued requests also wait without a default time cutoff while the existing queue-size limit still applies.
+- Reconnect temporary ProcessSession GET failures and empty polls using the original SID/AID. Preserve complete server Retry-After delays and skip replayed frames instead of submitting another prompt.
+- Observe the original turn after a lost prompt-POST response. Unverified outcomes retain their owned chat and fence automatic retries of the same payload in the current gateway process.
+- Preserve execution timeout errors and queue counters. Re-enter the serialized StreamGenerate lane if transport eligibility changes while a request waits for a slot.
+
+## [0.25.14] - 2026-12-11
+
+### Fixed
+
+- Preserve oversized HTTP Chat system/history/tool context as a full UTF-8 `message.txt` attachment for every model, replacing Neon/Carbon truncation. Add native `processSession` text-file references with account/client/session checks, sticky continuation, identical Init/Prompt attachment bindings and one native batch submission.
+- Keep the full context and attachments during `1095` retries. Unverified uploads or account changes stop dispatch instead of silently falling back; other attachment formats and existing generation fallbacks retain their routes.
+- Match uploaded-file type to its transport: SDK multipart uses type 1, browser resumable uses type 3. Installed-wheel checks verified Carbon native Chat with a 110 KB system prompt and a real Read-tool round trip; Carbon/Neon HTTP checks read all markers from 276,093-byte inputs through fallback. Upstream timeouts/canned errors and `1095` remain possible.
+
+## [0.25.13] - 2026-12-11
+
+### Fixed
+
+- Await full `ClientManager` initialization before reusing HTTP gateway clients. The SDK sets `_running` before its account/model RPCs finish, so the former shortcut could return a partially initialized client or hide initialization failure.
+- Reacquire the current ready client before choosing the transport/cooldown lane. A cached connection closed by another request no longer incorrectly sends an eligible Hydrogen Chat request into a `StreamGenerate` 429 cooldown.
+
+## [0.25.12] - 2026-12-11
+
+### Fixed
+
+- Prefer native `processSession` Chat for Hydrogen, Neon and Carbon in the HTTP gateway. Neon/Carbon previously defaulted to `StreamGenerate`, which returned upstream `1095` during local checks while native Chat succeeded. Explicit model allowlists, prompt byte limits and pre-emission fallback remain available.
+
 ## [0.25.11] - 2026-12-11
 
 ### Fixed
