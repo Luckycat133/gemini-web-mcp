@@ -1,8 +1,11 @@
 """Regression tests for music/video worker retention, media identity recovery, and cookie reload."""
 
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from gemini_web_core import client_manager
 from src import operation_worker
@@ -179,8 +182,13 @@ def test_prepare_browser_cookie_cache_clears_explicit_cookie_dir(monkeypatch, tm
     assert keep.exists()
 
 
-def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenticated(monkeypatch, tmp_path):
+@pytest.mark.parametrize("owner_changed", [False, True])
+def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenticated(monkeypatch, tmp_path, owner_changed):
     from gemini_webapi.constants import AccountStatus
+    from gemini_web_core.services import browser_cookie_refresh
+
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", AsyncMock(return_value=None))
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: None)
 
     monkeypatch.setenv("GEMINI_COOKIE_PATH", str(tmp_path))
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
@@ -192,36 +200,40 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     class FakeClient:
         def __init__(self, psid, psidts="", **_k):
             self.cookies = {"__Secure-1PSID": psid, "__Secure-1PSIDTS": psidts}
-            self.running = True
+            self._cookies = {}
+            self.closed = 0
+            self._running = True
             self.account_status = None
 
         async def init(self, **_k):
             nonlocal init_calls
             init_calls += 1
-            self.running = True
+            self._running = True
             self.account_status = None
 
         async def close(self):
-            self.running = False
+            self._running = False
+            self.closed += 1
 
     class FakeCookieMgr:
         def __init__(self):
-            self.calls = 0
+            self.calls = []
             self._data = SimpleNamespace(source="browser_chrome:Default", extra_cookies={})
 
         def get_cookie(self):
             return self._data
 
         def discover_browser_cookies(self, **_k):
-            self.calls += 1
+            self.calls.append(_k.get("expected_psid"))
+            owner = "psid_2" if owner_changed and len(self.calls) > 1 else "psid_1"
             return SimpleNamespace(
-                cookies={"__Secure-1PSID": f"psid_{self.calls}", "__Secure-1PSIDTS": "ts"},
+                cookies={"__Secure-1PSID": owner, "__Secure-1PSIDTS": f"ts_{len(self.calls)}"},
                 source="browser_chrome:Default",
                 reason=None,
             )
 
         def update_cookie(self, psid, psidts="", *, source="", extra_cookies=None, **_k):
-            self._data = SimpleNamespace(source=source, extra_cookies=extra_cookies or {})
+            self._data = SimpleNamespace(psid=psid, psidts=psidts, source=source, extra_cookies=extra_cookies or {})
             return True
 
     fake_mgr = FakeCookieMgr()
@@ -236,9 +248,20 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
     assert first is clients[0] and first.cookies["__Secure-1PSID"] == "psid_1"
     # Simulate session becoming unauthenticated later.
     first.account_status = AccountStatus.UNAUTHENTICATED
-    second = asyncio.run(manager.initialize())
-    assert second is clients[1] and second.cookies["__Secure-1PSID"] == "psid_2"
-    assert init_calls == 2
+    if owner_changed:
+        with pytest.raises(client_manager.ClientAuthenticationRequired) as error:
+            asyncio.run(manager.initialize())
+        assert error.value.browser_auth_reason == "BROWSER_COOKIE_ACCOUNT_MISMATCH"
+        assert init_calls == 1
+        assert fake_mgr.get_cookie().psidts == first.cookies["__Secure-1PSIDTS"] == "ts_1"
+    else:
+        second = asyncio.run(manager.initialize())
+        assert second is first and second.account_status != AccountStatus.UNAUTHENTICATED
+        assert second.cookies["__Secure-1PSIDTS"] == fake_mgr.get_cookie().psidts == "ts_2"
+        assert first.closed == 1 and init_calls == 2
+        assert asyncio.run(manager.initialize()) is first and init_calls == 2
+    assert fake_mgr.calls == [None, "psid_1"] and len(clients) == 1
+    assert os.environ["GEMINI_PSID"] == fake_mgr.get_cookie().psid == first.cookies["__Secure-1PSID"] == "psid_1"
 
 
 def test_init_startup_infrastructure_tolerates_browser_cookie_rate_limit(monkeypatch):

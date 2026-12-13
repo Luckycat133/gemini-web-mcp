@@ -6,10 +6,11 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from gemini_webapi.constants import AccountStatus
 from gemini_webapi.types import AvailableModel
@@ -575,44 +576,89 @@ def test_lean_generate_music_uses_standard_native_thinking_level(monkeypatch):
     assert captured[0]["music_vocals"] == "instrumental"
 
 
-def test_try_auto_refresh_auth_clears_stale_browser_psid_and_reloads(monkeypatch):
-    import os
+@pytest.fixture
+def isolated_refresh(monkeypatch, tmp_path):
+    """Only synthetic session data. No browser, helper, real home or HTTP."""
     from gemini_web_core import client_manager, client_wrapper
     from gemini_web_core.cookie_manager import CookieManager
-    from gemini_web_core.services.resilience import try_auto_refresh_auth
+    from gemini_web_core.services import browser_cookie_refresh, resilience
 
+    cache = tmp_path / ".cli_browser_session.json"
+    monkeypatch.delenv("GEMINI_BROWSER_COOKIE_PROFILE", raising=False)
     monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
-    cm = CookieManager(auto_refresh=False)
-    cm.update_cookie("stale-browser-psid", "stale-ts", source="browser_chrome:Default", notify=False)
-    monkeypatch.setenv("GEMINI_PSID", "stale-browser-psid")
-    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
+    monkeypatch.setenv("GEMINI_PSID", "fixture-owner")
+    monkeypatch.setenv("GEMINI_PSIDTS", "fixture-old")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache)
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
-    monkeypatch.setattr(client_manager, "invalidate_verified_browser_session_cache", lambda: None)
-    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+    monkeypatch.setattr(resilience, "_AUTH_REFRESH_STATE", None)
+    cm = CookieManager(auto_refresh=False)
+    cm.update_cookie("fixture-owner", "fixture-old", source="browser_fixture", notify=False)
+    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
+    helper = AsyncMock(return_value=None)
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", helper)
+    discover = Mock(side_effect=AssertionError("unexpected browser discovery"))
+    verify = AsyncMock(side_effect=AssertionError("unexpected online verification"))
+    monkeypatch.setattr(cm, "discover_browser_cookies", discover)
+    monkeypatch.setattr(cm, "_verify_cookie_candidates", verify)
+    invalidate = Mock()
+    monkeypatch.setattr(client_manager, "invalidate_verified_browser_session_cache", invalidate)
 
-    fake_mgr = SimpleNamespace(browser_auth_reason="BROWSER_COOKIE_AUTH_REJECTED", _browser_retry_at=999999.0)
-    monkeypatch.setattr(client_wrapper, "_client_manager", fake_mgr)
-    monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
-    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+    manager = client_manager.ClientManager()
+    retired = AsyncMock()
+    manager._client = SimpleNamespace(close=retired)
+    monkeypatch.setattr(client_wrapper, "_client_manager", manager)
+    cleanup = AsyncMock()
+    monkeypatch.setattr(client_wrapper, "reset_client_async", cleanup)
+    initialize = AsyncMock()
+    monkeypatch.setattr(client_wrapper, "initialize_client", initialize)
 
-    saw_cleared_psid = []
+    def refresh():
+        return asyncio.run(resilience.try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired")))
 
-    def fake_ensure_web_cookie():
-        saw_cleared_psid.append(("GEMINI_PSID" not in os.environ, fake_mgr.browser_auth_reason, fake_mgr._browser_retry_at))
-        os.environ["GEMINI_PSID"] = "fresh-browser-psid"
+    yield SimpleNamespace(cache=cache, cm=cm, helper=helper, discover=discover, verify=verify,
+                          initialize=initialize, retired=retired, refresh=refresh)
+    # A transport-only refresh cannot destroy sessions or delete a verified cache.
+    cleanup.assert_not_awaited()
+    invalidate.assert_not_called()
 
-    monkeypatch.setattr(client_wrapper, "ensure_web_cookie", fake_ensure_web_cookie)
 
-    recovered = asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired")))
-    assert recovered is True
-    assert saw_cleared_psid == [(True, None, 0.0)]
-    assert os.environ["GEMINI_PSID"] == "fresh-browser-psid"
+@pytest.mark.parametrize("candidate_owner", ["fixture-owner", "fixture-other"])
+def test_try_auto_refresh_auth_preserves_bound_owner_and_manual_session(isolated_refresh, monkeypatch, candidate_owner):
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
-    # Manual credentials must never be cleared or clobbered.
-    cm.update_cookie("manual-psid", "", source="manual", notify=False)
+    f = isolated_refresh
+    observed = []
+
+    def synthetic_candidate(**kwargs):
+        observed.append((kwargs["expected_psid"], os.environ.get("GEMINI_PSID"), f.retired.await_count))
+        return BrowserCookieDiscovery(source="browser_fixture", cookies={
+            "__Secure-1PSID": candidate_owner, "__Secure-1PSIDTS": "fixture-new",
+        })
+
+    f.discover.side_effect = synthetic_candidate
+    recovered = f.refresh()
+    assert observed == [("fixture-owner", "fixture-owner", 0)]
+    assert os.environ["GEMINI_PSID"] == f.cm.get_cookie().psid == "fixture-owner"
+    if candidate_owner == "fixture-owner":
+        assert recovered is True
+        assert os.environ["GEMINI_PSIDTS"] == f.cm.get_cookie().psidts == "fixture-new"
+        assert json.loads(f.cache.read_text())["cookies"]["__Secure-1PSIDTS"] == "fixture-new"
+        f.retired.assert_awaited_once()
+        f.initialize.assert_awaited_once()
+    else:
+        assert recovered is False and not f.cache.exists()
+        assert os.environ["GEMINI_PSIDTS"] == f.cm.get_cookie().psidts == "fixture-old"
+        f.retired.assert_not_awaited()
+        f.initialize.assert_not_awaited()
+
+    # Manual credentials must never be cleared, overwritten, or trigger a search.
+    f.cm.update_cookie("manual-psid", "", source="manual", notify=False)
     monkeypatch.setenv("GEMINI_PSID", "manual-psid")
-    assert asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired"))) is False
-    assert os.environ["GEMINI_PSID"] == "manual-psid"
+    assert f.refresh() is False
+    assert os.environ["GEMINI_PSID"] == f.cm.get_cookie().psid == "manual-psid"
+    f.discover.assert_called_once()
+    f.helper.assert_awaited_once()
+    f.verify.assert_not_awaited()
 
 
 def test_stale_browser_cache_rejected_once_and_recovers_immediately_on_update(monkeypatch, tmp_path):
@@ -674,42 +720,44 @@ def test_stale_browser_cache_rejected_once_and_recovers_immediately_on_update(mo
     assert mgr.browser_auth_reason is None
 
 
-def test_try_auto_refresh_auth_preserves_newer_disk_cache(monkeypatch, tmp_path):
-    from gemini_web_core import client_manager, client_wrapper
-    from gemini_web_core.cookie_manager import CookieManager
-    from gemini_web_core.services.resilience import try_auto_refresh_auth
+@pytest.mark.parametrize("concurrent_change", [False, True])
+def test_try_auto_refresh_auth_preserves_newer_disk_cache(isolated_refresh, concurrent_change):
+    from gemini_web_core.cookie_manager import BrowserCookieDiscovery
 
-    cache_file = tmp_path / ".cli_browser_session.json"
-    cache_file.write_text(
-        json.dumps({
-            "verified_at": time.time(),
-            "source": "browser_chrome:Default",
-            "cookies": {"__Secure-1PSID": "psid-1", "__Secure-1PSIDTS": "ts-fresh-on-disk"},
-        }),
-        encoding="utf-8",
-    )
-    cm = CookieManager(auto_refresh=False)
-    cm.update_cookie("psid-1", "ts-old-in-memory", source="browser_chrome:Default", notify=False)
-    monkeypatch.setenv("GEMINI_PSID", "psid-1")
-    monkeypatch.setenv("GEMINI_PSIDTS", "ts-old-in-memory")
-    monkeypatch.setenv("GEMINI_BROWSER_AUTO_LOAD", "true")
-    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
-    monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: cm)
-    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
-    monkeypatch.setattr(client_manager, "prepare_browser_cookie_cache", lambda **_kw: None)
+    f = isolated_refresh
+    disk = {"__Secure-1PSID": "fixture-owner", "__Secure-1PSIDTS": "fixture-new"}
+    newest = {**disk, "__Secure-1PSIDTS": "fixture-newest"}
 
-    invalidated = []
-    monkeypatch.setattr(client_manager, "invalidate_verified_browser_session_cache", lambda: invalidated.append(True))
-    fake_mgr = SimpleNamespace(browser_auth_reason=None, _browser_retry_at=0.0, _rejected_stale_cache_sig=None)
-    monkeypatch.setattr(client_wrapper, "_client_manager", fake_mgr)
-    monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
-    monkeypatch.setattr(client_wrapper, "ensure_web_cookie", lambda: None)
-    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
+    def write_cache(cookies):
+        f.cache.write_text(json.dumps({
+            "verified_at": time.time(), "source": "browser_fixture", "cookies": cookies,
+        }), encoding="utf-8")
 
-    recovered = asyncio.run(try_auto_refresh_auth(client_manager.ClientAuthenticationRequired("expired")))
-    assert recovered is True
-    assert invalidated == []
-    assert cache_file.is_file()
+    write_cache(disk)
+
+    async def verify_fixture(candidates):
+        if concurrent_change:
+            write_cache(newest)
+        return BrowserCookieDiscovery(source="browser_fixture", cookies=disk)
+
+    f.verify.side_effect = verify_fixture
+    recovered = f.refresh()
+    f.verify.assert_awaited_once_with([("browser_fixture", disk)])
+    f.discover.assert_not_called()
+    f.helper.assert_not_awaited()
+    assert os.environ["GEMINI_PSID"] == f.cm.get_cookie().psid == "fixture-owner"
+    if concurrent_change:
+        assert recovered is False
+        assert json.loads(f.cache.read_text())["cookies"] == newest
+        assert os.environ["GEMINI_PSIDTS"] == f.cm.get_cookie().psidts == "fixture-old"
+        f.initialize.assert_not_awaited()
+        f.retired.assert_not_awaited()
+    else:
+        assert recovered is True
+        assert json.loads(f.cache.read_text())["cookies"] == disk
+        assert os.environ["GEMINI_PSIDTS"] == f.cm.get_cookie().psidts == "fixture-new"
+        f.initialize.assert_awaited_once()
+        f.retired.assert_awaited_once()
 
 
 def test_restore_browser_authentication_self_heals_from_updated_disk_cache_without_restart(monkeypatch, tmp_path):
