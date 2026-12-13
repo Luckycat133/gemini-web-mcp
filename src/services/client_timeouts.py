@@ -1,13 +1,12 @@
-"""Apply request-local SDK policy when reading existing media."""
+"""Thin compatibility alias for `gemini_web_core.services.client_timeouts`."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
-from typing import Any
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from gemini_web_core.services.client_timeouts import *  # noqa: F403
+else:
+    import sys as _sys
 
-@contextmanager
-def client_readback_scope(client: Any) -> Iterator[None]:
-    """Use a client's request-local media read policy without changing legacy clients."""
-    factory = getattr(client, "media_readback_scope", None)
-    with factory() if callable(factory) else nullcontext():
-        yield
+    import gemini_web_core.services.client_timeouts as _impl
+
+    _sys.modules[__name__] = _impl

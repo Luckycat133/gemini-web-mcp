@@ -355,6 +355,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     monkeypatch.setenv("GEMINI_PSID", _FIXTURE_PSID)
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
     monkeypatch.delenv(_RULE_ENV, raising=False)
 
     sub_cid = "c_1122334455667788"
@@ -416,7 +417,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     asyncio.run(watcher_inst.scan(client, store))
 
     client.generate_content.assert_awaited_once_with(
-        prompt="Always allow",
+        prompt="Allow once",
         model="hydrogen",
         chat=[sub_cid, "r_sub", "rc_sub"],
         timeout=0,
@@ -537,6 +538,14 @@ def test_watch_web_task_approvals_recovers_transport_without_resetting_for_metad
         if not outcomes:
             raise asyncio.CancelledError()
 
+    class _FakePrivateManager:
+        def get_client(self):
+            return SimpleNamespace(init=AsyncMock())
+
+        async def reset_async(self):
+            return None
+
+    monkeypatch.setattr("src.client_manager.ClientManager", _FakePrivateManager)
     monkeypatch.setattr(client_wrapper, "initialize_client", fake_init)
     monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
     monkeypatch.setattr(client_wrapper, "recover_client_connection", fake_recover)
@@ -755,7 +764,10 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
             return {
                 "snapshot_id": "s00000002",
                 "tree_markdown": (
+                    '- [0] AXWindow "Gemini - Git Add" [actions=[raise]]\n'
+                    '  - [10] AXButton (“Git Add”，需要注意) [id=sidebar.conversation.c_local_mac actions=[press]]\n'
                     '- AXGroup (要运行“Blender Execute Python”吗？)\n'
+                    '  - AXStaticText = "Allow Gemini to run git_add on your machine?"\n'
                     '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),
@@ -1000,7 +1012,7 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
                     "snapshot_id": "s_side",
                     "tree_markdown": (
                         '- [0] AXWindow "Gemini - Blender 项目渲染制作" [actions=[raise]]\n'
-                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_parent_other actions=[press]]'
+                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]'
                     ),
                 }
             if q == "Blender 项目渲染制作":
@@ -1015,7 +1027,10 @@ def test_approve_mac_gemini_app_card_switches_background_sidebar_tab_and_restore
                 return {
                     "snapshot_id": "s_other",
                     "tree_markdown": (
+                        '- [0] AXWindow "Gemini - Luckycat133 仓库重构与同步" [actions=[raise]]\n'
+                        '  - [28] AXButton (“Luckycat133 仓库重构与同步”，需要注意) [id=sidebar.conversation.c_other actions=[press]]\n'
                         '- AXGroup (要运行“Terminal”吗？)\n'
+                        '  - AXStaticText = "Allow Gemini to run Terminal on your machine?"\n'
                         '  - [194] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                         '  - [195] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                     ),
@@ -1332,6 +1347,14 @@ def test_background_failures_preserve_shared_authentication_and_busy_requests(tm
             return len(activity_checks) > 1
         return failure in {"busy_transport", "busy_auth"}
 
+    class _FakePrivateManager:
+        def get_client(self):
+            return SimpleNamespace(init=AsyncMock())
+
+        async def reset_async(self):
+            return None
+
+    monkeypatch.setattr("src.client_manager.ClientManager", _FakePrivateManager)
     monkeypatch.setattr(client_wrapper, "initialize_client", initialize)
     monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: client)
     monkeypatch.setattr(client_wrapper, "recover_client_connection", recover)
@@ -1387,7 +1410,7 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     }
     card = approvals.pending_web_task_card(pending_turn)
     assert card is not None and card.local_machine is True
-    assert card.summary.state == "auto_approval_available"
+    assert card.summary.state == "native_review_required"
 
     turn_reads = 0
 
@@ -1401,7 +1424,7 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     async def fail_cua(*_a, **_kw):
         nonlocal cua_called
         cua_called = True
-        raise AssertionError("Mac AX must stay paused by default")
+        raise AssertionError("Mac AX must stay paused when explicitly disabled")
 
     async def fake_page(_client, _limit, _token):
         return {"items": [{"chat_id": "c_web_local", "upstream_status": 5}], "next_page_token": None}
@@ -1424,11 +1447,8 @@ def test_local_machine_card_approves_via_web_rpc_when_mac_ax_explicitly_disabled
     asyncio.run(watcher_inst.scan(client, store))
 
     assert cua_called is False
-    assert client.generate_content.await_count == 1
-    assert client.generate_content.await_args.kwargs["prompt"] == "允许"
-    assert watcher_inst.last_scan_summary["approved"] == ["c_web_local"]
-    with sqlite3.connect(store.path) as db:
-        assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
+    assert client.generate_content.await_count == 0
+    assert watcher_inst.last_scan_summary["approved"] == []
 
 
 def test_watcher_dispatches_multiple_pending_cards_concurrently(tmp_path, monkeypatch):
@@ -1555,6 +1575,9 @@ def test_mac_app_card_matches_active_tab_and_switches_in_single_walk_without_cro
                 "snapshot_id": "s_chatA",
                 "tree_markdown": (
                     '- [0] AXWindow "Gemini - 任务A" [actions=[raise]]\n'
+                    '  - [11] AXButton (“任务A”，需要注意) [id=sidebar.conversation.c_chat_A actions=[press]]\n'
+                    '- AXGroup (要运行“blender_execute_python”吗？)\n'
+                    '  - AXStaticText = "Allow Gemini to run blender_execute_python on your machine?"\n'
                     '  - [50] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [51] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),
@@ -1636,6 +1659,9 @@ def test_mac_app_card_releases_claim_for_retry_when_still_pending_unverified(tmp
                 "snapshot_id": f"s_{attempt['n']}",
                 "tree_markdown": (
                     '- [0] AXWindow "Gemini - 重试任务" [actions=[raise]]\n'
+                    '  - [12] AXButton (“重试任务”，需要注意) [id=sidebar.conversation.c_retry_mac actions=[press]]\n'
+                    '- AXGroup (要运行“run_script”吗？)\n'
+                    '  - AXStaticText = "Allow Gemini to run run_script on your machine?"\n'
                     '  - [40] AXButton (取消，键盘快捷键为 Escape) [id=tab_stop_取消 actions=[press]]\n'
                     '  - [41] AXButton (允许，键盘快捷键为 Command Return) [id=tab_stop_允许 actions=[press]]'
                 ),
@@ -2010,15 +2036,15 @@ def test_mac_app_approval_prefers_always_allow_and_matches_expanded_group_prefix
         '  - [31] AXButton (允许一次) [actions=[press]]\n'
         '  - [32] AXButton (始终允许) [actions=[press]]\n'
     )
-    assert approvals._find_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
-    assert approvals._find_local_mac_app_approval_button(tree, "s_always") == ("s_always:32", "始终允许")
+    assert approvals._find_mac_app_approval_button(tree, "s_always") == ("s_always:31", "允许一次")
+    assert approvals._find_local_mac_app_approval_button(tree, "s_always") == ("s_always:31", "允许一次")
 
     tc_tree = (
         '- AXGroup (確認編輯)\n'
-        '  - [40] AXButton (略過) [actions=[press]]\n'
-        '  - [41] AXButton (確定) [actions=[press]]\n'
+        '  - [40] AXButton (不允許) [actions=[press]]\n'
+        '  - [41] AXButton (允許) [actions=[press]]\n'
     )
-    assert approvals._find_mac_app_approval_button(tc_tree, "s_tc") == ("s_tc:41", "確定")
+    assert approvals._find_mac_app_approval_button(tc_tree, "s_tc") == ("s_tc:41", "允許")
 
 
 def test_buttonless_skill_display_card_is_ignored_and_two_button_browser_card_uses_web_rpc(tmp_path, monkeypatch):

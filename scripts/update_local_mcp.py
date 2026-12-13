@@ -27,13 +27,42 @@ LEGACY_COMMANDS = (
 )
 
 
-def run(*args: str, env: dict[str, str] | None = None) -> str:
-    return subprocess.check_output(args, text=True, cwd=ROOT, env=env)
+SIBLING_REPOS = ("gemini-auto-approver", "gemini-web-core", "gemini-web-gateway")
 
 
-def install_runtime(uv: str, wheel: Path, releases: Path, *, offline: bool) -> tuple[Path, str]:
-    with wheel.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
+def run(*args: str, cwd: Path = ROOT, env: dict[str, str] | None = None) -> str:
+    return subprocess.check_output(args, text=True, cwd=cwd, env=env)
+
+
+def _build_sibling_wheels(uv: str, out_dir: Path, *, offline: bool) -> list[Path]:
+    """Build local sibling suite wheels into out_dir when present beside this checkout."""
+    options = ("--offline",) if offline else ()
+    built: list[Path] = []
+    for name in SIBLING_REPOS:
+        repo = ROOT.parent / name
+        if (repo / "pyproject.toml").is_file():
+            run(uv, "build", *options, "--wheel", "--out-dir", str(out_dir), cwd=repo)
+    for whl in sorted(out_dir.glob("*.whl")):
+        if not whl.name.startswith("gemini_mcp_server-"):
+            built.append(whl)
+    return built
+
+
+def install_runtime(
+    uv: str,
+    wheel: Path,
+    releases: Path,
+    *,
+    offline: bool,
+    find_links: Path | None = None,
+    sibling_wheels: list[Path] | None = None,
+) -> tuple[Path, str]:
+    hasher = hashlib.sha256()
+    for item in [wheel, *(sibling_wheels or [])]:
+        hasher.update(item.name.encode("utf-8"))
+        with item.open("rb") as source:
+            hasher.update(hashlib.file_digest(source, "sha256").digest())
+    digest = hasher.hexdigest()
     runtime = releases / digest[:16]
     verified = runtime / "wheel.sha256"
     if verified.is_file() and verified.read_text().strip() == digest:
@@ -42,9 +71,19 @@ def install_runtime(uv: str, wheel: Path, releases: Path, *, offline: bool) -> t
         raise RuntimeError(f"Incomplete runtime exists at {runtime}")
 
     options = ("--offline",) if offline else ()
+    find_links_args = ("--find-links", str(find_links)) if find_links is not None else ()
     try:
         run(uv, "venv", *options, "--python", sys.executable, str(runtime))
-        run(uv, "pip", "install", *options, "--python", str(runtime / "bin/python"), f"{wheel}[all]")
+        run(
+            uv,
+            "pip",
+            "install",
+            *options,
+            *find_links_args,
+            "--python",
+            str(runtime / "bin/python"),
+            f"{wheel}[all]",
+        )
         env = {key: value for key, value in os.environ.items() if not key.startswith("GEMINI_") and key != "PYTHONPATH"}
         env.update(GEMINI_BROWSER_AUTO_LOAD="false", GEMINI_AUTO_REFRESH="false")
         entrypoints = runtime / "bin"
@@ -198,16 +237,25 @@ def main() -> None:
             if os.path.lexists(link) and (not link.is_symlink() or link.readlink() != target):
                 raise SystemExit(f"Conflicting local command exists at {link}")
 
+        temp_path = Path(temp)
+        sibling_wheels = _build_sibling_wheels(uv, temp_path, offline=args.offline)
         if args.wheel is None:
             options = ("--offline",) if args.offline else ()
             run(uv, "build", *options, "--wheel", "--out-dir", temp)
-            wheels = list(Path(temp).glob("gemini_mcp_server-*.whl"))
+            wheels = list(temp_path.glob("gemini_mcp_server-*.whl"))
             if len(wheels) != 1:
                 raise SystemExit("Expected one Gemini MCP wheel")
             wheel = wheels[0]
         else:
             wheel = args.wheel.resolve(strict=True)
-        runtime, digest = install_runtime(uv, wheel, releases, offline=args.offline)
+        runtime, digest = install_runtime(
+            uv,
+            wheel,
+            releases,
+            offline=args.offline,
+            find_links=temp_path if sibling_wheels else None,
+            sibling_wheels=sibling_wheels,
+        )
         with tempfile.TemporaryDirectory(prefix="activate-", dir=shared) as stage:
             pointer = Path(stage) / "current"
             pointer.symlink_to(runtime, target_is_directory=True)

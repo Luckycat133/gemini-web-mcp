@@ -158,7 +158,7 @@ def test_unparsed_task_background_job_is_deduplicated_and_cancelled(mac_task, mo
 
         monkeypatch.setattr(approvals, "_approve_mac_gemini_app_unparsed_task", blocked)
         run = approvals.WebTaskApprovalWatcher(background_mac_approvals=True)
-        assert await run._process_task_chat(client, store, owner, "c_scheduled", set()) == "approved"
+        assert await run._process_task_chat(client, store, owner, "c_scheduled", set()) == "scheduled"
         await started.wait()
         assert await run._process_task_chat(client, store, owner, "c_scheduled", set()) == "skipped"
         jobs = list(run._inflight_mac_cards.values())

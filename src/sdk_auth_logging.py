@@ -1,9 +1,12 @@
-"""Keep credential-bearing SDK authentication messages out of logs."""
+"""Thin compatibility alias for `gemini_web_core.sdk_auth_logging`."""
 
+from typing import TYPE_CHECKING
 
-def suppress_sdk_auth_logs() -> None:
-    """Disable only SDK modules that can log cookie cache paths containing PSIDs."""
-    from loguru import logger
+if TYPE_CHECKING:
+    from gemini_web_core.sdk_auth_logging import *  # noqa: F403
+else:
+    import sys as _sys
 
-    logger.disable("gemini_webapi.utils.rotate_1psidts")
-    logger.disable("gemini_webapi.utils.get_access_token")
+    import gemini_web_core.sdk_auth_logging as _impl
+
+    _sys.modules[__name__] = _impl

@@ -1,23 +1,12 @@
-"""Task-local observation of SDK response and conversation metadata."""
+"""Thin compatibility alias for `gemini_web_core.services.cleanup_scope`."""
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING
 
-_observer: ContextVar[Callable[[Any], None] | None] = ContextVar("cleanup_frame_observer", default=None)
+if TYPE_CHECKING:
+    from gemini_web_core.services.cleanup_scope import *  # noqa: F403
+else:
+    import sys as _sys
 
+    import gemini_web_core.services.cleanup_scope as _impl
 
-def observe_upstream_identity(value: Any) -> None:
-    observer = _observer.get()
-    if observer is not None:
-        observer(value)
-
-
-@contextmanager
-def observe_cleanup_frames(callback: Callable[[Any], None]) -> Iterator[None]:
-    token = _observer.set(callback)
-    try:
-        yield
-    finally:
-        _observer.reset(token)
+    _sys.modules[__name__] = _impl

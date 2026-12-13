@@ -603,7 +603,7 @@ def test_prepare_cache_unlink_error_logged(isolated_tempdir, monkeypatch, caplog
 
     monkeypatch.setattr(Path, "unlink", raising_unlink)
 
-    with caplog.at_level(logging.DEBUG, logger="src.client_manager"):
+    with caplog.at_level(logging.DEBUG, logger=client_manager.__name__):
         prepare_browser_cookie_cache(force=False)
     # unlink 失败，文件仍存在
     assert stale_file.exists()

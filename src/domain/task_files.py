@@ -1,13 +1,12 @@
-"""Verified source identity for a Task-generated file."""
+"""Thin compatibility alias for `gemini_web_core.domain.task_files`."""
 
-from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from gemini_web_core.domain.task_files import *  # noqa: F403
+else:
+    import sys as _sys
 
-@dataclass(frozen=True, slots=True)
-class TaskFile:
-    """A file card bound to a specific completed response candidate."""
+    import gemini_web_core.domain.task_files as _impl
 
-    card_id: str
-    name: str
-    mime_type: str
-    download_url: str = field(repr=False)
+    _sys.modules[__name__] = _impl

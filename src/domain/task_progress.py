@@ -1,32 +1,12 @@
-"""Bounded, metadata-only view of a single observed Task response."""
+"""Thin compatibility alias for `gemini_web_core.domain.task_progress`."""
 
-from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from gemini_web_core.domain.task_progress import *  # noqa: F403
+else:
+    import sys as _sys
 
-@dataclass(frozen=True, slots=True)
-class TaskActivity:
-    label: str | None
-    tool_name: str | None
-    output_node_count: int
-    source_count: int
-    depth: int = 0
-    status: str = 'unknown'
+    import gemini_web_core.domain.task_progress as _impl
 
-
-@dataclass(frozen=True, slots=True)
-class TaskPendingApproval:
-    kind: str
-    action: str
-    state: str
-    url: str
-
-
-@dataclass(frozen=True, slots=True)
-class TaskProgress:
-    chat_id: str
-    response_id: str
-    candidate_id: str
-    activities: tuple[TaskActivity, ...]
-    verification: str
-    truncated: bool = False
-    pending_approval: TaskPendingApproval | None = None
+    _sys.modules[__name__] = _impl
