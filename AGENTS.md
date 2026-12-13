@@ -22,17 +22,12 @@ Python 3.11+, MCP Python SDK v2. `src/server.py` owns the main surface; `src/ski
 - Static gates: `python -m ruff check src tests scripts` and `python -m mypy src scripts`.
 - Offline suite: `python -m pytest -q`; architecture/distribution gate: `python scripts/run_contract_checklist.py`.
 
-## Verification and contribution
-
-Write pytest tests as `tests/test_*.py`, with test names that describe the behavior under contract. For tool-surface changes, assert both registration and MCP annotations, and update `evaluations/gemini_web_mcp_contract.xml` when user-visible capabilities or safety metadata change. Artifact-producing changes must cover stable identity, remote/local/queued/empty/failed state, save verification, backend evidence, and primary/compact parity where both surfaces expose the workflow. Public-onboarding changes must parse every checked-in client config, call a real auth-free text tool over stdio, and verify local image artifacts independently from response prose. Reverse-engineered RPC changes belong in `src/infrastructure/rpc_contracts.py`; every registered parser needs fixture cases for success, empty, rejection, and changed shape, and every mutation service must return read-back verification status. Run focused checks for the affected behavior first. For broad runtime changes or release readiness, run Ruff, Mypy, the complete offline suite, and the targeted contract checklist; retain profile/protocol and clean-wheel smokes when entrypoint, tool-surface, package, or release contracts are affected. Documentation-only changes need relevant content/link checks rather than the runtime suite. Live compatibility probes are never part of PR CI: keep their report within `compatibility/live-canary-report.schema.json`, omit raw responses/account content/credentials/session identifiers, and use only the `gemini-live-canary` environment backed by a dedicated account.
+## Verification
+- Start focused. Documentation requires content and link checks. Name pytest contracts by behavior in tests/test_*.py. Assert registration and annotations for tool changes.
+- Artifacts need stable identity, remote/local/queued/empty/failed states, save checks, backend evidence and surface parity. For onboarding parse all checked-in configs, call a real auth-free stdio text tool and verify local image files independently.
+- Broad runtime changes or releases require Ruff, Mypy, all offline tests and the contract checklist. Include profile, protocol and clean-wheel smokes for entrypoint, tool, package or release changes.
 
 ## Privacy and contribution
+Prefer read-only discovery and GEMINI_TOOLS=core. Private chat reads and account deletion require explicit user intent. Onboarding live examples require --allow-live-account. Live canaries need their flag, both opt-ins and a dedicated account in gemini-live-canary, never PR CI. Follow compatibility/live-canary-report.schema.json and omit raw responses, account content, credentials and session IDs.
 
-Private chat reads and account deletion require explicit user intent. Public onboarding live examples require `--allow-live-account`; live canaries require their flag, both opt-in variables and dedicated account/environment, never PR CI. Reports follow `compatibility/live-canary-report.schema.json` and omit raw responses, account contents, credentials and session identifiers.
-
-Do not commit `.env`, cookies, `prompts.json`, generated media/artifacts or logs. `.env.example` contains variable names only. Follow the Ruff/Mypy settings in `pyproject.toml`, 4-space indentation and existing Python naming. PRs describe actual behavior/evidence and relevant configuration, protocol and privacy effects.
-Recent history uses concise imperative commits and conventional prefixes where useful, such as `refactor: ...`, `chore(deps): ...`, and `add ...`. Keep commits scoped to one logical change. PRs should include a short summary, tests run, configuration or environment changes, and any tool-surface, privacy, or destructive-operation implications. Link issues when available.
-
-## Security & Configuration Tips
-
-Never commit `.env`, `cookies.json`, `prompts.json`, generated media, or logs. Use `.env.example` for variable names only. Treat tools that read private chat text or delete Gemini account data as explicit-user-intent operations; prefer read-only discovery tools and `GEMINI_TOOLS=core` unless broader account access is required.
+Never commit .env, cookies, prompts.json, generated media, artifacts or logs. Only variable names in .env.example. Follow pyproject.toml, four spaces and existing Python names. Scope imperative commits to one change. PRs link related issues and state behavior, tests, config, protocol, privacy and destructive effects.
