@@ -19,6 +19,13 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.31] - 2026-12-13
+
+### Changed
+
+- Strengthen `[Local Client Tools Bridge]` instructions to explicitly explain live `<tool_call>` text-interception execution (countering Gemini Web's built-in "no local tools" prior) and reinforce active tool names on long (`>= 20k` cached tokens) or spilled sticky continuations across both tool-result and follow-up user turns.
+- Keep HTTP gateway prompts strictly language-agnostic (remove language-steering wording from spillover and continuation wrappers).
+
 ## [0.25.30] - 2026-12-13
 
 ### Changed
