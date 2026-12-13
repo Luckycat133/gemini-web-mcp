@@ -78,6 +78,7 @@ from ..services.manifest import (
 )
 from ..services.notebooks import (
     NotebookChatReadError,
+    NotebookScanCursor,
     fetch_native_notebooks as fetch_native_notebooks_service,
     fetch_notebook_chats as fetch_notebook_chats_service,
     find_notebook as _find_notebook,
@@ -421,6 +422,8 @@ async def _fetch_conversation_metadata_source(
 async def _collect_notebook_chat_sources(
     client: object,
     safe_max_items: int,
+    safe_page_size: int,
+    safe_max_pages: int,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
     """Fetch every native notebook's chat list as extra deep-scan sources."""
     summary: list[dict[str, Any]] = []
@@ -433,11 +436,15 @@ async def _collect_notebook_chat_sources(
             continue
         notebook_items: list[dict[str, Any]] = []
         notebook_pages: list[dict[str, Any]] = []
+        cursor = NotebookScanCursor(notebook_id)
+        source_name = f"notebook:{notebook.get('title') or notebook_id}"
         next_offset = 0
-        while len(notebook_items) < safe_max_items:
-            batch_limit = min(100, safe_max_items - len(notebook_items))
-            page_items, page_payload = await _fetch_notebook_chats(client, notebook_id, batch_limit, next_offset)
-            source_name = f"notebook:{notebook.get('title') or notebook_id}"
+        stopped_reason = "max_pages"
+        for _ in range(safe_max_pages):
+            batch_limit = min(safe_page_size, safe_max_items - len(notebook_items))
+            page_items, page_payload = await _fetch_notebook_chats(
+                client, notebook_id, batch_limit, next_offset, cursor=cursor,
+            )
             for item in page_items:
                 item["history_source"] = source_name
             notebook_items.extend(page_items)
@@ -449,10 +456,15 @@ async def _collect_notebook_chat_sources(
                     "next_offset": page_payload.get("next_offset"),
                 }
             )
-            if not page_payload.get("has_more") or not page_items:
+            if not page_payload.get("has_more"):
+                stopped_reason = "no_next_page_token"
+                break
+            if len(notebook_items) >= safe_max_items:
+                stopped_reason = "max_items"
                 break
             new_offset = page_payload.get("next_offset")
-            if not isinstance(new_offset, int) or new_offset <= next_offset:
+            if not page_items or not isinstance(new_offset, int) or new_offset <= next_offset:
+                stopped_reason = "invalid_page"
                 break
             next_offset = new_offset
         summary.append(
@@ -465,7 +477,7 @@ async def _collect_notebook_chat_sources(
         )
         source_blocks.append(
             {
-                "name": f"notebook:{notebook.get('title') or notebook_id}",
+                "name": source_name,
                 "rpcid": get_contract("notebooks.chats").rpc_id,
                 "items": notebook_items,
                 "diagnostic": {
@@ -474,6 +486,8 @@ async def _collect_notebook_chat_sources(
                     "notebook_id": notebook_id,
                     "notebook_title": notebook.get("title", ""),
                     "fetched_count": len(notebook_items),
+                    "page_count": len(notebook_pages),
+                    "stopped_reason": stopped_reason,
                     "pages": notebook_pages,
                 },
             }
@@ -494,7 +508,7 @@ def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[d
     coverage_warnings = []
     for block in source_diagnostics:
         stopped_reason = block.get("diagnostic", {}).get("stopped_reason")
-        if stopped_reason in {"max_items", "max_pages"}:
+        if stopped_reason in {"max_items", "max_pages", "invalid_page"}:
             coverage_warnings.append(
                 {
                     "source": block.get("name"),
@@ -691,9 +705,11 @@ async def _fetch_notebook_chats(
     notebook_id: str,
     limit: int,
     offset: int,
+    *,
+    cursor: NotebookScanCursor | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Compatibility seam over the shared evidence-checked reader."""
-    return await fetch_notebook_chats_service(client, notebook_id, limit, offset)
+    return await fetch_notebook_chats_service(client, notebook_id, limit, offset, cursor=cursor)
 
 
 def _conversation_metadata_payload(
@@ -996,6 +1012,8 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 notebook_summary, notebook_diagnostic, notebook_blocks = await _collect_notebook_chat_sources(
                     client,
                     safe_max_items,
+                    safe_page_size,
+                    safe_max_pages,
                 )
                 source_blocks.extend(notebook_blocks)
 

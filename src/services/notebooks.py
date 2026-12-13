@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from gemini_web_core.infrastructure.account_identity import current_account_key
@@ -82,21 +83,43 @@ async def fetch_native_notebooks(
     return notebooks, diagnostic
 
 
+@dataclass(slots=True, repr=False)
+class NotebookScanCursor:
+    """Single-notebook state held only for the duration of one history scan."""
+
+    notebook_id: str
+    token: str | None = None
+    seen_chat_ids: set[str] = field(default_factory=set)
+    seen_page_tokens: set[str] = field(default_factory=set)
+
+
 async def fetch_notebook_chats(
     client: Any,
     notebook_id: str,
     limit: int,
     offset: int,
+    *,
+    cursor: NotebookScanCursor | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read an offset window, or exactly one verified RPC page for a sequential scan."""
     contract = get_contract("notebooks.chats")
     safe_limit = clamp_int(limit, default=20, minimum=1, maximum=100)
     safe_offset = clamp_int(offset, default=0, minimum=0, maximum=10000)
-    target_count = safe_offset + safe_limit
-    page_size = min(max(target_count, 10), 100)
+    if cursor is not None and (
+        cursor.notebook_id != notebook_id
+        or safe_offset != len(cursor.seen_chat_ids)
+        or (safe_offset > 0 and not cursor.token)
+    ):
+        raise NotebookChatReadError("invalid_cursor")
+    state = cursor or NotebookScanCursor(notebook_id)
+    # With a cursor the previous pages are already consumed, not part of this window.
+    local_offset = 0 if cursor is not None else safe_offset
+    target_count = local_offset + safe_limit
+    page_size = safe_limit if cursor is not None else min(max(target_count, 10), 100)
     items: list[dict[str, Any]] = []
-    seen_chat_ids: set[str] = set()
-    seen_page_tokens: set[str] = set()
-    next_page_token: str | None = None
+    seen_chat_ids = state.seen_chat_ids
+    seen_page_tokens = state.seen_page_tokens
+    next_page_token = state.token
     response_length = 0
     page_count = 0
     parser_status = "empty"
@@ -141,14 +164,17 @@ async def fetch_notebook_chats(
             raise NotebookChatReadError("incomplete_page")
         if next_page_token and next_page_token in seen_page_tokens:
             raise NotebookChatReadError("repeated_page_token")
+        if cursor is not None and len(parsed_items) > safe_limit:
+            raise NotebookChatReadError("oversized_page")
         seen_chat_ids.update(page_ids)
         if next_page_token:
             seen_page_tokens.add(next_page_token)
         items.extend(parsed_items)
-        if not next_page_token:
+        if cursor is not None or not next_page_token:
             break
-    page = items[safe_offset : safe_offset + safe_limit]
-    has_more = bool(next_page_token) or safe_offset + len(page) < len(items)
+    state.token = next_page_token
+    page = items[local_offset:target_count]
+    has_more = bool(next_page_token) or local_offset + len(page) < len(items)
     diagnostic = {
         "source_rpc": contract.rpc_id,
         "contract_key": contract.key,
@@ -161,7 +187,7 @@ async def fetch_notebook_chats(
         "next_page_token_present": bool(next_page_token),
     }
     return page, {
-        "total_count": len(items),
+        "total_count": len(seen_chat_ids),
         "count": len(page),
         "offset": safe_offset,
         "limit": safe_limit,
