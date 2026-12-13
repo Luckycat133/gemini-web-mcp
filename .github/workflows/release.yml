@@ -30,6 +30,8 @@ jobs:
       - name: Install release gates and pinned skill validator
         run: |
           python -m pip install --upgrade pip
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
           python -m pip install -e ".[all,dev]"
           python -m pip install "skills-ref @ git+https://github.com/agentskills/agentskills.git@38a2ff82958afee88dadf4831509e6f7e9d8ef4e#subdirectory=skills-ref"
       - name: Verify tag, repository metadata, and dependency intent
@@ -56,14 +58,20 @@ jobs:
         run: python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist
       - name: Set up pinned uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build local wheelhouse for split sibling dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/wheelhouse"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheelhouse" "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main" "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
       - name: Verify the unified release CLI in an isolated uv environment
         working-directory: ${{ runner.temp }}
+        env:
+          UV_FIND_LINKS: ${{ runner.temp }}/wheelhouse
         run: uvx --from "$GITHUB_WORKSPACE"/dist/*.whl gemini-web-cli --version
       - name: Install release wheel in a clean environment
         run: |
           python -m venv "$RUNNER_TEMP/gemini-release-smoke"
           "$RUNNER_TEMP/gemini-release-smoke/bin/python" -m pip install --upgrade pip
-          "$RUNNER_TEMP/gemini-release-smoke/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/gemini-release-smoke/bin/python" -m pip install --find-links "$RUNNER_TEMP/wheelhouse" dist/*.whl
           "$RUNNER_TEMP/gemini-release-smoke/bin/python" -m pip check
       - name: Smoke the installed release product
         run: |
