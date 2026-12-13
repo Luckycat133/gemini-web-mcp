@@ -17,7 +17,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 SIBLING_PACKAGES = ("gemini-auto-approver", "gemini-web-core", "gemini-web-gateway")
-COMMANDS = ("gemini-web-mcp", "gemini-web-cli", "gemini-web-gateway")
+COMMANDS = ("gemini-web-mcp", "gemini-web-cli", "gemini-web-gateway", "gemini-auto-approve")
 LEGACY_COMMANDS = (
     "gemini-mcp-function",
     "gemini-mcp-account",
@@ -130,15 +130,22 @@ def prune_old_releases(releases: Path, *, current: Path, keep: int = 3) -> list[
 
 
 def _restart_gateway_if_loaded() -> bool:
-    """Kickstart the macOS user LaunchAgent gateway when installed so it runs the new release."""
+    """Kickstart loaded macOS user LaunchAgents so they pick up the new release."""
     if sys.platform != "darwin":
         return False
-    target = f"gui/{os.getuid()}/com.gemini-web-mcp.gateway"
-    check = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if check.returncode != 0:
-        return False
-    kick = subprocess.run(["launchctl", "kickstart", "-k", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return kick.returncode == 0
+    uid = os.getuid()
+    gateway_restarted = False
+    for label in ("com.gemini-web-mcp.gateway", "com.gemini-auto-approver.watch"):
+        target = f"gui/{uid}/{label}"
+        check = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if check.returncode != 0:
+            continue
+        kick = subprocess.run(
+            ["launchctl", "kickstart", "-k", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        if label == "com.gemini-web-mcp.gateway":
+            gateway_restarted = kick.returncode == 0
+    return gateway_restarted
 
 
 def _touch_mcp_configs() -> list[str]:
