@@ -19,6 +19,21 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.30] - 2026-12-13
+
+### Changed
+
+- Raise native `/v1/processSession` inline prompt limits (`512 KB` context-file threshold, `700 KB` inline/processSession ceiling) to avoid unnecessary `message.txt` uploads on long sessions.
+- Default the HTTP gateway concurrency queue (`GEMINI_API_MAX_QUEUE`) to unbounded FIFO waiting instead of rejecting requests with HTTP 529 after 8 queued items (explicit integer caps remain supported).
+
+### Fixed
+
+- Preserve `[Local Client Tools Bridge]` and the latest user-authored goal inline when spilling oversized conversations to `message.txt`, and anchor sticky `[tool_result:...]` continuations of spilled chats so models retain local tools and user language even if `message.txt` cannot be reopened.
+- Parse XML-style `<function=...><parameter=...>...</parameter></function>` tool calls, markdown-fenced JSON, stray `[cite: N]` markers, and unclosed `<tool_call>` blocks in `_StreamTagFilter`, and clarify `<tool_call>` instructions to forbid `<function=...>` syntax.
+- Synchronize `/v1/processSession` `POST prompt` after `GET` connects, detect field-7 thinking-status progress frames, abort silent `['noop']`-only server stalls (default `180s`, configurable via `GEMINI_API_PS_NOOP_STALL_SECONDS`) instead of hanging 15 minutes and head-of-line blocking other sessions, and pace back-to-back serialized heavy-model turns.
+- Reject attachment uploads on explicitly unauthenticated SDK clients and hot-reload fresher verified browser cookie caches from disk in `ClientManager` (including valid caches older than 15 minutes during auth restore).
+- Deduplicate revised cumulative stream chunks in `StreamTextAccumulator`.
+
 ## [0.25.29] - 2026-12-12
 
 ### Fixed
