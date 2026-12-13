@@ -19,6 +19,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 - Recognize cloud sandbox shell confirmation cards (`terminal_rond100` / `shield_lock_rond100`) under `sandbox_command`.
 - Extract descendant `AXStaticText` button labels in native macOS AX snapshots and accept expanded confirmation `AXGroup` prefixes for Mac `Gemini.app` cards.
 
+## [0.25.32] - 2026-12-13
+
+### Changed
+
+- Prioritize native conversation quality and uncapped slow-turn completion on the HTTP gateway:
+  - Default `GEMINI_API_PS_NOOP_STALL_SECONDS` to `0` (disabled / uncapped, opt-in) so deep slow Neon/Carbon thinking turns are never prematurely aborted; refresh `_DEFAULT_BUILD_LABEL` fallback to `boq_gemini-web-uiserver_20261212.10_p0` and allow up to `1.5s` for `GET` stream readiness before sending `POST prompt`.
+  - Increase default heavy-model (`/v1/processSession` `neon`/`carbon`) pacing from `1.0s` to `2.0s` (configurable via `GEMINI_API_PS_HEAVY_PACE_SECONDS`) to give upstream WebChannel teardown clean headroom between back-to-back turns.
+  - Keep normal inline sticky turns free of synthetic reminder injections (attach `[Local Client Tools Bridge Active]` only when a session actually spilled to `message.txt`), tighten `[Local Client Tools Bridge]` runtime instructions, and preserve fuller multi-line tool and parameter descriptions in tool signatures (`_TOOLS_BRIDGE_INLINE_MAX_BYTES = 64000`).
+
 ## [0.25.31] - 2026-12-13
 
 ### Changed
