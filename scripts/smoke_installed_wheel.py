@@ -104,7 +104,7 @@ async def _check_tool_surfaces() -> tuple[int, int, int]:
 def _start_console_entrypoints() -> None:
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_API_KEY"):
+    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
         environment.pop(name, None)
     environment["GEMINI_AUTO_REFRESH"] = "false"
     environment["GEMINI_TASK_AUTO_APPROVE"] = "false"
@@ -143,7 +143,7 @@ def _start_console_entrypoints() -> None:
 def _call_offline_text_tool() -> dict[str, Any]:
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_API_KEY"):
+    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
         environment.pop(name, None)
     environment["GEMINI_AUTO_REFRESH"] = "false"
     environment["GEMINI_TASK_AUTO_APPROVE"] = "false"
