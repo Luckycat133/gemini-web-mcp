@@ -21,6 +21,8 @@ from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, pars
 REPORT_SCHEMA_VERSION = 1
 DEPENDENCY_DISTRIBUTIONS = (
     "gemini-mcp-server",
+    "gemini-web-core",
+    "gemini-auto-approver",
     "gemini-webapi",
     "mcp",
     "mcp-types",

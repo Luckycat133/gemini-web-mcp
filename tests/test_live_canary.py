@@ -180,8 +180,13 @@ def test_dependency_matrix_matches_pyproject_and_the_probe_registry_is_read_only
         project = tomllib.load(handle)["project"]
     requirements = {item.split(">", 1)[0]: item for item in project["dependencies"]}
 
-    for distribution in ("gemini-webapi", "mcp", "mcp-types"):
+    for distribution in ("gemini-web-core", "gemini-webapi", "mcp", "mcp-types"):
         assert MATRIX["dependencies"][distribution]["requirement"] == requirements[distribution]
+    assert "gemini-auto-approver" in MATRIX["dependencies"]
+    from src.services.compatibility import DEPENDENCY_DISTRIBUTIONS
+
+    assert "gemini-web-core" in DEPENDENCY_DISTRIBUTIONS
+    assert "gemini-auto-approver" in DEPENDENCY_DISTRIBUTIONS
     assert MATRIX["python"]["supported"] == project["requires-python"]
     assert MATRIX["evidence"]["live"] == "not_observed_in_this_change"
     assert len(WEB_FEATURE_PROBE_CONTRACTS) == 21

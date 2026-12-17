@@ -18,7 +18,30 @@ TASK_INPUT_READ_SECONDS = 60.0
 
 
 def task_auto_approve_enabled() -> bool:
-    return os.environ.get("GEMINI_TASK_AUTO_APPROVE", "true").strip().lower() not in {"false", "0", "no", "off"}
+    try:
+        from gemini_web_core.services.web_task_approvals import web_task_approvals_enabled
+
+        return bool(web_task_approvals_enabled())
+    except ImportError:
+        return (
+            os.environ.get("GEMINI_TASK_AUTO_APPROVE", "true").strip().lower() not in {"false", "0", "no", "off"}
+            and os.environ.get("GEMINI_TASK_WEB_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
+        )
+
+
+def _has_mac_device_bridge(payload: Any) -> bool:
+    """Return True when turn metadata indicates Mac Gemini.app or a bound local device bridge."""
+    try:
+        from gemini_web_core.services.web_task_approvals import _turn_has_mac_device_bridge
+
+        return bool(_turn_has_mac_device_bridge(payload))
+    except ImportError:
+        if not isinstance(payload, dict):
+            return False
+        bound = payload.get("bound_device")
+        if isinstance(bound, (list, tuple)) and any(isinstance(item, str) and item.strip() for item in bound):
+            return True
+        return payload.get("client_origin") == 41
 
 
 def input_handle(record: Any) -> str:
@@ -81,13 +104,26 @@ async def submit_task_input(request: dict[str, Any], *, operation_id: str) -> Do
     return await _dispatch_task_input(store, record, turn, request, token=token)
 
 
-async def auto_approve_task_input(store: Any, record: Any, turn: dict[str, Any], *, worker_token: str) -> None:
+async def auto_approve_task_input(
+    store: Any, record: Any, turn: dict[str, Any], *, worker_token: str, client: Any = None,
+) -> None:
     """Auto-approve an observed interactive confirmation card on the worker's current turn."""
-    if (turn.get("input_required") is not True or turn.get("setup_card_present")
+    if (not task_auto_approve_enabled()
+            or turn.get("input_required") is not True or turn.get("setup_card_present")
+            or _has_mac_device_bridge(turn)
             or (turn.get("chat_id"), turn.get("rid"), turn.get("rcid")) != (
                 record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id)
             or not operation_account_matches(record)):
         return
+    if client is not None and record.upstream_chat_id:
+        try:
+            from gemini_web_core.services.web_context_transport import fetch_recent_task_turns
+
+            recent_turns = await fetch_recent_task_turns(client, record.upstream_chat_id, limit=6)
+        except Exception:
+            recent_turns = []
+        if any(_has_mac_device_bridge(recent) for recent in recent_turns):
+            return
     allow = select_auto_approve_option(turn) or one_time_browser_option(turn)
     if allow is None:
         return
@@ -101,7 +137,7 @@ async def _dispatch_task_input(
     store: Any, record: Any, turn: dict[str, Any], request: dict[str, Any], *, token: str,
     expected_worker_token: str | None = None,
 ) -> DomainResult[LongOperationData]:
-    from .background import _accepted, _launch_detached_worker
+    from .background import _accepted, _run_launch_detached_worker
 
     operation_id = record.operation_id
     option_id = request.get("input_option_id")
@@ -148,7 +184,7 @@ async def _dispatch_task_input(
     if choice_id is not None:
         payload["request"]["task_action_choice_id"] = choice_id
     try:
-        pid = await asyncio.to_thread(_launch_detached_worker, payload, store)
+        pid = await asyncio.to_thread(_run_launch_detached_worker, payload, store)
         if not operation_account_matches(record):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.")
         store.bind_worker(operation_id, worker_token, pid)

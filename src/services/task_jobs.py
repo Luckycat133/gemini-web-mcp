@@ -500,7 +500,7 @@ async def recover_task_job(record: Any, *, store: Any, worker_token: str) -> Non
             # If this read bound a previously missing candidate, use the updated identity.
             current = store.get(record.operation_id)
             if current is not None:
-                await auto_approve_task_input(store, current, turn, worker_token=worker_token)
+                await auto_approve_task_input(store, current, turn, worker_token=worker_token, client=client)
         if store.is_worker_owner(record.operation_id, worker_token):
             _task_unknown(store, record.operation_id, worker_token, phase="task_input_required")
     elif status == _TASK_SETUP_OBSERVED_STATUS:

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 import json
 import math
+import os
 import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -21,6 +22,7 @@ _COMPOSER_URL = "https://gemini.google.com/app"
 _CDP_TIMEOUT = 12
 _NAVIGATION_TIMEOUT = 60
 _UI_TIMEOUT = 45
+_POST_SEND_TIMEOUT = 180.0
 _TOOLS_MENU_OPEN_TIMEOUT = 8.0
 _MODEL_MENU_OPEN_TIMEOUT = 2.0
 _POLL_INTERVAL = 0.4
@@ -274,6 +276,20 @@ class _ResearchComposer:
             return None
 
 
+def _resolve_post_send_timeout(post_send_timeout: float | None) -> float:
+    if post_send_timeout is not None:
+        return post_send_timeout if math.isfinite(post_send_timeout) and post_send_timeout > 0 else _POST_SEND_TIMEOUT
+    raw = os.environ.get("GEMINI_NATIVE_RESEARCH_POST_SEND_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = _POST_SEND_TIMEOUT
+        if math.isfinite(parsed) and parsed > 0:
+            return parsed
+    return _POST_SEND_TIMEOUT
+
+
 async def run_native_research_browser(
     query: str,
     model_label: str,
@@ -283,6 +299,7 @@ async def run_native_research_browser(
     thinking_level: str = "standard",
     on_chat: Callable[[str], Awaitable[None]] | None = None,
     claim_confirmation: Callable[[str], bool] | None = None,
+    post_send_timeout: float | None = None,
 ) -> NativeResearchObservation:
     """Start Deep Research and click confirm in a real browser so BotGuard succeeds."""
     level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0) or "low"
@@ -311,45 +328,54 @@ async def run_native_research_browser(
             submitted = True
             await composer.click(send_point)
 
-            while True:
-                path = _gemini_path(await composer.url())
-                match = _CHAT_PATH.fullmatch(path or "")
-                if match:
-                    cid = "c_" + match.group(1)
-                    if observed_cid is None:
-                        observed_cid = cid
-                        if on_chat is not None:
-                            await asyncio.wait_for(on_chat(cid), _CDP_TIMEOUT)
-                            composer.require_account()
-                    elif observed_cid != cid:
-                        raise TaskApprovalBrowserUnavailable("The Deep Research conversation changed.")
-                elif path not in ("/app", "/app/") or observed_cid is not None:
-                    raise TaskApprovalBrowserUnavailable("The Deep Research conversation could not be verified.")
+            async with asyncio.timeout(_resolve_post_send_timeout(post_send_timeout)):
+                while True:
+                    path = _gemini_path(await composer.url())
+                    match = _CHAT_PATH.fullmatch(path or "")
+                    if match:
+                        cid = "c_" + match.group(1)
+                        if observed_cid is None:
+                            observed_cid = cid
+                            if on_chat is not None:
+                                await asyncio.wait_for(on_chat(cid), _CDP_TIMEOUT)
+                                composer.require_account()
+                        elif observed_cid != cid:
+                            raise TaskApprovalBrowserUnavailable("The Deep Research conversation changed.")
+                    elif path not in ("/app", "/app/") or observed_cid is not None:
+                        raise TaskApprovalBrowserUnavailable("The Deep Research conversation could not be verified.")
 
-                status = await composer.evaluate("status")
-                if isinstance(status, dict):
-                    if isinstance(status.get("plan_title"), str) and status["plan_title"].strip():
-                        observed_title = status["plan_title"].strip()
-                    confirm_btn = status.get("confirm_button")
-                    if observed_cid and confirm_btn and not confirm_clicked:
-                        if claim_confirmation is not None and not claim_confirmation(observed_cid):
-                            return NativeResearchObservation(
-                                state="started",
-                                chat_id=observed_cid,
-                                title=observed_title,
-                                submitted=True,
-                                confirmed=False,
-                            )
-                        await composer.click(confirm_btn)
-                        confirm_clicked = True
-                        confirm_clicked_at = asyncio.get_running_loop().time()
-                        await asyncio.sleep(_POLL_INTERVAL)
-                        continue
-                    if confirm_clicked and confirm_clicked_at is not None:
-                        since_confirm = asyncio.get_running_loop().time() - confirm_clicked_at
-                        if (status.get("progress") and since_confirm >= 5.0) or (
-                            not status.get("confirm_present") and since_confirm >= 8.0
-                        ):
+                    status = await composer.evaluate("status")
+                    if isinstance(status, dict):
+                        if isinstance(status.get("plan_title"), str) and status["plan_title"].strip():
+                            observed_title = status["plan_title"].strip()
+                        confirm_btn = status.get("confirm_button")
+                        if observed_cid and confirm_btn and not confirm_clicked:
+                            if claim_confirmation is not None and not claim_confirmation(observed_cid):
+                                return NativeResearchObservation(
+                                    state="started",
+                                    chat_id=observed_cid,
+                                    title=observed_title,
+                                    submitted=True,
+                                    confirmed=False,
+                                )
+                            await composer.click(confirm_btn)
+                            confirm_clicked = True
+                            confirm_clicked_at = asyncio.get_running_loop().time()
+                            await asyncio.sleep(_POLL_INTERVAL)
+                            continue
+                        if confirm_clicked and confirm_clicked_at is not None:
+                            since_confirm = asyncio.get_running_loop().time() - confirm_clicked_at
+                            if (status.get("progress") and since_confirm >= 5.0) or (
+                                not status.get("confirm_present") and since_confirm >= 8.0
+                            ):
+                                return NativeResearchObservation(
+                                    state="started",
+                                    chat_id=observed_cid,
+                                    title=observed_title,
+                                    submitted=True,
+                                    confirmed=True,
+                                )
+                        if not confirm_clicked and status.get("progress") and observed_cid:
                             return NativeResearchObservation(
                                 state="started",
                                 chat_id=observed_cid,
@@ -357,24 +383,16 @@ async def run_native_research_browser(
                                 submitted=True,
                                 confirmed=True,
                             )
-                    if not confirm_clicked and status.get("progress") and observed_cid:
-                        return NativeResearchObservation(
-                            state="started",
-                            chat_id=observed_cid,
-                            title=observed_title,
-                            submitted=True,
-                            confirmed=True,
-                        )
-                    if isinstance(status.get("refusal"), str) and status["refusal"]:
-                        return NativeResearchObservation(
-                            state="rejected",
-                            chat_id=observed_cid,
-                            submitted=submitted,
-                            confirmed=confirm_clicked,
-                            error_code="UPSTREAM_REJECTED",
-                            error_message=status["refusal"],
-                        )
-                await asyncio.sleep(_POLL_INTERVAL)
+                        if isinstance(status.get("refusal"), str) and status["refusal"]:
+                            return NativeResearchObservation(
+                                state="rejected",
+                                chat_id=observed_cid,
+                                submitted=submitted,
+                                confirmed=confirm_clicked,
+                                error_code="UPSTREAM_REJECTED",
+                                error_message=status["refusal"],
+                            )
+                    await asyncio.sleep(_POLL_INTERVAL)
     except TimeoutError:
         if confirm_clicked and observed_cid:
             return NativeResearchObservation(

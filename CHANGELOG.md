@@ -9,6 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.31] - 2026-12-17
+
+### Fixed
+
+- Delegate CLI browser cookie cache reads/writes (`_restore_cli_browser_session`, `_save_cli_browser_session`) to `gemini_web_core.client_manager`'s atomic/locked cache helpers so `gemini-web-cli` preserves `"profile"` and never races with `gemini-web-gateway` via non-atomic `O_TRUNC` writes.
+- Align `task_inputs` with `gemini-web-core 0.1.12`: delegate `task_auto_approve_enabled()` to `web_task_approvals_enabled()`, guard `auto_approve_task_input()` against Mac-attached (`client_origin == 41` / `bound_device`) conversations, and route detached worker launches through `_run_launch_detached_worker`.
+- Bound `run_native_research_browser` post-send polling with `asyncio.timeout(180.0)` so stalled Deep Research UI states fail cleanly instead of hanging indefinitely.
+- Check `~/.gemini/antigravity/mcp_config.json` in `load_mcp_env_defaults`, align `run_cli()` dispatch with `main()` (`serve`, `approve-tasks`, `refresh-cookies`), include `gemini-web-core` and `gemini-auto-approver` in compatibility canary distributions, log actual `_register_mode` in `server.py`, and require `gemini-web-core>=0.1.12,<0.2`.
+
 ## [0.25.30] - 2026-12-12
 
 ### Fixed

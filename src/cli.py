@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 from typing import Any
 
 from mcp import Client
@@ -26,25 +25,33 @@ def load_mcp_env_defaults(config_path: Path | None = None) -> None:
     """Populate unset GEMINI_* defaults from Antigravity/Claude mcp_config.json."""
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return
-    path = config_path or (Path.home() / ".gemini/config/mcp_config.json")
-    if not path.is_file():
-        return
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    servers = raw.get("mcpServers") if isinstance(raw, dict) else None
-    if not isinstance(servers, dict):
-        return
-    for server_key in ("gemini-web-mcp", "gemini-function", "gemini-account"):
-        entry = servers.get(server_key)
-        env_map = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env_map, dict):
+    candidates = (
+        (config_path,)
+        if config_path is not None
+        else (
+            Path.home() / ".gemini/config/mcp_config.json",
+            Path.home() / ".gemini/antigravity/mcp_config.json",
+        )
+    )
+    for path in candidates:
+        if not path.is_file():
             continue
-        for key, value in env_map.items():
-            if isinstance(key, str) and isinstance(value, (str, int, float, bool)):
-                os.environ.setdefault(key, str(value).lower() if isinstance(value, bool) else str(value))
-        break
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        servers = raw.get("mcpServers") if isinstance(raw, dict) else None
+        if not isinstance(servers, dict):
+            continue
+        for server_key in ("gemini-web-mcp", "gemini-function", "gemini-account"):
+            entry = servers.get(server_key)
+            env_map = entry.get("env") if isinstance(entry, dict) else None
+            if not isinstance(env_map, dict):
+                continue
+            for key, value in env_map.items():
+                if isinstance(key, str) and isinstance(value, (str, int, float, bool)):
+                    os.environ.setdefault(key, str(value).lower() if isinstance(value, bool) else str(value))
+            return
 
 
 def _parse_bool(value: str) -> bool:
@@ -66,36 +73,15 @@ def _parse_json_object(value: str) -> dict[str, Any]:
     return parsed
 
 
-_CLI_SESSION_TTL_SECONDS = 900.0
-
-
-def _session_cache_path() -> Path:
-    base = Path(os.environ.get("GEMINI_COOKIE_PATH") or (Path.home() / ".local/state/gemini-web-mcp/cookies")).expanduser()
-    return base / ".cli_browser_session.json"
-
-
 def _restore_cli_browser_session() -> dict[str, Any] | None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1" or os.environ.get("GEMINI_PSID"):
         return None
-    cache_path = _session_cache_path()
-    if not cache_path.is_file():
+    from gemini_web_core.client_manager import _load_verified_browser_session_cache
+
+    loaded = _load_verified_browser_session_cache()
+    if loaded is None:
         return None
-    try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    verified_at = payload.get("verified_at")
-    cookies = payload.get("cookies")
-    source = payload.get("source")
-    if (
-        not isinstance(verified_at, (int, float))
-        or time.time() - float(verified_at) >= _CLI_SESSION_TTL_SECONDS
-        or not isinstance(cookies, dict)
-        or not isinstance(source, str)
-    ):
-        return None
+    cookies, source = loaded
     psid = cookies.get("__Secure-1PSID")
     if not isinstance(psid, str) or not psid:
         return None
@@ -126,7 +112,9 @@ def _save_cli_browser_session() -> None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return
     try:
+        from gemini_web_core.client_manager import _save_verified_browser_session_cache
         from gemini_web_core.cookie_manager import get_cookie_manager
+
         cookie_data = get_cookie_manager().get_cookie()
     except Exception:
         return
@@ -135,22 +123,15 @@ def _save_cli_browser_session() -> None:
     source = str(getattr(cookie_data, "source", "") or "")
     if not source.startswith("browser_"):
         return
-    cookies = dict(getattr(cookie_data, "extra_cookies", None) or {})
-    cookies.setdefault("__Secure-1PSID", cookie_data.psid)
+    cookies: dict[str, str] = {
+        k: v
+        for k, v in dict(getattr(cookie_data, "extra_cookies", None) or {}).items()
+        if isinstance(k, str) and isinstance(v, str) and v
+    }
+    cookies.setdefault("__Secure-1PSID", str(cookie_data.psid))
     if getattr(cookie_data, "psidts", None):
-        cookies.setdefault("__Secure-1PSIDTS", cookie_data.psidts)
-    cache_path = _session_cache_path()
-    try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(
-            {"verified_at": time.time(), "source": source, "cookies": cookies},
-            ensure_ascii=False,
-        )
-        fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-    except OSError:
-        pass
+        cookies.setdefault("__Secure-1PSIDTS", str(cookie_data.psidts))
+    _save_verified_browser_session_cache(cookies, source)
 
 
 def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str], Any]:
@@ -706,12 +687,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    load_mcp_env_defaults()
-    label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
+_SERVE_MOVED_MESSAGE = (
+    "The local Anthropic/OpenAI HTTP API gateway has moved to the standalone "
+    "'gemini-web-gateway' package. Run `gemini-web-gateway` instead."
+)
+
+
+def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
+    if args.command == "serve":
+        print(_SERVE_MOVED_MESSAGE, file=sys.stderr)
+        raise SystemExit(2)
     with redirect_stdout(sys.stderr):
+        if args.command == "approve-tasks":
+            init_startup_infrastructure()
+            return asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
+        if args.command == "refresh-cookies":
+            cookie_values = _read_cookie_refresh_input() if args.stdin else None
+            return asyncio.run(_run_refresh_cookies(cookie_values))
         if args.command == "doctor":
             payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
             return {
@@ -724,6 +716,14 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
             }
         tool_name, tool_args = _dispatch_spec(args)
         return asyncio.run(_call_account_tool(tool_name, tool_args, command_label=label))
+
+
+def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    load_mcp_env_defaults()
+    label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
+    return _dispatch_args(args, label)
 
 
 async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
@@ -861,36 +861,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     compact = bool(args.compact)
     load_mcp_env_defaults()
-    if args.command == "serve":
-        print(
-            "The local Anthropic/OpenAI HTTP API gateway has moved to the standalone "
-            "'gemini-web-gateway' package. Run `gemini-web-gateway` instead.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     try:
-        with redirect_stdout(sys.stderr):
-            envelope: dict[str, Any]
-            if args.command == "approve-tasks":
-                init_startup_infrastructure()
-                envelope = asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
-            elif args.command == "refresh-cookies":
-                cookie_values = _read_cookie_refresh_input() if args.stdin else None
-                envelope = asyncio.run(_run_refresh_cookies(cookie_values))
-            elif args.command == "doctor":
-                payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
-                envelope = {
-                    "ok": payload.get("overall_status") != "error",
-                    "command": label,
-                    "tool": "gemini_doctor",
-                    "data": payload,
-                    "text": None,
-                    "error": None,
-                }
-            else:
-                tool_name, tool_args = _dispatch_spec(args)
-                envelope = asyncio.run(_call_account_tool(tool_name, tool_args, command_label=label))
+        envelope = _dispatch_args(args, label)
     except Exception as exc:
         envelope = {
             "ok": False,

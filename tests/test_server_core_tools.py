@@ -160,3 +160,25 @@ def test_gemini_doctor_passes_browser_and_validate(monkeypatch):
     asyncio.run(_call_tool("gemini_doctor", browser="edge", validate_browser=True))
     assert captured["browser"] == "edge"
     assert captured["validate_browser"] is True
+
+
+def test_server_main_logs_actual_register_mode(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setenv("GEMINI_TOOLS", "all")
+    try:
+        _reload_server()
+        assert server._register_mode == "full"
+
+        monkeypatch.setattr(server, "init_startup_infrastructure", lambda: None)
+        monkeypatch.setattr(server, "_doctor_payload", lambda **_k: {"overall_status": "ok"})
+        monkeypatch.setattr(server.mcp, "run", lambda: None)
+
+        with caplog.at_level(logging.INFO, logger=server.logger.name):
+            server.main()
+
+        assert "(mode=full)" in caplog.text
+        assert "(mode=default)" not in caplog.text
+    finally:
+        monkeypatch.setenv("GEMINI_TOOLS", "core")
+        _reload_server()

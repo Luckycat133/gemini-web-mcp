@@ -564,3 +564,71 @@ def test_native_browser_observation_timeout_after_send_preserves_original_handle
     assert record.upstream_chat_id == chat_id and record.cleanup_protected
     assert browser_calls == ["synthetic research"]
     assert client.calls == []
+
+
+def test_native_research_browser_post_send_loop_times_out_cleanly(monkeypatch):
+    from contextlib import asynccontextmanager
+    from src.infrastructure import native_research_browser as nrb
+
+    @asynccontextmanager
+    async def fake_open_browser(_exe, *, stealth=True):
+        yield SimpleNamespace()
+
+    class StalledComposer:
+        def __init__(self, *_args, **_kwargs):
+            self.clicks = []
+
+        def require_account(self):
+            return None
+
+        async def navigate(self, _cookies):
+            return None
+
+        async def select_deep_research_tool(self):
+            return None
+
+        async def configure_model_and_thinking(self):
+            return "tok"
+
+        async def wait(self, action, **_kwargs):
+            return {"x": 10, "y": 10}
+
+        async def click(self, point):
+            self.clicks.append(point)
+
+        async def call(self, _method, _params=None, **_kwargs):
+            return {}
+
+        async def url(self):
+            return "https://gemini.google.com/app/0123456789abcdef"
+
+        async def evaluate(self, action, **_kwargs):
+            if action == "status":
+                return {"plan_title": "Stalled Plan"}
+            return None
+
+    monkeypatch.setattr(nrb, "_chrome_executable", lambda: "/usr/bin/true")
+    monkeypatch.setattr(nrb, "_open_browser", fake_open_browser)
+    monkeypatch.setattr(nrb, "_ResearchComposer", StalledComposer)
+    monkeypatch.setattr(nrb, "_POLL_INTERVAL", 0.01)
+
+    obs = asyncio.run(
+        nrb.run_native_research_browser(
+            "Stalled query",
+            "pro",
+            {"__Secure-1PSID": "synthetic"},
+            account_matches=lambda: True,
+            post_send_timeout=0.05,
+        )
+    )
+    assert obs.state == "unverified"
+    assert obs.error_code == "TIMED_OUT"
+    assert obs.submitted is True
+    assert obs.confirmed is False
+    assert obs.chat_id == "c_0123456789abcdef"
+    assert obs.title == "Stalled Plan"
+
+    monkeypatch.setenv("GEMINI_NATIVE_RESEARCH_POST_SEND_TIMEOUT_SECONDS", "42.5")
+    assert nrb._resolve_post_send_timeout(None) == 42.5
+    monkeypatch.setenv("GEMINI_NATIVE_RESEARCH_POST_SEND_TIMEOUT_SECONDS", "invalid")
+    assert nrb._resolve_post_send_timeout(None) == 180.0

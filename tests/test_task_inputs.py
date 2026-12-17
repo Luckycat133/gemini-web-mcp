@@ -327,3 +327,78 @@ def test_task_worker_respects_shared_approval_policy(monkeypatch, local, first, 
         sent = dispatch.await_args.args[3]
         assert sent["prompt"] == expected
         assert sent["input_option_id"] == next(o["input_option_id"] for o in turn["input_options"] if o["label"] == expected)
+
+
+def test_task_auto_approve_enabled_respects_web_approvals_env_and_runtime_override(monkeypatch):
+    from gemini_web_core.services import web_task_approvals
+
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
+    try:
+        web_task_approvals.set_web_task_approvals_enabled(None)
+        assert task_inputs.task_auto_approve_enabled() is False
+
+        monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
+        assert task_inputs.task_auto_approve_enabled() is True
+
+        web_task_approvals.set_web_task_approvals_enabled(False)
+        assert task_inputs.task_auto_approve_enabled() is False
+
+        web_task_approvals.set_web_task_approvals_enabled(True)
+        monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
+        assert task_inputs.task_auto_approve_enabled() is True
+    finally:
+        web_task_approvals.set_web_task_approvals_enabled(None)
+
+
+@pytest.mark.parametrize(
+    ("turn_extra", "recent_turns"),
+    [
+        ({"client_origin": 41}, None),
+        ({"bound_device": ["MacBook-Pro"]}, None),
+        ({}, [{"chat_id": "c_task", "client_origin": 41}]),
+        ({}, [{"chat_id": "c_task", "bound_device": ["MacBook-Pro"]}]),
+    ],
+)
+def test_auto_approve_task_input_guards_mac_attached_conversations(monkeypatch, turn_extra, recent_turns):
+    from gemini_web_core.services import web_context_transport as core_wct
+
+    record = SimpleNamespace(upstream_chat_id="c_task", upstream_response_id="r_card", upstream_candidate_id="rc_card")
+    turn = _choice_turn(label="Allow once")
+    turn.update(turn_extra)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(task_inputs, "operation_account_matches", lambda _: True)
+    monkeypatch.setattr(task_inputs, "input_handle", lambda _: "handle")
+    monkeypatch.setattr(task_inputs, "_dispatch_task_input", dispatch)
+    if recent_turns is not None:
+        monkeypatch.setattr(core_wct, "fetch_recent_task_turns", AsyncMock(return_value=recent_turns))
+
+    asyncio.run(
+        task_inputs.auto_approve_task_input(
+            None,
+            record,
+            turn,
+            worker_token="test",
+            client=SimpleNamespace() if recent_turns is not None else None,
+        )
+    )
+    dispatch.assert_not_awaited()
+
+
+def test_task_input_dispatch_uses_run_launch_detached_worker(waiting, monkeypatch):
+    _store, record, token, _dispatched = waiting
+    called = []
+
+    def spy_run_launch(payload, store):
+        called.append(payload)
+        return 54321
+
+    monkeypatch.setattr(background, "_run_launch_detached_worker", spy_run_launch)
+    res = asyncio.run(
+        task_inputs.submit_task_input(
+            {"input_id": token, "prompt": "PRIVATE_EXPLICIT_USER_REPLY"},
+            operation_id=record.operation_id,
+        )
+    )
+    assert res.ok
+    assert len(called) == 1 and called[0]["kind"] == "task_input"

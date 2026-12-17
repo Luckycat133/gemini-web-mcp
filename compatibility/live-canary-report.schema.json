@@ -37,10 +37,12 @@
     "dependencies": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["python", "gemini-mcp-server", "gemini-webapi", "mcp", "mcp-types"],
+      "required": ["python", "gemini-mcp-server", "gemini-web-core", "gemini-auto-approver", "gemini-webapi", "mcp", "mcp-types"],
       "properties": {
         "python": {"$ref": "#/$defs/dependency"},
         "gemini-mcp-server": {"$ref": "#/$defs/dependency"},
+        "gemini-web-core": {"$ref": "#/$defs/dependency"},
+        "gemini-auto-approver": {"$ref": "#/$defs/dependency"},
         "gemini-webapi": {"$ref": "#/$defs/dependency"},
         "mcp": {"$ref": "#/$defs/dependency"},
         "mcp-types": {"$ref": "#/$defs/dependency"}

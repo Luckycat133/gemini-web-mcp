@@ -123,3 +123,98 @@ def test_cli_redirects_inner_stdout_to_stderr_and_unwraps_sdk_result(monkeypatch
     )
     ok, data, _texts, error = cli._extract_domain_payload(wrapped)
     assert ok is True and error is None and data == {"a": 1, "items": ["x"]}
+
+
+def test_load_mcp_env_defaults_falls_back_to_antigravity_config(monkeypatch, tmp_path):
+    antigravity_cfg = tmp_path / ".gemini" / "antigravity" / "mcp_config.json"
+    antigravity_cfg.parent.mkdir(parents=True)
+    antigravity_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "gemini-web-mcp": {
+                        "env": {"GEMINI_COOKIE_PATH": "/tmp/from-antigravity"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("GEMINI_WEB_CLI_NO_CONFIG", raising=False)
+    monkeypatch.delenv("GEMINI_COOKIE_PATH", raising=False)
+
+    cli.load_mcp_env_defaults()
+    assert os.environ["GEMINI_COOKIE_PATH"] == "/tmp/from-antigravity"
+
+
+def test_cli_browser_session_delegates_to_core_atomic_cache(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from gemini_web_core import client_manager, cookie_manager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    monkeypatch.delenv("GEMINI_WEB_CLI_NO_CONFIG", raising=False)
+    monkeypatch.delenv("GEMINI_PSID", raising=False)
+    monkeypatch.delenv("GEMINI_PSIDTS", raising=False)
+    monkeypatch.setenv("GEMINI_BROWSER_COOKIE_PROFILE", "Default")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+
+    replace_calls = []
+    real_replace = client_manager.os.replace
+
+    def spy_replace(src, dst):
+        replace_calls.append((src, dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(client_manager.os, "replace", spy_replace)
+    fake_cookie = SimpleNamespace(
+        psid="psid-atomic",
+        psidts="psidts-atomic",
+        source="browser_chrome:Default",
+        extra_cookies={"__Secure-1PSID": "psid-atomic", "__Secure-1PSIDTS": "psidts-atomic"},
+    )
+    monkeypatch.setattr(cookie_manager, "get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: fake_cookie))
+
+    cli._save_cli_browser_session()
+    assert len(replace_calls) == 1
+    saved = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert saved["profile"] == "Default"
+    assert saved["source"] == "browser_chrome:Default"
+    assert saved["cookies"]["__Secure-1PSID"] == "psid-atomic"
+
+    restored = cli._restore_cli_browser_session()
+    assert restored is not None
+    assert restored["psid"] == "psid-atomic"
+    assert restored["psidts"] == "psidts-atomic"
+    assert restored["source"] == "browser_chrome:Default"
+    assert os.environ["GEMINI_PSID"] == "psid-atomic"
+    assert os.environ["GEMINI_PSIDTS"] == "psidts-atomic"
+
+
+def test_run_cli_dispatches_serve_approve_tasks_and_refresh_cookies(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setenv("GEMINI_WEB_CLI_NO_CONFIG", "1")
+
+    with pytest.raises(SystemExit) as exc_serve:
+        cli.run_cli(["serve"])
+    assert exc_serve.value.code == 2
+    assert "gemini-web-gateway" in capsys.readouterr().err
+
+    startup_calls = []
+    monkeypatch.setattr(cli, "init_startup_infrastructure", lambda: startup_calls.append(True))
+    approve_mock = AsyncMock(return_value={"ok": True, "command": "approve-tasks", "tool": None, "data": {"scanned": 1}, "text": None, "error": None})
+    monkeypatch.setattr(cli, "_run_approve_tasks", approve_mock)
+    res_approve = cli.run_cli(["approve-tasks", "--watch"])
+    assert res_approve["ok"] is True
+    assert startup_calls == [True]
+    approve_mock.assert_awaited_once_with(watch=True)
+
+    startup_calls.clear()
+    refresh_mock = AsyncMock(return_value={"ok": True, "command": "refresh-cookies", "tool": None, "data": {"verified": True}, "text": None, "error": None})
+    monkeypatch.setattr(cli, "_run_refresh_cookies", refresh_mock)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"__Secure-1PSID": "synthetic-psid"}'))
+    res_refresh = cli.run_cli(["refresh-cookies", "--stdin"])
+    assert res_refresh["ok"] is True
+    assert startup_calls == []
+    refresh_mock.assert_awaited_once_with({"__Secure-1PSID": "synthetic-psid"})

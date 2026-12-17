@@ -226,7 +226,7 @@ def main():
         account_main(full=True)
         return
     logger.info("🚀 启动 Gemini Web MCP Server (v%s)", __version__)
-    logger.info(f"🔧 加载工具组: {', '.join(TOOL_GROUPS)} (mode=default)")
+    logger.info("🔧 加载工具组: %s (mode=%s)", ", ".join(TOOL_GROUPS), _register_mode)
 
     # ── 基础设施自动化（AI 不可见）──────────────────────────────
     init_startup_infrastructure()
