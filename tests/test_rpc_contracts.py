@@ -213,6 +213,10 @@ def test_research_rejection_requires_exact_completed_selected_candidate_without_
     assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "empty"
     candidate[8] = [2]
     candidate[1] = ["我是一个语言模型，这超出了我的设计用途。其他文本"]
+    assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "rejected"
+    candidate[1] = ["普通研究回复：我是一个语言模型，这超出了我的设计用途。"]
+    assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "empty"
+    candidate[1] = ["我是一个语言模型，这超出了我的设计用途。" + "补充说明" * 40]
     assert parse_contract_body("research.chat_plan", body, chat_id="c_fixture").status == "empty"
     candidate[1] = ["我是一个语言模型，这超出了我的设计用途。"]
     from gemini_web_core.infrastructure import rpc_parsers

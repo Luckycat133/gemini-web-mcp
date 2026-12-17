@@ -1021,6 +1021,10 @@ def test_background_observer_replies_once_to_each_new_browser_permission_card(st
     read_turn = AsyncMock(side_effect=[_permission_turn(choice_id=choice_id),
                                       _permission_turn(label="Allow", rid="r_next", rcid="rc_next")])
     monkeypatch.setattr(task_jobs, "fetch_workflow_turn", read_turn)
+    monkeypatch.setattr(
+        "gemini_web_core.services.web_context_transport.fetch_recent_task_turns",
+        AsyncMock(return_value=[{"chat_id": "c_one", "response_id": "r_one"}]),
+    )
     monkeypatch.setattr(wrapper, "init_startup_infrastructure", lambda: None)
     monkeypatch.setattr(wrapper, "_drain_due_cleanup", AsyncMock())
     monkeypatch.setattr(wrapper, "_client_manager", SimpleNamespace(reset_async=AsyncMock()))
@@ -1033,7 +1037,7 @@ def test_background_observer_replies_once_to_each_new_browser_permission_card(st
     assert first["kind"] == "task_input" and first["operation_id"] == record.operation_id
     assert first["request"]["chat_context"] == ["c_one", "r_one", "rc_id"]
     assert first["request"].get("task_action_choice_id") == choice_id
-    assert first["request"]["prompt"] == "synthetic-allow"
+    assert first["request"]["prompt"] == ("synthetic-always-allow" if choice_id is None else "synthetic-allow")
     assert store.task_input_dispatched(record.operation_id, input_handle(record))
     saved = store.get(record.operation_id)
     assert saved.verification_status == "automatic_input_dispatched" and saved.retain_chat and saved.cleanup_protected

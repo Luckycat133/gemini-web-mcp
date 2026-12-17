@@ -258,6 +258,7 @@ def test_missing_reset_and_expiry_cleanup_are_isolated_and_observable():
     assert cleanup.list_pending_cleanup() == {}
 
     sessions._sessions["sess_expiring"].created_at = time.time() - 100
+    sessions._sessions["sess_expiring"].updated_at = time.time() - 100
     lookup = lifecycle.lookup_session("sess_expiring")
 
     assert lookup.ok is False
@@ -351,6 +352,7 @@ def test_expired_session_after_account_switch_stays_in_original_owner_ledger(tmp
     created = lifecycle.create_session(SimpleNamespace(cid="c_expired"), retain_chat=True)
     created.session.account_key = "account-A"
     created.session.created_at -= 20
+    created.session.updated_at -= 20
     account[0] = "account-B"
     lifecycle.cleanup_expired_sessions()
     assert manager._store.get("account-A", "c_expired")["state"] == "retained"

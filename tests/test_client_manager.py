@@ -665,7 +665,8 @@ def test_explicit_unauthenticated_refreshes_same_bound_browser_account_once(monk
     assert client._cookies.clear.call_count == 1 and client.cookies == cookies
     discover.assert_called_once_with(profile="Default", expected_psid="synthetic-bound")
     assert cm.get_cookie().extra_cookies == cookies and cm.get_cookie().source == "browser_chrome:Default"
-    assert os.environ["GEMINI_PSIDTS"] == "old"  # No environment/config change.
+    assert os.environ["GEMINI_PSID"] == "synthetic-bound"
+    assert os.environ["GEMINI_PSIDTS"] == "fresh"  # Synced for processSession shell config cache.
 
 
 def test_unauthenticated_different_browser_account_fails_closed(monkeypatch):

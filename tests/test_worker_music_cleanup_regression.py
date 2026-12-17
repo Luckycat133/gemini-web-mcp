@@ -215,7 +215,7 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
         def discover_browser_cookies(self, **_k):
             self.calls += 1
             return SimpleNamespace(
-                cookies={"__Secure-1PSID": f"psid_{self.calls}", "__Secure-1PSIDTS": "ts"},
+                cookies={"__Secure-1PSID": "psid_1", "__Secure-1PSIDTS": f"ts_{self.calls}"},
                 source="browser_chrome:Default",
                 reason=None,
             )
@@ -226,18 +226,24 @@ def test_client_manager_hot_reloads_browser_cookies_once_when_session_unauthenti
 
     fake_mgr = FakeCookieMgr()
     import gemini_web_core.thinking_client as tc
+    from gemini_web_core.services import browser_cookie_refresh
     monkeypatch.setattr(tc, "ThinkingLevelGeminiClient", lambda p, t="", **kw: clients.append(FakeClient(p, t)) or clients[-1])
     monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: fake_mgr)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: tmp_path / ".cli_browser_session.json")
+    monkeypatch.setattr(client_manager, "_load_verified_browser_session_cache", lambda **_kw: None)
+    monkeypatch.setattr(browser_cookie_refresh, "refresh_browser_cookies_on_demand", AsyncMock(return_value=None))
     monkeypatch.delenv("GEMINI_PSID", raising=False)
     monkeypatch.delenv("GEMINI_PSIDTS", raising=False)
 
     first = asyncio.run(manager.initialize())
     assert first is clients[0] and first.cookies["__Secure-1PSID"] == "psid_1"
-    # Simulate session becoming unauthenticated later.
+    assert first.cookies["__Secure-1PSIDTS"] == "ts_1"
+    # Simulate session becoming unauthenticated later; same bound account rotates PSIDTS.
     first.account_status = AccountStatus.UNAUTHENTICATED
     second = asyncio.run(manager.initialize())
-    assert second is clients[1] and second.cookies["__Secure-1PSID"] == "psid_2"
+    assert second is clients[1] and second.cookies["__Secure-1PSID"] == "psid_1"
+    assert second.cookies["__Secure-1PSIDTS"] == "ts_2"
     assert init_calls == 2
 
 

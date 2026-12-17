@@ -412,10 +412,13 @@ def test_expiry_waits_for_inflight_session_policy(tmp_path):
         ))
         await started.wait()
         state.created_at -= 10
+        state.updated_at -= 10
         lifecycle.cleanup_expired_sessions()
         assert sessions.get_session("sess_shared") is state
         release.set()
         assert (await send).ok
+        # Completing a send refreshes idle updated_at; expire it once idle again.
+        state.updated_at -= 10
         lifecycle.cleanup_expired_sessions()
         assert sessions.get_session("sess_shared") is None
         assert manager._store.get("a", "c_session")["state"] == "retained"

@@ -133,7 +133,14 @@ def test_button_slot9_post_click_label_is_accepted_and_prefers_allow_once():
     assert parsed['input_card'].get('unsupported') is not True
     assert [o['label'] for o in parsed['input_options']] == ['Always allow', 'Allow once', "Don't allow"]
     assert select_auto_approve_option(parsed) == {
-        'input_option_id': parsed['input_options'][1]['input_option_id'],
+        'input_option_id': parsed['input_options'][0]['input_option_id'],
+        'prompt': 'Always allow',
+    }
+    once_only_card = deepcopy(card)
+    once_only_card[6] = None
+    once_only_parsed = _parse(once_only_card)
+    assert select_auto_approve_option(once_only_parsed) == {
+        'input_option_id': once_only_parsed['input_options'][0]['input_option_id'],
         'prompt': 'Allow once',
     }
 

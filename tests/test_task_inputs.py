@@ -303,7 +303,7 @@ def test_has_task_input_is_read_only_and_separates_accounts(waiting, monkeypatch
 
 @pytest.mark.parametrize(("local", "first", "expected"), [
     (False, "在此对话中允许", "在此对话中允许"),
-    (False, "始终允许", "允许一次"),
+    (False, "始终允许", "始终允许"),
     (True, "在此对话中允许", None),
 ])
 def test_task_worker_respects_shared_approval_policy(monkeypatch, local, first, expected):

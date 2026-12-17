@@ -276,8 +276,9 @@ def test_session_manager_clear_sessions():
 def test_session_manager_cleanup_expired_sessions_removes_old_entries():
     sm = SessionManager(max_age=1)
     sm.store_session("old", object())
-    # 伪造 created_at 让它过期
+    # 伪造 created_at / updated_at 让它空闲过期
     sm._sessions["old"].created_at = time.time() - 100
+    sm._sessions["old"].updated_at = time.time() - 100
     sm.store_session("new", object())
     sm.cleanup_expired_sessions()
     listed = sm.list_sessions()
@@ -290,6 +291,7 @@ def test_session_manager_get_session_triggers_cleanup():
     sm = SessionManager(max_age=1)
     sm.store_session("old", object())
     sm._sessions["old"].created_at = time.time() - 100
+    sm._sessions["old"].updated_at = time.time() - 100
     assert sm.get_session("old") is None
 
 
@@ -297,6 +299,7 @@ def test_session_manager_pop_session_triggers_cleanup():
     sm = SessionManager(max_age=1)
     sm.store_session("old", object())
     sm._sessions["old"].created_at = time.time() - 100
+    sm._sessions["old"].updated_at = time.time() - 100
     assert sm.pop_session("old") is None
 
 

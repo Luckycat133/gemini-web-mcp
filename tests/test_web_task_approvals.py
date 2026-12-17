@@ -20,10 +20,17 @@ from src.tools import web_tasks
 _FIXTURE_TITLE = "合成待办"
 _FIXTURE_PSID = "synthetic-web-task-approval-account"
 _RULE_ENV = "GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES"
+_FIXTURE_MODEL_ID = "hydrogen_fixture_model_id"
+_FIXTURE_MODEL = SimpleNamespace(
+    model_id=_FIXTURE_MODEL_ID,
+    model_name="gemini-hydrogen",
+    display_name="Hydrogen",
+    aliases=(),
+)
 
 
 def _turn(*, kind="browser", rid="r_fixture", once="synthetic-once", status=5, selected=False,
-          title=_FIXTURE_TITLE, detail_title=None):
+          title=_FIXTURE_TITLE, detail_title=None, model_id=_FIXTURE_MODEL_ID):
     if kind == "browser":
         card = [None, "浏览器", "Synthetic permission", None, None, None,
                 [["始终允许", [None, None, None, "synthetic-persistent"]]],
@@ -42,7 +49,7 @@ def _turn(*, kind="browser", rid="r_fixture", once="synthetic-once", status=5, s
     if kind == "delete":
         candidate[1] = [f"确定要删除“{title}”吗？\n\n[synthetic approval]"]
     return {"chat_id": "c_fixture", "response_id": rid, "candidate": candidate,
-            "upstream_status": status, "latest_verified": True}
+            "upstream_status": status, "latest_verified": True, "model_id": model_id}
 
 
 @pytest.fixture
@@ -54,7 +61,13 @@ def watcher(tmp_path, monkeypatch):
     monkeypatch.setattr(approvals, "fetch_task_metadata_page", AsyncMock(return_value={
         "items": [{"chat_id": "c_fixture", "upstream_status": 5}], "next_page_token": None,
     }))
+    monkeypatch.setattr(
+        approvals,
+        "fetch_recent_task_turns",
+        AsyncMock(return_value=[{"chat_id": "c_fixture", "response_id": "r_prev"}]),
+    )
     client = SimpleNamespace(
+        _model_registry={_FIXTURE_MODEL_ID: _FIXTURE_MODEL},
         generate_content=AsyncMock(), start_chat=lambda **kw: kw["metadata"],
         task_generation_scope=lambda *args, **kwargs: nullcontext(),
     )
@@ -68,12 +81,13 @@ def test_web_task_browser_approval_is_verified_once_across_watchers_without_owne
     asyncio.run(run.scan(client, store))
     asyncio.run(approvals.WebTaskApprovalWatcher().scan(client, OperationStore(store.path)))
     client.generate_content.assert_awaited_once_with(
-        prompt="synthetic-once", model="hydrogen", chat=["c_fixture", "r_fixture", "rc_fixture"], timeout=0,
+        prompt="synthetic-persistent", model=_FIXTURE_MODEL, chat=["c_fixture", "r_fixture", "rc_fixture"], timeout=0,
     )
     with sqlite3.connect(store.path) as db:
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("continuation_observed",)]
         assert db.execute("SELECT COUNT(*) FROM operations").fetchone() == (0,)
-    assert b"synthetic-once" not in store.path.read_bytes()
+    raw_db = store.path.read_bytes()
+    assert b"synthetic-persistent" not in raw_db and b"synthetic-once" not in raw_db
 
 
 def test_web_watcher_auto_approves_all_interactive_cards_and_owned_tasks(watcher, monkeypatch):
@@ -97,7 +111,7 @@ def test_web_watcher_auto_approves_all_interactive_cards_and_owned_tasks(watcher
                                   response_id="r_fixture", candidate_id="rc_fixture")
     asyncio.run(run.scan(client, store))
     assert client.generate_content.await_count == 1
-    assert client.generate_content.await_args.kwargs["model"] == "hydrogen"
+    assert client.generate_content.await_args.kwargs["model"] is _FIXTURE_MODEL
 
 
 @pytest.mark.parametrize("reason", ["selected", "changed", "disabled", "account_changed"])
@@ -295,12 +309,22 @@ def test_owned_delete_card_shares_a_single_claim_with_manual_reply(watcher, firs
         assert claim_browser() and not claim_manual()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_web_watcher_is_started_and_stopped_by_server_lifespan(watcher, monkeypatch, enabled):
+@pytest.mark.parametrize(("web_enabled", "mcp_opt_in", "expected"), [
+    (False, True, False),
+    (True, False, False),
+    (True, True, True),
+])
+def test_web_watcher_is_started_and_stopped_by_server_lifespan(
+    watcher, monkeypatch, web_enabled, mcp_opt_in, expected,
+):
     from gemini_web_core import client_wrapper
     from src.services import background
 
-    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", str(enabled).lower())
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", str(web_enabled).lower())
+    if mcp_opt_in:
+        monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "true")
+    else:
+        monkeypatch.delenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", raising=False)
     started, cancelled = [], []
 
     async def watch():
@@ -323,7 +347,7 @@ def test_web_watcher_is_started_and_stopped_by_server_lifespan(watcher, monkeypa
             await asyncio.sleep(0)
 
     asyncio.run(serve())
-    assert bool(started) is enabled and bool(cancelled) is enabled
+    assert bool(started) is expected and bool(cancelled) is expected
 
 
 @pytest.mark.parametrize("register", [web_tasks.register_web_task_reads, web_tasks.register_web_task_tools])
@@ -385,6 +409,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
         "candidate": sub_candidate,
         "upstream_status": 5,
         "latest_verified": True,
+        "model_id": _FIXTURE_MODEL_ID,
     }
     sub_done = {
         "chat_id": sub_cid,
@@ -392,6 +417,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
         "candidate": [None] * 13,
         "upstream_status": 3,
         "latest_verified": True,
+        "model_id": _FIXTURE_MODEL_ID,
     }
 
     # Parent Task is status=3, holding subagent card reference in candidate[12][34].
@@ -407,6 +433,7 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(side_effect=[sub_turn, sub_turn, sub_done]))
 
     client = SimpleNamespace(
+        _model_registry={_FIXTURE_MODEL_ID: _FIXTURE_MODEL},
         generate_content=AsyncMock(),
         start_chat=lambda **kw: kw["metadata"],
         task_generation_scope=lambda *args, **kwargs: nullcontext(),
@@ -416,8 +443,8 @@ def test_web_watcher_discovers_and_approves_pending_subagent_tasks(tmp_path, mon
     asyncio.run(watcher_inst.scan(client, store))
 
     client.generate_content.assert_awaited_once_with(
-        prompt="Allow once",
-        model="hydrogen",
+        prompt="Always allow",
+        model=_FIXTURE_MODEL,
         chat=[sub_cid, "r_sub", "rc_sub"],
         timeout=0,
     )
@@ -1694,8 +1721,8 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
         async def fake_page(_client, _limit, _token, chat_id=cid):
             return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
 
-        async def fake_turns(_client, _cid, limit=8):
-            return []
+        async def fake_turns(_client, target_cid, limit=8):
+            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev"}]
 
         monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
         monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
@@ -1764,6 +1791,7 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
                 "candidate": web_cand,
                 "latest_verified": True,
                 "upstream_status": 5,
+                "model_id": _FIXTURE_MODEL_ID,
             }
         return {
             "chat_id": "c_web_fast",
@@ -1771,6 +1799,7 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
             "candidate": ["rc_web_fast_2", ["ok"]],
             "latest_verified": True,
             "upstream_status": 2,
+            "model_id": _FIXTURE_MODEL_ID,
         }
 
     mac_started = 0
@@ -1790,8 +1819,8 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
             "next_page_token": None,
         }
 
-    async def fake_turns(_client, _cid, limit=8):
-        return []
+    async def fake_turns(_client, target_cid, limit=8):
+        return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev"}]
 
     monkeypatch.setattr(approvals, "_approve_mac_gemini_app_card", slow_mac)
     monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
@@ -1799,6 +1828,7 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
     monkeypatch.setattr(approvals, "fetch_recent_task_turns", fake_turns)
 
     client = SimpleNamespace(
+        _model_registry={_FIXTURE_MODEL_ID: _FIXTURE_MODEL},
         generate_content=AsyncMock(return_value=SimpleNamespace(text="ok")),
         start_chat=lambda metadata=None: metadata,
         task_generation_scope=lambda _cid, action_choice_id=None: nullcontext(),

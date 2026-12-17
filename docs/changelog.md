@@ -6,6 +6,25 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.32] - 2026-12-17
+
+### Fixed
+
+- Align `gemini-web-core>=0.1.14,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.14"`).
+- Harden `auto_approve_task_input` to fail closed on Mac-attached conversations: check `store.is_mac_attached_chat(...)` (failing closed on exceptions), bound `fetch_recent_task_turns(..., limit=20)` with `await_before_deadline(..., timeout=TASK_INPUT_READ_SECONDS)`, fail closed on exceptions or empty history, re-verify `operation_account_matches(record)` after the await, and remove unreachable `ImportError` compatibility shims.
+- Prevent `run_native_research_browser` from reporting `state="started", confirmed=True` on a post-confirm `TimeoutError`; return `state="unverified", error_code="TIMED_OUT"` when confirmation dismissal/progress is not verified, and give late confirmation clicks a bounded post-confirm verification window.
+- Pass an owner-matching `guard` callback to `_save_verified_browser_session_cache` in `_save_cli_browser_session` so slow CLI invocations cannot overwrite a newer account's cache published concurrently by `refresh-cookies`.
+- Remove duplicate shadowed `_call_tool` helper in `tests/test_server_core_tools.py`.
+
+## [0.25.31] - 2026-12-17
+
+### Fixed
+
+- Delegate CLI browser cookie cache reads/writes (`_restore_cli_browser_session`, `_save_cli_browser_session`) to `gemini_web_core.client_manager`'s atomic/locked cache helpers so `gemini-web-cli` preserves `"profile"` and never races with `gemini-web-gateway` via non-atomic `O_TRUNC` writes.
+- Align `task_inputs` with `gemini-web-core 0.1.12`: delegate `task_auto_approve_enabled()` to `web_task_approvals_enabled()`, guard `auto_approve_task_input()` against Mac-attached (`client_origin == 41` / `bound_device`) conversations, and route detached worker launches through `_run_launch_detached_worker`.
+- Bound `run_native_research_browser` post-send polling with `asyncio.timeout(180.0)` so stalled Deep Research UI states fail cleanly instead of hanging indefinitely.
+- Check `~/.gemini/antigravity/mcp_config.json` in `load_mcp_env_defaults`, align `run_cli()` dispatch with `main()` (`serve`, `approve-tasks`, `refresh-cookies`), include `gemini-web-core` and `gemini-auto-approver` in compatibility canary distributions, log actual `_register_mode` in `server.py`, and require `gemini-web-core>=0.1.12,<0.2`.
+
 ## [0.25.30] - 2026-12-12
 
 ### Fixed
