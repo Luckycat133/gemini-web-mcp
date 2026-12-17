@@ -6,6 +6,20 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.33] - 2026-12-17
+
+### Added
+
+- Expose optional `output_format` (`"image"`/`"gif"` for images, `"video"`/`"gif"` for videos) across `generate-image`, `gemini_generate_image`, `gemini_edit_image`, `generate-video`, `gemini_generate_video`, `gemini_generate_media`, and compact `create`, with validation and signature-safe forwarding to `image_generation_scope(...)`, `video_generation_scope(...)`, and the native video composer.
+- Add `music_genre` parity to compact `skill_server.create`, `gemini_generate_media`, and `gemini_generate_music`.
+- Append the Dec 2026 "Official Gemini API Models (Dec 2026, opt-in via GEMINI_API_KEY)" catalog section from `gemini_web_core.services.gemini_api_models.list_gemini_api_models()` to `gemini_list_models`, while documenting that retired `argon` migrates to `carbon`.
+- Route explicit opt-in `model="gemini-nano-banana-3"` / `"nano-banana-3"` (image) and `model="lyria-4"` (music) requests via `resolve_media_request()` with a fail-closed `GEMINI_API_KEY` guard (`AUTH_REQUIRED` when unset) and existing verified local artifact storage (`_save_generated_media`).
+
+### Changed
+
+- Align `gemini-web-core>=0.1.15,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.15"`).
+- Add `auto` / `gemini-自动` discovered-registry family matching in `resolve_deep_research_transport_model` while keeping legacy `argon` behavior intact.
+
 ## [0.25.32] - 2026-12-17
 
 ### Fixed

@@ -74,9 +74,10 @@ from .services import (
 )
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
-    MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, music_option_arguments, music_options_error,
-    video_options_error,
+    MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
+    add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
+    is_official_api_media_request, music_option_arguments, music_options_error,
+    official_api_media_error, video_options_error,
 )
 from .services.native_media_generation import native_media_enabled
 from .services.native_media_inline import submit_and_wait_native_media
@@ -1140,11 +1141,13 @@ async def create(
     operation_id: Optional[str] = None,
     duration_seconds: Optional[int] = None,
     aspect_ratio: Literal["16:9", "9:16"] | None = None,
+    output_format: MediaOutputFormat | None = None,
     image_paths: list[str] | None = None,
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     music_duration: MusicDuration | None = None,
     music_vocals: MusicVocals | None = None,
+    music_genre: MusicGenre | None = None,
 ) -> list[TextContent]:
     """Generate image/video/music in the background by default.
 
@@ -1155,9 +1158,11 @@ async def create(
     Background images accept ordered image_paths and can edit a verified saved
     image by source_operation_id and optional source_artifact_id. The saved
     image is attached before any other references.
-    Web video accepts duration_seconds=10 or 15 and aspect_ratio="16:9" or "9:16".
-    Web music accepts music_duration (short, standard) and music_vocals
-    (instrumental, vocals, auto).
+    Images accept output_format="image" or "gif".
+    Web video accepts duration_seconds=10 or 15, aspect_ratio="16:9" or "9:16",
+    and output_format="video" or "gif".
+    Web music accepts music_duration (short, standard), music_vocals
+    (instrumental, vocals, auto), and music_genre.
     """
     if not background and operation_id is not None:
         return domain_text(_invalid_argument_result("operation_id requires background=true."),
@@ -1171,10 +1176,12 @@ async def create(
     media_type = _normalize_media_type(type)
     invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
                                   duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                  background=background, aspect_ratio=aspect_ratio)
+                                  background=background, aspect_ratio=aspect_ratio, output_format=output_format)
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
-    invalid = music_options_error(media_type=media_type, music_duration=music_duration, music_vocals=music_vocals)
+    invalid = music_options_error(
+        media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
+    )
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
     invalid = image_workflow_options_error(
@@ -1183,6 +1190,13 @@ async def create(
     )
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
+    if api_key_err := official_api_media_error(model, media_type):
+        failure: DomainResult[Any] = DomainResult.failure(
+            DomainErrorCode.AUTH_REQUIRED,
+            api_key_err,
+            verification_status="api_key_required_before_dispatch",
+        )
+        return domain_text(failure, domain_failure_text(failure), use_result_data=True)
     request_model: str | None = None
     effective_backend: str | None = None
     input_artifacts: tuple[Artifact, ...] = ()
@@ -1197,7 +1211,7 @@ async def create(
                 f"Error: {image_error}",
             )
 
-        request = {
+        request: dict[str, Any] = {
             "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
             "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
             "retain_chat": retain_chat,
@@ -1205,16 +1219,19 @@ async def create(
             "aspect_ratio": aspect_ratio,
             "image_paths": image_paths, "source_operation_id": source_operation_id,
             "source_artifact_id": source_artifact_id,
-            **music_option_arguments(music_duration, music_vocals),
+            **music_option_arguments(music_duration, music_vocals, music_genre),
         }
+        if output_format is not None:
+            request["output_format"] = output_format
         if background:
             from .services.background import submit_media
             submission = await submit_media(request, operation="create", operation_id=operation_id)
             return domain_text(submission, "Media task submitted." if submission.ok else "Media task submission failed.",
                                use_result_data=True)
 
-        client = get_gemini_client()
-        if native_media_enabled(client, media_type):
+        official_api = is_official_api_media_request(model, media_type)
+        client = None if official_api else get_gemini_client()
+        if not official_api and native_media_enabled(client, media_type):
             waited = await submit_and_wait_native_media(request, operation="create")
             inline_data = waited.data
             summary = (f"Media operation {inline_data.operation_id}: {inline_data.state.value}."
@@ -1222,29 +1239,34 @@ async def create(
             text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
             content = domain_text(waited, text, use_result_data=True)
             return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-        await initialize_client()
-        await cleanup_due_remote_chats(client)
+        if not official_api:
+            await initialize_client()
+            await cleanup_due_remote_chats(client)
 
         model = _normalize_model(model)
         media_request = resolve_media_request(model, media_type, thinking_level)
         request_model = media_request["request_model"]
         effective_backend = media_request["backend_label"]
 
-        media_prompt = compose_media_prompt(media_type, prompt)
+        media_prompt = prompt if official_api else compose_media_prompt(media_type, prompt)
         files = [safe_image_path] if safe_image_path else None
         input_artifacts = _skill_input_artifacts(safe_image_path, requested_model, request_model, effective_backend)
 
-        response = await generate_media_response(
-            client,
-            arguments=dict(prompt=media_prompt, files=files, model=request_model, thinking_level=thinking_level),
-            schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-            retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-            source=f"skill_create:{media_type}",
-            media_type=media_type,
-            duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-            progress=progress,
-            **music_option_arguments(music_duration, music_vocals),
-        )
+        media_kwargs: dict[str, Any] = {
+            "arguments": dict(prompt=media_prompt, files=files, model=request_model, thinking_level=thinking_level),
+            "schedule_cleanup": schedule_remote_chat_cleanup_from_response,
+            "retain_chat": retain_chat,
+            "delete_after_seconds": delete_after_seconds,
+            "source": f"skill_create:{media_type}",
+            "media_type": media_type,
+            "duration_seconds": duration_seconds,
+            "aspect_ratio": aspect_ratio,
+            "progress": progress,
+            **music_option_arguments(music_duration, music_vocals, music_genre),
+        }
+        if output_format is not None:
+            media_kwargs["output_format"] = output_format
+        response = await generate_media_response(client, **media_kwargs)
         input_artifacts = _skill_input_artifacts(
             safe_image_path,
             requested_model,

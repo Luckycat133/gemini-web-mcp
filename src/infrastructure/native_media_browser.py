@@ -95,11 +95,13 @@ class _InvalidNativeArgument(Exception):
 class _Composer:
     def __init__(self, pipe: _DevToolsPipe, script: str, kind: str, model: str, account_matches: Callable[[], bool],
                  *, duration_seconds: int | None, aspect_ratio: str | None, thinking_level: str,
+                 output_format: str | None = None,
                  music_duration: str | None = None, music_vocals: str | None = None,
                  music_genre: str | None = None, reference_required: bool = False):
         self.pipe, self.script, self.kind, self.model = pipe, script, kind, model
         self.account_matches = account_matches
         self.options = {"duration_seconds": duration_seconds, "aspect_ratio": aspect_ratio, "thinking_level": thinking_level,
+                        "output_format": output_format,
                         "music_duration": music_duration, "music_vocals": music_vocals, "music_genre": music_genre,
                         "reference_required": reference_required}
         self.session: str | None = None
@@ -554,6 +556,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
                                    on_chat: Callable[[str], Awaitable[None]] | None = None,
                                    account_matches: Callable[[], bool], duration_seconds: int | None = None,
                                    aspect_ratio: str | None = None, thinking_level: str = "standard",
+                                   output_format: str | None = None,
                                    music_duration: str | None = None, music_vocals: str | None = None,
                                    music_genre: str | None = None,
                                    reference_image_path: str | None = None) -> NativeMediaObservation:
@@ -572,13 +575,14 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
     level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0)
     if (kind not in ("music", "video") or not prompt.strip() or not model_label.strip()
             or level is None
-            or (kind != "video" and (duration_seconds is not None or aspect_ratio is not None))
+            or (kind != "video" and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))
             or (kind != "music" and (music_duration is not None or music_vocals is not None or music_genre is not None))
             or music_duration not in (None, "short", "standard")
             or music_vocals not in (None, "instrumental", "vocals", "auto")
             or (music_genre is not None and music_genre not in MUSIC_GENRES)
             or (duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)))
-            or aspect_ratio not in (None, "16:9", "9:16")):
+            or aspect_ratio not in (None, "16:9", "9:16")
+            or output_format not in (None, "video", "gif")):
         return attempt.result(error_code="INVALID_ARGUMENT")
     try:
         if account_matches() is not True:
@@ -589,7 +593,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
         async with _open_browser(_chrome_executable(), **open_kwargs) as pipe:
             uploaded_reference_token: str | None = None
             composer = _Composer(pipe, script, kind, model_label, account_matches, duration_seconds=duration_seconds,
-                                 aspect_ratio=aspect_ratio, thinking_level=level,
+                                 aspect_ratio=aspect_ratio, thinking_level=level, output_format=output_format,
                                  music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
                                  reference_required=reference is not None)
             await composer.navigate(cookies)

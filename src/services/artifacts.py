@@ -633,10 +633,12 @@ def detect_image_mime_type(path: str | Path) -> str | None:
 
 
 def detect_av_mime_type(path: str | Path) -> str | None:
-    """Recognize MP3 frames or an ISO BMFF container from local bytes."""
+    """Recognize MP3 frames, WAV containers, or an ISO BMFF container from local bytes."""
     try:
         with Path(path).open("rb") as stream:
-            head = stream.read(10)
+            head = stream.read(12)
+            if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                return "audio/wav"
             if len(head) >= 8 and head[4:8] == b"ftyp" and int.from_bytes(head[:4], "big") >= 8:
                 return "video/mp4"
             if len(head) >= 10 and head[:3] == b"ID3":

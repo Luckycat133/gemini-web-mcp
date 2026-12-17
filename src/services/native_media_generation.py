@@ -162,12 +162,15 @@ async def _verified_native_failure(client: Any, response: Any, chat_id: str, kin
 async def generate_native_media_response(
     client: Any, *, arguments: dict[str, Any], media_type: str,
     observe: Callable[[Any], None], duration_seconds: int | None = None, aspect_ratio: str | None = None,
+    output_format: str | None = None,
     music_duration: MusicDuration | None = None, music_vocals: MusicVocals | None = None,
     music_genre: MusicGenre | None = None,
 ) -> Any:
     if music_options_error(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
     ):
+        raise NativeMediaGenerationError("INVALID_ARGUMENT")
+    if output_format is not None and (media_type != "video" or output_format not in ("video", "gif")):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if media_type not in {"music", "video"} or arguments.get("chat"):
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
@@ -254,7 +257,11 @@ async def generate_native_media_response(
         if "thinking_level" not in parameters or effective_level is None:
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
         options["thinking_level"] = thinking_level
-    for name, value, default in (("duration_seconds", duration_seconds, 10), ("aspect_ratio", aspect_ratio, "16:9")):
+    for name, value, default in (
+        ("duration_seconds", duration_seconds, 10),
+        ("aspect_ratio", aspect_ratio, "16:9"),
+        ("output_format", output_format, "video"),
+    ):
         if value is not None and name in parameters:
             options[name] = value
         elif value is not None and value != default:

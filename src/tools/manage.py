@@ -2394,6 +2394,26 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
     tool_functions.update(
         gemini_get_tool_mode_status=gemini_get_tool_mode_status,
     )
+def _format_official_gemini_api_models_section() -> str:
+    from gemini_web_core.services.gemini_api_models import list_gemini_api_models
+
+    lines = [
+        "",
+        "---",
+        "",
+        "Official Gemini API Models (Dec 2026, opt-in via GEMINI_API_KEY):",
+    ]
+    for entry in list_gemini_api_models():
+        model_id = str(entry.get("id") or "unknown")
+        display_name = str(entry.get("name") or model_id)
+        modality = str(entry.get("modality") or "")
+        notes = str(entry.get("notes") or "")
+        meta = f"{display_name}, {modality}" if modality else display_name
+        suffix = f" — {notes}" if notes else ""
+        lines.append(f"- `{model_id}` ({meta}){suffix}")
+    return "\n".join(lines)
+
+
 def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
@@ -2409,7 +2429,7 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
    - 更深入的分析与复杂推理
 
 3. carbon → gemini-carbon (4 Carbon)
-   - 代码与高复杂度工程工作
+   - 代码与高复杂度工程工作（已退役的 argon 别名自动迁移至 carbon）
 
 4. auto → gemini-自动
    - 由 Gemini Web 自动匹配响应模型
@@ -2423,6 +2443,7 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
 
 运行时模型:
 """
+        api_section = _format_official_gemini_api_models_section()
         try:
             client = get_gemini_client()
             await initialize_client()
@@ -2435,7 +2456,7 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
             return [
                 TextContent(
                     type="text",
-                    text=aliases + "- 暂无运行时模型注册表；请确认 Cookie 和账户状态后重试。",
+                    text=aliases + "- 暂无运行时模型注册表；请确认 Cookie 和账户状态后重试。" + api_section,
                 )
             ]
 
@@ -2446,6 +2467,7 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
             available = "可用" if getattr(model, "is_available", True) else "不可用"
             description = getattr(model, "description", "") or "无描述"
             model_lines.append(f"- {display_name}: {model_name} ({available})\n  {description}")
+        model_lines.append(api_section)
         return [TextContent(type="text", text="\n".join(model_lines))]
     tool_functions.update(
         gemini_list_models=gemini_list_models,

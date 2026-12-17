@@ -23,7 +23,8 @@ from gemini_web_core.client_wrapper import get_gemini_client, init_startup_infra
 from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
-    MusicDuration, MusicGenre, MusicVocals, music_option_arguments, music_options_error, video_options_error,
+    ImageOutputFormat, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
+    music_option_arguments, music_options_error, official_api_media_error, video_options_error,
 )
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
 from ..services.media_inputs import image_workflow_options_error
@@ -60,6 +61,7 @@ async def _submit(
     output_dir: str | None, filename: str | None,
     retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
     operation: str, edit: bool, duration_seconds: int | None = None, aspect_ratio: str | None = None,
+    output_format: str | None = None,
     image_paths: list[str] | None = None, source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     wait_seconds: int | None = 0,
@@ -87,6 +89,7 @@ async def _submit(
         media_type=media_type, model=model, thinking_level=thinking_level,
         duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
         background=True, aspect_ratio=aspect_ratio, image_path=image_path,
+        output_format=output_format,
     )
     if invalid:
         return _invalid_media(invalid)
@@ -95,12 +98,19 @@ async def _submit(
     )
     if invalid:
         return _invalid_media(invalid)
+    if api_key_err := official_api_media_error(model, media_type):
+        auth_failure: DomainResult[Any] = DomainResult.failure(
+            DomainErrorCode.AUTH_REQUIRED,
+            api_key_err,
+            verification_status="api_key_required_before_dispatch",
+        )
+        return domain_text(auth_failure, domain_failure_text(auth_failure), use_result_data=True)
     if edit and not (image_path or image_paths or source_operation_id):
         return _invalid_media("Editing requires an image_path, image_paths, or source_operation_id.")
     valid, safe_path, message = validate_optional_image_path(image_path)
     if not valid:
         return _invalid_media(message or "Invalid image path.")
-    result = await submit_media({
+    request_payload: dict[str, Any] = {
         "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
         "image_path": safe_path, "output_dir": output_dir, "filename": filename,
         "retain_chat": retain_chat,
@@ -108,7 +118,10 @@ async def _submit(
         "aspect_ratio": aspect_ratio,
         "image_paths": image_paths, "source_operation_id": source_operation_id, "source_artifact_id": source_artifact_id,
         **music_option_arguments(music_duration, music_vocals, music_genre),
-    }, operation=operation, operation_id=operation_id)
+    }
+    if output_format is not None:
+        request_payload["output_format"] = output_format
+    result = await submit_media(request_payload, operation=operation, operation_id=operation_id)
     handle = result.data.operation_id if result.data else None
     if result.ok and handle and resolved_wait > 0:
         from ..tools.operations import _present, _service
@@ -137,6 +150,7 @@ async def _submit(
 async def generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
@@ -146,12 +160,13 @@ async def generate_image(
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate a new image or edit/transform existing images.
+    """Generate a new image (or GIF) or edit/transform existing images.
 
-    Pass local `image_paths` (edit sources or style/character references) or
-    `source_operation_id` (+ optional `source_artifact_id`) to iterate on a prior
-    generated image. Returns an operation handle immediately. Use `get-operation`
-    to resume, or pass `wait_seconds` to observe progress in this call.
+    Accepts optional `output_format` (`"image"` or `"gif"`). Pass local `image_paths`
+    (edit sources or style/character references) or `source_operation_id` (+ optional
+    `source_artifact_id`) to iterate on a prior generated image. Returns an operation
+    handle immediately. Use `get-operation` to resume, or pass `wait_seconds` to
+    observe progress in this call.
     """
     is_op_edit = source_operation_id is not None
     return await _submit(
@@ -160,7 +175,8 @@ async def generate_image(
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None,
         operation="gemini_edit_image" if is_op_edit else "gemini_generate_image",
-        edit=is_op_edit, aspect_ratio=aspect_ratio, image_paths=image_paths,
+        edit=is_op_edit, aspect_ratio=aspect_ratio, output_format=output_format,
+        image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
@@ -171,6 +187,7 @@ async def generate_video(
     prompt: str,
     duration_seconds: Literal[10, 15] | None = None,
     aspect_ratio: Literal["16:9", "9:16"] | None = None,
+    output_format: VideoOutputFormat | None = None,
     image_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
@@ -178,18 +195,20 @@ async def generate_video(
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate a video (10s or 15s, 16:9 or 9:16).
+    """Generate a video (10s or 15s, 16:9 or 9:16, video or gif).
 
-    Pass `image_path` for an optional first-frame reference (10s only).
-    Returns an operation handle immediately. Use `get-operation` to resume, or pass
-    `wait_seconds` to observe progress in this call.
+    Accepts optional `output_format` (`"video"` or `"gif"`) and `image_path` for an
+    optional first-frame reference (10s only). Returns an operation handle
+    immediately. Use `get-operation` to resume, or pass `wait_seconds` to observe
+    progress in this call.
     """
     return await _submit(
         prompt=prompt, media_type="video", model="hydrogen", thinking_level="standard",
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_video", edit=False,
-        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds, ctx=ctx, compact=True,
+        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, output_format=output_format,
+        wait_seconds=wait_seconds, ctx=ctx, compact=True,
     )
 
 
@@ -236,6 +255,7 @@ async def check_quota(ctx: Context | None = None) -> list[TextContent]:
 async def gemini_generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
@@ -246,18 +266,20 @@ async def gemini_generate_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro).
+    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro) or opt-in Gemini API (gemini-nano-banana-3).
 
-    Accepts optional ordered reference image_paths and aspect_ratio (16:9, 9:16,
-    1:1, 4:3, 3:4). Defaults to 4 Hydrogen and returns an operation handle.
-    Set wait_seconds to observe that operation for this call.
+    Accepts optional ordered reference image_paths, aspect_ratio (16:9, 9:16,
+    1:1, 4:3, 3:4), and output_format ("image" or "gif"). Defaults to 4 Hydrogen
+    and returns an operation handle. Set wait_seconds to observe that operation
+    for this call.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_image", edit=False,
-        aspect_ratio=aspect_ratio, image_paths=image_paths, wait_seconds=wait_seconds,
+        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
+        wait_seconds=wait_seconds,
     )
 
 
@@ -269,6 +291,7 @@ async def gemini_edit_image(
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    output_format: ImageOutputFormat | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
     output_dir: str | None = None,
@@ -282,14 +305,15 @@ async def gemini_edit_image(
 
     Requires image_path, ordered image_paths, or source_operation_id (+ optional
     source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4) and
-    returns an operation handle. Set wait_seconds to observe that operation.
+    output_format ("image" or "gif"), and returns an operation handle. Set
+    wait_seconds to observe that operation.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_edit_image", edit=True,
-        aspect_ratio=aspect_ratio, image_paths=image_paths,
+        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds,
     )
@@ -300,6 +324,7 @@ async def gemini_generate_video(
     prompt: str,
     duration_seconds: Literal[10, 15] | int | None = None,
     aspect_ratio: Literal["16:9", "9:16"] | None = None,
+    output_format: VideoOutputFormat | None = None,
     image_path: str | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
@@ -313,15 +338,17 @@ async def gemini_generate_video(
     """Generate a video via Gemini Web's native Create video composer (Gemini Omni).
 
     Accepts duration_seconds 10 or 15 (10s only when image_path reference frame
-    is attached) and aspect_ratio 16:9 or 9:16. Defaults to 4 Hydrogen and returns
-    an operation handle. Set wait_seconds to observe that operation.
+    is attached), aspect_ratio 16:9 or 9:16, and output_format "video" or "gif".
+    Defaults to 4 Hydrogen and returns an operation handle. Set wait_seconds to
+    observe that operation.
     """
     return await _submit(
         prompt=prompt, media_type="video", model=model, thinking_level=thinking_level,
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_video", edit=False,
-        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, wait_seconds=wait_seconds,
+        duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, output_format=output_format,
+        wait_seconds=wait_seconds,
     )
 
 

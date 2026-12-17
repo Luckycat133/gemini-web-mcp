@@ -185,7 +185,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "0e1ba404b3a5b7c836e81266c126b75b849234ace6e9ceff08e8fc2928bd597e",
+        "input_schema_sha256": "876948cdaa724bbb27c7e41186e1ffd456151063e62c26ef64c42694d45764a4",
         "name": "create",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -217,7 +217,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "775d15f9f7c20d5d1517593ca459f8c32602dd268b9e7a8f8cb2075c5f982aee",
+        "input_schema_sha256": "7b9de141c4c0b523b8de2240d772cc33be130a66f2054c0eb34b557eaac1a963",
         "name": "generate-image",
         "output_schema_sha256": null
       },
@@ -229,7 +229,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "8378f5870e349e1a76ee63b056fa6a6b701e767fc64085bfd052d8da0a059689",
+        "input_schema_sha256": "975b57708dcb9792204145b6b274b57677985e75c6c5aad3a724725010b4915a",
         "name": "generate-video",
         "output_schema_sha256": null
       },
@@ -267,13 +267,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "d7b646993297d66b922ed1b64aecf39aa7e8b1a1f24984e3a6f58a2d201706da",
+        "input_schema_sha256": "d4a4902d9c72d10808d1c3d6d45badbe31602d60c2f352f11f73744e63be5624",
         "name": "gemini_edit_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "1514638388b5082ba4563593c0b75f47682b5670a46ba4c7d5995a23e5f37f9e",
+        "input_schema_sha256": "ad3fea119aa1e6e8be91796ed5f807a8b26059917dde609f6bac144db93d4cd9",
         "name": "gemini_generate_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -285,7 +285,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "7ec59b9dfb2e9ec621886a71f7958fbcf03e430faac615da7527bd44e132ca77",
+        "input_schema_sha256": "37f5702377f316897530b3e8290000bd70bec8df3e2c49fa88ea4d79569ae741",
         "name": "gemini_generate_video",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },

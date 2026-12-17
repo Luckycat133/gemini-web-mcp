@@ -29,8 +29,9 @@ from .artifacts import is_response_queued, observed_backend_from_response, respo
 from gemini_web_core.services.client_timeouts import client_readback_scope
 from gemini_web_core.services.deadlines import await_before_deadline
 from .media_generation import (
-    VideoModeUnavailable, compose_media_prompt, generate_media_response,
-    music_option_arguments, music_options_error,
+    OfficialApiMediaError, VideoModeUnavailable, compose_media_prompt, generate_media_response,
+    generate_official_api_media_response, is_official_api_media_request, music_option_arguments,
+    music_options_error, official_api_media_error, video_options_error,
 )
 from .media_inputs import MediaSourceUnavailable, source_image_upload
 from .media_cleanup import reconcile_owned_media_cleanup
@@ -464,6 +465,16 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
     settings = resolve_media_request(request.get("model", "flash"), media_type, request.get("thinking_level", "standard"))
     filename = request.get("filename") or operation_id
     if (media_type not in {"image", "video", "music"} or not _valid_media_filename(filename)
+            or video_options_error(
+                media_type=media_type,
+                model=request.get("model"),
+                thinking_level=request.get("thinking_level", "standard"),
+                duration_seconds=request.get("duration_seconds"),
+                delete_after_seconds=request.get("delete_after_seconds"),
+                aspect_ratio=request.get("aspect_ratio"),
+                image_path=request.get("image_path"),
+                output_format=request.get("output_format"),
+            )
             or music_options_error(
                 media_type=media_type,
                 music_duration=request.get("music_duration"),
@@ -474,7 +485,13 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                             verification_status="input_rejected", error_code="INVALID_ARGUMENT")
         return
     record = store.get(operation_id) if hasattr(store, "get") else None
-    if not store.is_worker_owner(operation_id, worker_token) or (record is not None and not operation_account_matches(record)):
+    official_api = is_official_api_media_request(request.get("model"), media_type)
+    account_ok = (
+        record is None
+        or operation_account_matches(record)
+        or (official_api and getattr(record, "account_key", None) is None and getattr(record, "account_binding_pending", False))
+    )
+    if not store.is_worker_owner(operation_id, worker_token) or not account_ok:
         return
     store.configure_media(operation_id, media_type, request.get("output_dir"), filename,
                           settings["request_model"], settings["backend_label"], worker_token=worker_token)
@@ -487,6 +504,87 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                                    error_code="CAPABILITY_UNAVAILABLE") and (record is None or not record.upstream_chat_id):
                 store.release_cleanup(operation_id)
             return
+    if official_api:
+        if official_api_media_error(request.get("model"), media_type):
+            if store.finish_worker(operation_id, worker_token=worker_token, state="failed",
+                                   phase="authentication_required",
+                                   verification_status="api_key_required_before_dispatch",
+                                   error_code="AUTH_REQUIRED"):
+                store.release_cleanup(operation_id)
+            return
+        try:
+            source_operation = getattr(record, "source_operation_id", None)
+            source_artifact = getattr(record, "source_artifact_id", None)
+            valid, files, _ = validate_image_paths(request.get("image_paths"))
+            if not valid:
+                raise MediaSourceUnavailable("A local image reference is no longer available.")
+            if request.get("image_path"):
+                files.append(request["image_path"])
+            with ExitStack() as stack:
+                if source_operation and source_artifact:
+                    files.insert(0, stack.enter_context(source_image_upload(store, source_operation, source_artifact)))
+                response = await generate_official_api_media_response(
+                    prompt=request["prompt"],
+                    media_type=media_type,
+                    model=str(request.get("model")),
+                    aspect_ratio=request.get("aspect_ratio"),
+                    files=files or None,
+                    music_duration=request.get("music_duration"),
+                    music_vocals=request.get("music_vocals"),
+                )
+            if not store.is_worker_owner(operation_id, worker_token):
+                return
+            record = store.get(operation_id) or record
+            if record is None or (
+                not operation_account_matches(record)
+                and not (getattr(record, "account_key", None) is None and getattr(record, "account_binding_pending", False))
+            ):
+                return
+            saved = await _save_generated_media(
+                response,
+                media_type=media_type,
+                output_dir=record.output_dir,
+                filename=record.filename or record.operation_id,
+                prompt="",
+                requested_model=record.requested_model,
+                request_model=record.request_model,
+                effective_backend=record.effective_backend,
+                observed_backend=observed_backend_from_response(response),
+                source_chat_id=None,
+            )
+            local = tuple(replace(item, uri=None, title=None) for item in saved.artifacts if item.state == ArtifactState.LOCAL)
+            valid_kinds = {"image": {ArtifactKind.IMAGE}, "music": {ArtifactKind.AUDIO, ArtifactKind.VIDEO}}
+            if not any(item.kind in valid_kinds.get(media_type, set()) for item in local):
+                if store.finish_worker(operation_id, worker_token=worker_token, state="failed",
+                                       phase="media_artifact_not_observed",
+                                       verification_status="artifact_not_observed",
+                                       error_code="ARTIFACT_SAVE_FAILED" if saved.failures else "ARTIFACT_NOT_RETURNED"):
+                    store.release_cleanup(operation_id)
+                return
+            if not store.save_media_artifacts(operation_id, local, worker_token=worker_token, artifact_state="local"):
+                return
+            store.release_media_cleanup(operation_id, worker_token=worker_token)
+            store.finish_worker(operation_id, worker_token=worker_token, state="completed", phase="completed",
+                                verification_status="local_artifact_verified")
+        except OfficialApiMediaError as error:
+            if store.finish_worker(operation_id, worker_token=worker_token, state="failed",
+                                   phase="official_api_failed", verification_status="official_api_failed",
+                                   error_code=error.code):
+                store.release_cleanup(operation_id)
+        except MediaSourceUnavailable:
+            if store.finish_worker(operation_id, worker_token=worker_token, state="failed",
+                                   phase="image_input_unavailable", verification_status="input_rejected",
+                                   error_code="CAPABILITY_UNAVAILABLE"):
+                store.release_cleanup(operation_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failure = result_from_exception(exc, logger=logger, operation="media_job:official_api")
+            if store.finish_worker(operation_id, worker_token=worker_token, state="failed",
+                                   phase="official_api_failed", verification_status="official_api_failed",
+                                   error_code=failure.error.code.value if failure.error is not None else "INTERNAL_ERROR"):
+                store.release_cleanup(operation_id)
+        return
     try:
         account_key = (getattr(record, "account_key", None) if record is not None else None) or current_account_key()
         async with _media_account_lock(store, account_key=account_key, media_type=media_type):
@@ -555,20 +653,25 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                                             thinking_level=request.get("thinking_level", "standard"))
                 if transport is not None:
                     generation_arguments["web_media_transport"] = transport
-                response = await generate_media_response(
-                    client, arguments=generation_arguments,
-                    schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                    retain_chat=request.get("retain_chat", False),
-                    delete_after_seconds=request.get("delete_after_seconds"), source="media_job",
-                    media_type=media_type, duration_seconds=request.get("duration_seconds"),
-                    aspect_ratio=request.get("aspect_ratio"),
+                media_kwargs: dict[str, Any] = {
+                    "arguments": generation_arguments,
+                    "schedule_cleanup": schedule_remote_chat_cleanup_from_response,
+                    "retain_chat": request.get("retain_chat", False),
+                    "delete_after_seconds": request.get("delete_after_seconds"),
+                    "source": "media_job",
+                    "media_type": media_type,
+                    "duration_seconds": request.get("duration_seconds"),
+                    "aspect_ratio": request.get("aspect_ratio"),
                     **music_option_arguments(
                         request.get("music_duration"),
                         request.get("music_vocals"),
                         request.get("music_genre"),
                     ),
-                    checkpoint=lambda response: _checkpoint(store, operation_id, worker_token, response),
-                )
+                    "checkpoint": lambda response: _checkpoint(store, operation_id, worker_token, response),
+                }
+                if request.get("output_format") is not None:
+                    media_kwargs["output_format"] = request.get("output_format")
+                response = await generate_media_response(client, **media_kwargs)
             if not store.is_worker_owner(operation_id, worker_token):
                 return
             record = store.get(operation_id)

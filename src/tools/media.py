@@ -26,9 +26,10 @@ from ..services.music_recovery import (
     music_response_identity,
 )
 from ..services.media_generation import (
-    MediaGenerationProgress, MusicDuration, MusicVocals, add_media_cleanup_evidence, compose_media_prompt,
-    generate_media_response, music_option_arguments,
-    music_options_error, video_options_error,
+    MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
+    add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
+    is_official_api_media_request, music_option_arguments,
+    music_options_error, official_api_media_error, video_options_error,
 )
 from ..services.native_media_generation import native_media_enabled
 from ..services.native_media_inline import submit_and_wait_native_media
@@ -353,11 +354,13 @@ def register_media_tools(mcp: MCPServer):
         operation_id: Optional[str] = None,
         duration_seconds: Optional[int] = None,
         aspect_ratio: Literal["16:9", "9:16"] | None = None,
+        output_format: MediaOutputFormat | None = None,
         image_paths: list[str] | None = None,
         source_operation_id: str | None = None,
         source_artifact_id: str | None = None,
         music_duration: MusicDuration | None = None,
         music_vocals: MusicVocals | None = None,
+        music_genre: MusicGenre | None = None,
     ) -> list[TextContent]:
         """生成媒体；默认后台运行，以 operation_id 查询任务状态和结果。
 
@@ -366,9 +369,11 @@ def register_media_tools(mcp: MCPServer):
         同步网页视频和音乐会等待原任务，未取得可验证结果时可继续查询返回的任务句柄。
         后台生图支持有序 image_paths，也可用 source_operation_id 和可选
         source_artifact_id 续编已保存的图片。源图排在本地参考图前。
-        网页视频支持 duration_seconds=10 或 15，以及 aspect_ratio="16:9" 或 "9:16"。
-        网页音乐支持 music_duration（short、standard）及
-        music_vocals（instrumental、vocals、auto）。
+        图片支持 output_format="image" 或 "gif"。
+        网页视频支持 duration_seconds=10 或 15，aspect_ratio="16:9" 或 "9:16"，
+        以及 output_format="video" 或 "gif"。
+        网页音乐支持 music_duration（short、standard）、music_vocals
+        （instrumental、vocals、auto）及 music_genre。
         """
         if not background and operation_id is not None:
             return _invalid_media_argument("operation_id requires background=true.")
@@ -378,10 +383,12 @@ def register_media_tools(mcp: MCPServer):
             return _invalid_media_argument("filename must be a single non-empty file name.")
         invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
                                       duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                      background=background, aspect_ratio=aspect_ratio)
+                                      background=background, aspect_ratio=aspect_ratio, output_format=output_format)
         if invalid:
             return _invalid_media_argument(invalid)
-        invalid = music_options_error(media_type=media_type, music_duration=music_duration, music_vocals=music_vocals)
+        invalid = music_options_error(
+            media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
+        )
         if invalid:
             return _invalid_media_argument(invalid)
         invalid = image_workflow_options_error(
@@ -390,11 +397,21 @@ def register_media_tools(mcp: MCPServer):
         )
         if invalid:
             return _invalid_media_argument(invalid)
+        if api_key_err := official_api_media_error(model, media_type):
+            return domain_text(
+                DomainResult.failure(
+                    DomainErrorCode.AUTH_REQUIRED,
+                    api_key_err,
+                    verification_status="api_key_required_before_dispatch",
+                ),
+                f"❌ {api_key_err}",
+                use_result_data=True,
+            )
         valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
         if not valid_image:
             return _invalid_image_response(image_error)
 
-        request = {
+        request: dict[str, object] = {
             "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
             "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
             "retain_chat": retain_chat,
@@ -402,8 +419,10 @@ def register_media_tools(mcp: MCPServer):
             "aspect_ratio": aspect_ratio,
             "image_paths": image_paths, "source_operation_id": source_operation_id,
             "source_artifact_id": source_artifact_id,
-            **music_option_arguments(music_duration, music_vocals),
+            **music_option_arguments(music_duration, music_vocals, music_genre),
         }
+        if output_format is not None:
+            request["output_format"] = output_format
         if background:
             from ..services.background import submit_media
             result = await submit_media(request, operation="gemini_generate_media", operation_id=operation_id)
@@ -436,9 +455,10 @@ def register_media_tools(mcp: MCPServer):
             media_request["backend_label"],
         )
         progress = MediaGenerationProgress()
+        official_api = is_official_api_media_request(model, media_type)
         try:
-            client = get_gemini_client()
-            if native_media_enabled(client, media_type):
+            client = None if official_api else get_gemini_client()
+            if not official_api and native_media_enabled(client, media_type):
                 waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
                 inline_data = waited.data
                 summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
@@ -446,20 +466,29 @@ def register_media_tools(mcp: MCPServer):
                 text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
                 content = domain_text(waited, text, use_result_data=True)
                 return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-            await initialize_client()
-            await cleanup_due_remote_chats(client)
-            response = await generate_media_response(
-                client,
-                arguments=dict(prompt=_generation_prompt(job), files=job.files, model=job.request_model,
-                               thinking_level=thinking_level),
-                schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                source=f"gemini_generate_media:{job.media_type}",
-                media_type=job.media_type,
-                duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-                progress=progress,
-                **music_option_arguments(music_duration, music_vocals),
-            )
+            if not official_api:
+                await initialize_client()
+                await cleanup_due_remote_chats(client)
+            media_kwargs: dict[str, object] = {
+                "arguments": dict(
+                    prompt=job.prompt if official_api else _generation_prompt(job),
+                    files=job.files,
+                    model=job.request_model,
+                    thinking_level=thinking_level,
+                ),
+                "schedule_cleanup": schedule_remote_chat_cleanup_from_response,
+                "retain_chat": retain_chat,
+                "delete_after_seconds": delete_after_seconds,
+                "source": f"gemini_generate_media:{job.media_type}",
+                "media_type": job.media_type,
+                "duration_seconds": duration_seconds,
+                "aspect_ratio": aspect_ratio,
+                "progress": progress,
+                **music_option_arguments(music_duration, music_vocals, music_genre),
+            }
+            if output_format is not None:
+                media_kwargs["output_format"] = output_format
+            response = await generate_media_response(client, **cast("dict", media_kwargs))
         except Exception as e:
             return _media_failure_response(
                 e,
@@ -514,13 +543,14 @@ def register_media_tools(mcp: MCPServer):
         operation_id: Optional[str] = None,
         music_duration: MusicDuration | None = None,
         music_vocals: MusicVocals | None = None,
+        music_genre: MusicGenre | None = None,
     ) -> list[TextContent]:
         """生成音乐；默认后台运行，以操作句柄查询状态和结果。
 
         使用 gemini_get_operation_status / gemini_get_operation_result 查询；
         background=false 显式选择同步模式，不接受 operation_id。
         同步网页音乐未取得可验证结果时，可继续查询返回的原任务句柄。
-        可选 music_duration（short、standard）及 music_vocals（instrumental、vocals、auto）。
+        可选 music_duration（short、standard）、music_vocals（instrumental、vocals、auto）及 music_genre。
         """
         result = await gemini_generate_media(
             prompt=prompt,
@@ -535,5 +565,6 @@ def register_media_tools(mcp: MCPServer):
             operation_id=operation_id,
             music_duration=music_duration,
             music_vocals=music_vocals,
+            music_genre=music_genre,
         )
         return cast(list[TextContent], result)

@@ -1,4 +1,4 @@
-async ({action, kind, model, model_token, prompt, url, offset, size, option, duration_seconds, aspect_ratio, thinking_level,
+async ({action, kind, model, model_token, prompt, url, offset, size, option, duration_seconds, aspect_ratio, output_format, thinking_level,
         music_duration, music_vocals, music_genre, music_tokens, reference_required, reference_token}) => {
     const gemini = "https://gemini.google.com";
     if (location.origin !== gemini || window !== window.top) return null;
@@ -95,7 +95,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     const videoSelection = {
         duration: duration_seconds === 15 ? 1 : 0,
         aspect: aspect_ratio === "9:16" ? 1 : 0,
-        format: 0,
+        format: output_format === "gif" ? 1 : 0,
     };
     const videoButtons = key => {
         const labeled = matches('button, [role="button"]', el => {
@@ -205,7 +205,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         const selection = name(buttons[0]).replace(/^[^，,:：]+[，,:：]\s*/, "");
         return videoChoices[key][videoSelection[key]].includes(selection);
     }) && videoButtons("format").length === 1
-        && ["视频", "Video"].includes(name(videoButtons("format")[0]).replace(/^(格式|Format)[，,:：]\s*/i, ""));
+        && videoChoices.format[videoSelection.format].includes(name(videoButtons("format")[0]).replace(/^(格式|Format)[，,:：]\s*/i, ""));
     const thinkingLabels = {low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"]};
     const thinkingChoice = node => {
         const label = name(node).replace(/^(已选中\s+|Selected\s+)/i, "");

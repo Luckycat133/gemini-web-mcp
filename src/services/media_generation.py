@@ -5,14 +5,22 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import inspect
+import mimetypes
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Literal, TypedDict
 
-from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
-from .artifacts import response_chat_id
+from gemini_web_core.constants import LYRIA_4_MODEL, NANO_BANANA_3_MODEL, resolve_media_request
+from gemini_web_core.services import gemini_api_models
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.model_policy import model_policy_scope
+from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
+from .artifacts import detect_image_mime_type, response_chat_id
 
 IN_PROGRESS_CLEANUP_SECONDS = 1800
+ImageOutputFormat = Literal["image", "gif"]
+VideoOutputFormat = Literal["video", "gif"]
+MediaOutputFormat = Literal["image", "video", "gif"]
 MusicDuration = Literal["short", "standard"]
 MusicVocals = Literal["instrumental", "vocals", "auto"]
 MusicGenre = Literal[
@@ -60,17 +68,21 @@ def compose_media_prompt(media_type: str, prompt: str) -> str:
 def video_options_error(
     *, media_type: str, model: str | None, thinking_level: str, duration_seconds: int | None,
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
-    image_path: str | None = None,
+    image_path: str | None = None, output_format: str | None = None,
 ) -> str | None:
     if media_type == "image":
         if duration_seconds is not None:
             return "duration_seconds is only supported for video generation."
         if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16", "1:1", "4:3", "3:4"):
             return "aspect_ratio for images must be one of '16:9', '9:16', '1:1', '4:3', or '3:4'."
+        if output_format is not None and output_format not in ("image", "gif"):
+            return "output_format for images must be 'image' or 'gif'."
         return None
     if media_type != "video":
         if duration_seconds is not None or aspect_ratio is not None:
             return "duration_seconds and aspect_ratio are only supported for video or image generation."
+        if output_format is not None:
+            return "output_format is only supported for image or video generation."
         return None
     if duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)):
         return "Gemini Web duration_seconds must be 10 or 15."
@@ -78,7 +90,157 @@ def video_options_error(
         return "Reference-image video generation only supports duration_seconds=10."
     if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16"):
         return "aspect_ratio for videos must be '16:9' or '9:16'."
+    if output_format is not None and output_format not in ("video", "gif"):
+        return "output_format for videos must be 'video' or 'gif'."
     return None
+
+
+class OfficialApiMediaError(RuntimeError):
+    def __init__(self, message: str, *, code: str = "AUTH_REQUIRED"):
+        super().__init__(message)
+        self.code = code
+
+
+def is_official_api_media_request(model: str | None, media_type: str) -> bool:
+    """Return True only for explicit opt-in official Gemini API image/music models."""
+    if not isinstance(model, str) or not model.strip() or media_type not in {"image", "music"}:
+        return False
+    settings = resolve_media_request(model, media_type)
+    return (
+        (media_type == "image" and settings["request_model"] == NANO_BANANA_3_MODEL)
+        or (media_type == "music" and settings["request_model"] == LYRIA_4_MODEL)
+    )
+
+
+def official_api_media_error(
+    model: str | None, media_type: str, *, api_key: str | None = None,
+) -> str | None:
+    """Require GEMINI_API_KEY before dispatching an explicit opt-in official API model."""
+    if not is_official_api_media_request(model, media_type):
+        return None
+    try:
+        gemini_api_models.gemini_api_key(api_key)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+class _OfficialApiBytesMedia:
+    """Expose official Gemini API bytes to the existing media-storage verifier."""
+
+    def __init__(self, data: bytes, mime_type: str, *, media_type: str, observed_backend: str):
+        self._data = data
+        self.mime_type = mime_type
+        self._media_type = media_type
+        self.observed_backend = observed_backend
+        self.url = ""
+        # Use a non-reusable blob: marker so extract_response_artifacts does not emit
+        # a fake remote URI while _save_generated_media still invokes save(download_type="audio").
+        self.mp3_url = "blob:inline-official-api" if media_type == "music" else ""
+        self.title = None
+
+    async def save(
+        self, *, path: str, filename: str, download_type: str | None = None, **_: Any,
+    ) -> dict[str, str] | str:
+        destination = Path(path) / filename
+        destination.write_bytes(self._data)
+        resolved = str(destination.absolute())
+        if self._media_type == "music":
+            return {download_type or "audio": resolved}
+        return resolved
+
+
+def _load_reference_images(files: list[str] | None) -> list[tuple[bytes, str]]:
+    loaded: list[tuple[bytes, str]] = []
+    for raw_path in files or ():
+        path = Path(raw_path)
+        data = path.read_bytes()
+        mime_type = detect_image_mime_type(path) or mimetypes.guess_type(str(path))[0] or "image/png"
+        loaded.append((data, mime_type))
+    return loaded
+
+
+async def generate_official_api_media_response(
+    *,
+    prompt: str,
+    media_type: str,
+    model: str,
+    aspect_ratio: str | None = None,
+    files: list[str] | None = None,
+    music_duration: MusicDuration | None = None,
+    music_vocals: MusicVocals | None = None,
+    api_key: str | None = None,
+) -> Any:
+    """Dispatch opt-in Gemini API media (Nano Banana 3 / Lyria 4) via GEMINI_API_KEY."""
+    settings = resolve_media_request(model, media_type)
+    request_model = settings["request_model"]
+    if media_type == "image" and request_model == NANO_BANANA_3_MODEL:
+        try:
+            key = gemini_api_models.gemini_api_key(api_key)
+        except ValueError as exc:
+            raise OfficialApiMediaError(str(exc), code="AUTH_REQUIRED") from None
+        reference_images = _load_reference_images(files)
+        payload = await gemini_api_models.call_gemini_image_api(
+            prompt,
+            model=request_model,
+            aspect_ratio=aspect_ratio,
+            reference_images=reference_images or None,
+            api_key=key,
+        )
+        observed = str(payload.get("model") or request_model)
+        images = [
+            _OfficialApiBytesMedia(bytes(raw_bytes), mime_type, media_type="image", observed_backend=observed)
+            for raw_bytes, mime_type in (payload.get("images") or ())
+            if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes
+        ]
+        return SimpleNamespace(
+            metadata=[],
+            candidates=None,
+            chosen=0,
+            rcid="",
+            text=str(payload.get("text") or ""),
+            images=images,
+            videos=[],
+            media=[],
+            observed_backend=observed,
+            _mcp_official_api=True,
+        )
+    if media_type == "music" and request_model == LYRIA_4_MODEL:
+        try:
+            key = gemini_api_models.gemini_api_key(api_key)
+        except ValueError as exc:
+            raise OfficialApiMediaError(str(exc), code="AUTH_REQUIRED") from None
+        duration_seconds = 45 if music_duration == "short" else None
+        instrumental = music_vocals == "instrumental"
+        payload = await gemini_api_models.call_gemini_music_api(
+            prompt,
+            model=request_model,
+            duration_seconds=duration_seconds,
+            instrumental=instrumental,
+            api_key=key,
+        )
+        observed = str(payload.get("model") or request_model)
+        tracks = [
+            _OfficialApiBytesMedia(bytes(raw_bytes), mime_type, media_type="music", observed_backend=observed)
+            for raw_bytes, mime_type in (payload.get("audio") or ())
+            if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes
+        ]
+        return SimpleNamespace(
+            metadata=[],
+            candidates=None,
+            chosen=0,
+            rcid="",
+            text="",
+            images=[],
+            videos=[],
+            media=tracks,
+            observed_backend=observed,
+            _mcp_official_api=True,
+        )
+    raise OfficialApiMediaError(
+        f"Unsupported official Gemini API media model {model!r} for {media_type!r}.",
+        code="CAPABILITY_UNAVAILABLE",
+    )
 
 
 def music_options_error(
@@ -228,6 +390,7 @@ async def generate_media_response(
     media_type: str = "",
     duration_seconds: int | None = None,
     aspect_ratio: str | None = None,
+    output_format: str | None = None,
     music_duration: MusicDuration | None = None,
     music_vocals: MusicVocals | None = None,
     music_genre: MusicGenre | None = None,
@@ -281,16 +444,37 @@ async def generate_media_response(
 
     arguments = {**arguments, "timeout": 0}
     transport = arguments.pop("web_media_transport", None)
+    if output_format is not None and video_options_error(
+        media_type=media_type, model=arguments.get("model"), thinking_level=arguments.get("thinking_level", "standard"),
+        duration_seconds=None, delete_after_seconds=None, output_format=output_format,
+    ):
+        raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if music_options_error(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
     ):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
-    if native_media_enabled(client, media_type, transport):
-        return await generate_native_media_response(
-            client, arguments=arguments, media_type=media_type, observe=observe,
-            duration_seconds=duration_seconds, aspect_ratio=aspect_ratio,
-            **music_option_arguments(music_duration, music_vocals, music_genre),
+    if is_official_api_media_request(arguments.get("model"), media_type):
+        return await generate_official_api_media_response(
+            prompt=str(arguments.get("prompt") or ""),
+            media_type=media_type,
+            model=str(arguments.get("model")),
+            aspect_ratio=aspect_ratio,
+            files=arguments.get("files"),
+            music_duration=music_duration,
+            music_vocals=music_vocals,
         )
+    if native_media_enabled(client, media_type, transport):
+        native_kwargs: dict[str, Any] = {
+            "arguments": arguments,
+            "media_type": media_type,
+            "observe": observe,
+            "duration_seconds": duration_seconds,
+            "aspect_ratio": aspect_ratio,
+            **music_option_arguments(music_duration, music_vocals, music_genre),
+        }
+        if output_format is not None:
+            native_kwargs["output_format"] = output_format
+        return await generate_native_media_response(client, **native_kwargs)
     if music_duration is not None or music_vocals is not None or music_genre is not None:
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
 
@@ -299,7 +483,11 @@ async def generate_media_response(
         if not callable(scope_factory):
             raise VideoModeUnavailable("Dedicated video model unavailable for this client.")
         scope_options: dict[str, Any] = {}
-        for name, value in (("duration_seconds", duration_seconds), ("aspect_ratio", aspect_ratio)):
+        for name, value in (
+            ("duration_seconds", duration_seconds),
+            ("aspect_ratio", aspect_ratio),
+            ("output_format", output_format),
+        ):
             if value is None:
                 continue
             try:
@@ -317,13 +505,12 @@ async def generate_media_response(
             image_params: dict[str, inspect.Parameter] = dict(inspect.signature(image_scope).parameters)
         except (TypeError, ValueError):
             image_params = {}
-        if aspect_ratio is not None and (
-            "aspect_ratio" in image_params
-            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in image_params.values())
-        ):
-            scope = image_scope(client, aspect_ratio=aspect_ratio)
-        else:
-            scope = image_scope(client)
+        has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in image_params.values())
+        image_scope_options: dict[str, Any] = {}
+        for name, value in (("aspect_ratio", aspect_ratio), ("output_format", output_format)):
+            if value is not None and (name in image_params or has_var_kw):
+                image_scope_options[name] = value
+        scope = image_scope(client, **image_scope_options)
     elif media_type == "music" and callable(music_scope := getattr(type(client), "music_generation_scope", None)):
         scope = music_scope(client)
     else:

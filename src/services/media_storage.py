@@ -477,7 +477,11 @@ async def _save_generated_media(
                     container = detect_av_mime_type(path)
                     # AVFoundation chooses parsers partly from the extension;
                     # normalize the container before probing its tracks.
-                    provisional_suffix = ".mp4" if container == "video/mp4" else ".mp3"
+                    provisional_suffix = (
+                        ".mp4" if container == "video/mp4"
+                        else ".wav" if container == "audio/wav"
+                        else ".mp3"
+                    )
                     if container:
                         try:
                             previous_path = Path(path).absolute()
@@ -497,6 +501,8 @@ async def _save_generated_media(
                         failures.append(f"{kind}:track_missing")
                     if container == "audio/mpeg" and "audio" in tracks:
                         mime_type, suffix, artifact_kind = "audio/mpeg", ".mp3", ArtifactKind.AUDIO
+                    elif container == "audio/wav" and "audio" in tracks:
+                        mime_type, suffix, artifact_kind = "audio/wav", ".wav", ArtifactKind.AUDIO
                     elif container == "video/mp4" and "video" in tracks:
                         mime_type, suffix, artifact_kind = "video/mp4", ".mp4", ArtifactKind.VIDEO
                     elif container == "video/mp4" and "audio" in tracks:
