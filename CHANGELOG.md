@@ -9,6 +9,16 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.32] - 2026-12-17
+
+### Fixed
+
+- Align `gemini-web-core>=0.1.14,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.14"`).
+- Harden `auto_approve_task_input` to fail closed on Mac-attached conversations: check `store.is_mac_attached_chat(...)` (failing closed on exceptions), bound `fetch_recent_task_turns(..., limit=20)` with `await_before_deadline(..., timeout=TASK_INPUT_READ_SECONDS)`, fail closed on exceptions or empty history, re-verify `operation_account_matches(record)` after the await, and remove unreachable `ImportError` compatibility shims.
+- Prevent `run_native_research_browser` from reporting `state="started", confirmed=True` on a post-confirm `TimeoutError`; return `state="unverified", error_code="TIMED_OUT"` when confirmation dismissal/progress is not verified, and give late confirmation clicks a bounded post-confirm verification window.
+- Pass an owner-matching `guard` callback to `_save_verified_browser_session_cache` in `_save_cli_browser_session` so slow CLI invocations cannot overwrite a newer account's cache published concurrently by `refresh-cookies`.
+- Remove duplicate shadowed `_call_tool` helper in `tests/test_server_core_tools.py`.
+
 ## [0.25.31] - 2026-12-17
 
 ### Fixed

@@ -1,16 +1,17 @@
 """Idempotent replies to observed Task confirmation cards."""
 
 import asyncio
+from contextlib import suppress
 from dataclasses import replace
 import hashlib
-import os
 import re
 import uuid
 from typing import Any
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperationData
-from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.account_identity import current_account_key, operation_account_matches
 from gemini_web_core.infrastructure.task_confirmation import one_time_browser_option, select_auto_approve_option
+from gemini_web_core.services import web_task_approvals
 from gemini_web_core.services.deadlines import await_before_deadline
 
 TASK_INPUT_INITIALIZE_SECONDS = 60.0
@@ -18,30 +19,12 @@ TASK_INPUT_READ_SECONDS = 60.0
 
 
 def task_auto_approve_enabled() -> bool:
-    try:
-        from gemini_web_core.services.web_task_approvals import web_task_approvals_enabled
-
-        return bool(web_task_approvals_enabled())
-    except ImportError:
-        return (
-            os.environ.get("GEMINI_TASK_AUTO_APPROVE", "true").strip().lower() not in {"false", "0", "no", "off"}
-            and os.environ.get("GEMINI_TASK_WEB_APPROVALS", "true").strip().lower() not in {"false", "0", "no", "off"}
-        )
+    return bool(web_task_approvals.web_task_approvals_enabled())
 
 
 def _has_mac_device_bridge(payload: Any) -> bool:
     """Return True when turn metadata indicates Mac Gemini.app or a bound local device bridge."""
-    try:
-        from gemini_web_core.services.web_task_approvals import _turn_has_mac_device_bridge
-
-        return bool(_turn_has_mac_device_bridge(payload))
-    except ImportError:
-        if not isinstance(payload, dict):
-            return False
-        bound = payload.get("bound_device")
-        if isinstance(bound, (list, tuple)) and any(isinstance(item, str) and item.strip() for item in bound):
-            return True
-        return payload.get("client_origin") == 41
+    return bool(web_task_approvals._turn_has_mac_device_bridge(payload))
 
 
 def input_handle(record: Any) -> str:
@@ -115,14 +98,31 @@ async def auto_approve_task_input(
                 record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id)
             or not operation_account_matches(record)):
         return
-    if client is not None and record.upstream_chat_id:
+    account_key = getattr(record, "account_key", None) or current_account_key()
+    if store is not None and record.upstream_chat_id:
         try:
-            from gemini_web_core.services.web_context_transport import fetch_recent_task_turns
-
-            recent_turns = await fetch_recent_task_turns(client, record.upstream_chat_id, limit=6)
+            if store.is_mac_attached_chat(account_key, record.upstream_chat_id):
+                return
         except Exception:
-            recent_turns = []
+            return
+    if client is not None and record.upstream_chat_id:
+        from gemini_web_core.services.web_context_transport import fetch_recent_task_turns
+
+        try:
+            recent_turns = await await_before_deadline(
+                fetch_recent_task_turns(client, record.upstream_chat_id, limit=20),
+                timeout=TASK_INPUT_READ_SECONDS,
+            )
+        except Exception:
+            return
+        if not recent_turns:
+            return
         if any(_has_mac_device_bridge(recent) for recent in recent_turns):
+            if store is not None and account_key:
+                with suppress(Exception):
+                    store.mark_mac_attached_chat(account_key, record.upstream_chat_id)
+            return
+        if not operation_account_matches(record) or not task_auto_approve_enabled():
             return
     allow = select_auto_approve_option(turn) or one_time_browser_option(turn)
     if allow is None:

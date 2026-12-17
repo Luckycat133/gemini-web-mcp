@@ -23,6 +23,9 @@ _CDP_TIMEOUT = 12
 _NAVIGATION_TIMEOUT = 60
 _UI_TIMEOUT = 45
 _POST_SEND_TIMEOUT = 180.0
+_POST_CONFIRM_TIMEOUT = 30.0
+_CONFIRM_PROGRESS_SETTLE_SECONDS = 5.0
+_CONFIRM_DISMISS_SETTLE_SECONDS = 8.0
 _TOOLS_MENU_OPEN_TIMEOUT = 8.0
 _MODEL_MENU_OPEN_TIMEOUT = 2.0
 _POLL_INTERVAL = 0.4
@@ -328,7 +331,8 @@ async def run_native_research_browser(
             submitted = True
             await composer.click(send_point)
 
-            async with asyncio.timeout(_resolve_post_send_timeout(post_send_timeout)):
+            post_send_budget = _resolve_post_send_timeout(post_send_timeout)
+            async with asyncio.timeout(post_send_budget) as post_send_deadline:
                 while True:
                     path = _gemini_path(await composer.url())
                     match = _CHAT_PATH.fullmatch(path or "")
@@ -348,6 +352,15 @@ async def run_native_research_browser(
                     if isinstance(status, dict):
                         if isinstance(status.get("plan_title"), str) and status["plan_title"].strip():
                             observed_title = status["plan_title"].strip()
+                        if isinstance(status.get("refusal"), str) and status["refusal"]:
+                            return NativeResearchObservation(
+                                state="rejected",
+                                chat_id=observed_cid,
+                                submitted=submitted,
+                                confirmed=confirm_clicked,
+                                error_code="UPSTREAM_REJECTED",
+                                error_message=status["refusal"],
+                            )
                         confirm_btn = status.get("confirm_button")
                         if observed_cid and confirm_btn and not confirm_clicked:
                             if claim_confirmation is not None and not claim_confirmation(observed_cid):
@@ -361,12 +374,15 @@ async def run_native_research_browser(
                             await composer.click(confirm_btn)
                             confirm_clicked = True
                             confirm_clicked_at = asyncio.get_running_loop().time()
+                            post_send_deadline.reschedule(
+                                confirm_clicked_at + min(_POST_CONFIRM_TIMEOUT, post_send_budget)
+                            )
                             await asyncio.sleep(_POLL_INTERVAL)
                             continue
                         if confirm_clicked and confirm_clicked_at is not None:
                             since_confirm = asyncio.get_running_loop().time() - confirm_clicked_at
-                            if (status.get("progress") and since_confirm >= 5.0) or (
-                                not status.get("confirm_present") and since_confirm >= 8.0
+                            if (status.get("progress") and since_confirm >= _CONFIRM_PROGRESS_SETTLE_SECONDS) or (
+                                not status.get("confirm_present") and since_confirm >= _CONFIRM_DISMISS_SETTLE_SECONDS
                             ):
                                 return NativeResearchObservation(
                                     state="started",
@@ -383,25 +399,8 @@ async def run_native_research_browser(
                                 submitted=True,
                                 confirmed=True,
                             )
-                        if isinstance(status.get("refusal"), str) and status["refusal"]:
-                            return NativeResearchObservation(
-                                state="rejected",
-                                chat_id=observed_cid,
-                                submitted=submitted,
-                                confirmed=confirm_clicked,
-                                error_code="UPSTREAM_REJECTED",
-                                error_message=status["refusal"],
-                            )
                     await asyncio.sleep(_POLL_INTERVAL)
     except TimeoutError:
-        if confirm_clicked and observed_cid:
-            return NativeResearchObservation(
-                state="started",
-                chat_id=observed_cid,
-                title=observed_title,
-                submitted=submitted,
-                confirmed=True,
-            )
         return NativeResearchObservation(
             state="unverified",
             chat_id=observed_cid,

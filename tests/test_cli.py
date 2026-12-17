@@ -191,6 +191,33 @@ def test_cli_browser_session_delegates_to_core_atomic_cache(monkeypatch, tmp_pat
     assert os.environ["GEMINI_PSIDTS"] == "psidts-atomic"
 
 
+def test_save_cli_browser_session_does_not_overwrite_newer_account_cache(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from gemini_web_core import client_manager, cookie_manager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    monkeypatch.delenv("GEMINI_WEB_CLI_NO_CONFIG", raising=False)
+    monkeypatch.delenv("GEMINI_PSID", raising=False)
+    monkeypatch.setenv("GEMINI_BROWSER_COOKIE_PROFILE", "Default")
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+
+    newer_cookies = {"__Secure-1PSID": "psid-newer", "__Secure-1PSIDTS": "ts-newer"}
+    assert client_manager._save_verified_browser_session_cache(newer_cookies, "browser_stdin:Default") is True
+    original_bytes = cache_file.read_bytes()
+
+    stale_cookie = SimpleNamespace(
+        psid="psid-stale",
+        psidts="ts-stale",
+        source="browser_chrome:Default",
+        extra_cookies={"__Secure-1PSID": "psid-stale", "__Secure-1PSIDTS": "ts-stale"},
+    )
+    monkeypatch.setattr(cookie_manager, "get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: stale_cookie))
+
+    cli._save_cli_browser_session()
+    assert cache_file.read_bytes() == original_bytes
+    assert json.loads(cache_file.read_text(encoding="utf-8"))["cookies"] == newer_cookies
+
+
 def test_run_cli_dispatches_serve_approve_tasks_and_refresh_cookies(monkeypatch, capsys):
     import io
 

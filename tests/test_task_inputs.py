@@ -402,3 +402,102 @@ def test_task_input_dispatch_uses_run_launch_detached_worker(waiting, monkeypatc
     )
     assert res.ok
     assert len(called) == 1 and called[0]["kind"] == "task_input"
+
+
+@pytest.mark.parametrize("mode", ["known_mac", "store_error"])
+def test_auto_approve_task_input_fails_closed_on_store_mac_attached_check(monkeypatch, mode):
+    from gemini_web_core.services import web_context_transport as core_wct
+
+    record = SimpleNamespace(
+        account_key="acct-key",
+        upstream_chat_id="c_task",
+        upstream_response_id="r_card",
+        upstream_candidate_id="rc_card",
+    )
+    turn = _choice_turn(label="Allow once")
+    dispatch = AsyncMock()
+    recent_mock = AsyncMock(return_value=[{"chat_id": "c_task"}])
+    monkeypatch.setattr(task_inputs, "operation_account_matches", lambda _: True)
+    monkeypatch.setattr(task_inputs, "input_handle", lambda _: "handle")
+    monkeypatch.setattr(task_inputs, "_dispatch_task_input", dispatch)
+    monkeypatch.setattr(core_wct, "fetch_recent_task_turns", recent_mock)
+
+    if mode == "known_mac":
+        fake_store = SimpleNamespace(is_mac_attached_chat=lambda _acct, _cid: True)
+    else:
+        def _boom(_acct, _cid):
+            raise RuntimeError("sqlite locked")
+        fake_store = SimpleNamespace(is_mac_attached_chat=_boom)
+
+    asyncio.run(
+        task_inputs.auto_approve_task_input(
+            fake_store, record, turn, worker_token="test", client=SimpleNamespace(),
+        )
+    )
+    dispatch.assert_not_awaited()
+    recent_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scenario", ["exception", "empty", "timeout", "account_mismatch"])
+def test_auto_approve_task_input_fails_closed_on_history_or_account_failures(monkeypatch, scenario):
+    from gemini_web_core.services import web_context_transport as core_wct
+
+    record = SimpleNamespace(
+        account_key="acct-key",
+        upstream_chat_id="c_task",
+        upstream_response_id="r_card",
+        upstream_candidate_id="rc_card",
+    )
+    turn = _choice_turn(label="Allow once")
+    dispatch = AsyncMock()
+    account_ok = {"value": True}
+    monkeypatch.setattr(task_inputs, "operation_account_matches", lambda _: account_ok["value"])
+    monkeypatch.setattr(task_inputs, "input_handle", lambda _: "handle")
+    monkeypatch.setattr(task_inputs, "_dispatch_task_input", dispatch)
+    fake_store = SimpleNamespace(is_mac_attached_chat=lambda _acct, _cid: False)
+
+    if scenario == "exception":
+        monkeypatch.setattr(core_wct, "fetch_recent_task_turns", AsyncMock(side_effect=RuntimeError("network down")))
+    elif scenario == "empty":
+        monkeypatch.setattr(core_wct, "fetch_recent_task_turns", AsyncMock(return_value=[]))
+    elif scenario == "timeout":
+        async def _hang(*_args, **_kwargs):
+            await asyncio.Event().wait()
+        monkeypatch.setattr(task_inputs, "TASK_INPUT_READ_SECONDS", 0.01)
+        monkeypatch.setattr(core_wct, "fetch_recent_task_turns", _hang)
+    else:
+        async def _switch_account(*_args, **_kwargs):
+            account_ok["value"] = False
+            return [{"chat_id": "c_task"}]
+        monkeypatch.setattr(core_wct, "fetch_recent_task_turns", _switch_account)
+
+    asyncio.run(
+        task_inputs.auto_approve_task_input(
+            fake_store, record, turn, worker_token="test", client=SimpleNamespace(),
+        )
+    )
+    dispatch.assert_not_awaited()
+
+
+def test_auto_approve_task_input_dispatches_verified_web_chat_with_limit_20(monkeypatch):
+    from gemini_web_core.services import web_context_transport as core_wct
+
+    record = SimpleNamespace(
+        account_key="acct-key",
+        upstream_chat_id="c_task",
+        upstream_response_id="r_card",
+        upstream_candidate_id="rc_card",
+    )
+    turn = _choice_turn(label="Allow once")
+    dispatch = AsyncMock()
+    recent_mock = AsyncMock(return_value=[{"chat_id": "c_task", "client_origin": 1}])
+    client = SimpleNamespace()
+    fake_store = SimpleNamespace(is_mac_attached_chat=lambda _acct, _cid: False)
+    monkeypatch.setattr(task_inputs, "operation_account_matches", lambda _: True)
+    monkeypatch.setattr(task_inputs, "input_handle", lambda _: "handle")
+    monkeypatch.setattr(task_inputs, "_dispatch_task_input", dispatch)
+    monkeypatch.setattr(core_wct, "fetch_recent_task_turns", recent_mock)
+
+    asyncio.run(task_inputs.auto_approve_task_input(fake_store, record, turn, worker_token="test", client=client))
+    recent_mock.assert_awaited_once_with(client, "c_task", limit=20)
+    dispatch.assert_awaited_once()

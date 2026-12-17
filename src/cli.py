@@ -112,10 +112,14 @@ def _save_cli_browser_session() -> None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
         return
     try:
-        from gemini_web_core.client_manager import _save_verified_browser_session_cache
+        from gemini_web_core.client_manager import (
+            _load_verified_browser_session_cache,
+            _save_verified_browser_session_cache,
+        )
         from gemini_web_core.cookie_manager import get_cookie_manager
 
-        cookie_data = get_cookie_manager().get_cookie()
+        manager = get_cookie_manager()
+        cookie_data = manager.get_cookie()
     except Exception:
         return
     if not cookie_data or not getattr(cookie_data, "psid", None):
@@ -131,7 +135,16 @@ def _save_cli_browser_session() -> None:
     cookies.setdefault("__Secure-1PSID", str(cookie_data.psid))
     if getattr(cookie_data, "psidts", None):
         cookies.setdefault("__Secure-1PSIDTS", str(cookie_data.psidts))
-    _save_verified_browser_session_cache(cookies, source)
+    bound_psid = cookies["__Secure-1PSID"]
+
+    def owner_current() -> bool:
+        environment_psid = os.environ.get("GEMINI_PSID", "")
+        current_psid = getattr(manager.get_cookie(), "psid", "")
+        current_cache = _load_verified_browser_session_cache(allow_stale=True)
+        cache_psid = current_cache[0].get("__Secure-1PSID", "") if current_cache else ""
+        return all(not value or value == bound_psid for value in (environment_psid, current_psid, cache_psid))
+
+    _save_verified_browser_session_cache(cookies, source, guard=owner_current)
 
 
 def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str], Any]:

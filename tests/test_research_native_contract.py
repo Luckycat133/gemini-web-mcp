@@ -632,3 +632,153 @@ def test_native_research_browser_post_send_loop_times_out_cleanly(monkeypatch):
     assert nrb._resolve_post_send_timeout(None) == 42.5
     monkeypatch.setenv("GEMINI_NATIVE_RESEARCH_POST_SEND_TIMEOUT_SECONDS", "invalid")
     assert nrb._resolve_post_send_timeout(None) == 180.0
+
+
+def test_native_research_browser_timeout_after_confirm_click_returns_unverified(monkeypatch):
+    from contextlib import asynccontextmanager
+    from src.infrastructure import native_research_browser as nrb
+
+    @asynccontextmanager
+    async def fake_open_browser(_exe, *, stealth=True):
+        yield SimpleNamespace()
+
+    class StalledAfterConfirmComposer:
+        def __init__(self, *_args, **_kwargs):
+            self.clicks = []
+            self.status_calls = 0
+
+        def require_account(self):
+            return None
+
+        async def navigate(self, _cookies):
+            return None
+
+        async def select_deep_research_tool(self):
+            return None
+
+        async def configure_model_and_thinking(self):
+            return "tok"
+
+        async def wait(self, _action, **_kwargs):
+            return {"x": 10, "y": 10}
+
+        async def click(self, point):
+            self.clicks.append(point)
+
+        async def call(self, _method, _params=None, **_kwargs):
+            return {}
+
+        async def url(self):
+            return "https://gemini.google.com/app/0123456789abcdef"
+
+        async def evaluate(self, action, **_kwargs):
+            if action == "status":
+                self.status_calls += 1
+                if self.status_calls == 1:
+                    return {
+                        "plan_title": "Stalled Confirm Plan",
+                        "confirm_button": {"x": 20, "y": 20},
+                        "confirm_present": True,
+                    }
+                return {
+                    "plan_title": "Stalled Confirm Plan",
+                    "confirm_present": True,
+                    "progress": False,
+                }
+            return None
+
+    monkeypatch.setattr(nrb, "_chrome_executable", lambda: "/usr/bin/true")
+    monkeypatch.setattr(nrb, "_open_browser", fake_open_browser)
+    monkeypatch.setattr(nrb, "_ResearchComposer", StalledAfterConfirmComposer)
+    monkeypatch.setattr(nrb, "_POLL_INTERVAL", 0.01)
+
+    obs = asyncio.run(
+        nrb.run_native_research_browser(
+            "Confirm stalls query",
+            "pro",
+            {"__Secure-1PSID": "synthetic"},
+            account_matches=lambda: True,
+            post_send_timeout=0.05,
+        )
+    )
+    assert obs.state == "unverified"
+    assert obs.error_code == "TIMED_OUT"
+    assert obs.submitted is True
+    assert obs.confirmed is True
+    assert obs.chat_id == "c_0123456789abcdef"
+    assert obs.title == "Stalled Confirm Plan"
+
+
+def test_native_research_browser_late_confirm_gets_bounded_verification_window(monkeypatch):
+    from contextlib import asynccontextmanager
+    from src.infrastructure import native_research_browser as nrb
+
+    @asynccontextmanager
+    async def fake_open_browser(_exe, *, stealth=True):
+        yield SimpleNamespace()
+
+    class LateConfirmComposer:
+        def __init__(self, *_args, **_kwargs):
+            self.started_at = asyncio.get_running_loop().time()
+            self.confirmed = False
+
+        def require_account(self):
+            return None
+
+        async def navigate(self, _cookies):
+            return None
+
+        async def select_deep_research_tool(self):
+            return None
+
+        async def configure_model_and_thinking(self):
+            return "tok"
+
+        async def wait(self, _action, **_kwargs):
+            return {"x": 10, "y": 10}
+
+        async def click(self, point):
+            if point == {"x": 30, "y": 30}:
+                self.confirmed = True
+
+        async def call(self, _method, _params=None, **_kwargs):
+            return {}
+
+        async def url(self):
+            return "https://gemini.google.com/app/0123456789abcdef"
+
+        async def evaluate(self, action, **_kwargs):
+            if action != "status":
+                return None
+            elapsed = asyncio.get_running_loop().time() - self.started_at
+            if not self.confirmed:
+                if elapsed >= 0.04:
+                    return {
+                        "plan_title": "Late Plan",
+                        "confirm_button": {"x": 30, "y": 30},
+                        "confirm_present": True,
+                    }
+                return {"plan_title": "Late Plan", "confirm_present": False}
+            return {"plan_title": "Late Plan", "confirm_present": False, "progress": True}
+
+    monkeypatch.setattr(nrb, "_chrome_executable", lambda: "/usr/bin/true")
+    monkeypatch.setattr(nrb, "_open_browser", fake_open_browser)
+    monkeypatch.setattr(nrb, "_ResearchComposer", LateConfirmComposer)
+    monkeypatch.setattr(nrb, "_POLL_INTERVAL", 0.005)
+    monkeypatch.setattr(nrb, "_CONFIRM_PROGRESS_SETTLE_SECONDS", 0.03)
+
+    obs = asyncio.run(
+        nrb.run_native_research_browser(
+            "Late confirm query",
+            "pro",
+            {"__Secure-1PSID": "synthetic"},
+            account_matches=lambda: True,
+            post_send_timeout=0.06,
+        )
+    )
+    assert obs.state == "started"
+    assert obs.submitted is True
+    assert obs.confirmed is True
+    assert obs.error_code is None
+    assert obs.chat_id == "c_0123456789abcdef"
+    assert obs.title == "Late Plan"
