@@ -71,7 +71,7 @@ _SKILL_VERSION = re.compile(
     re.MULTILINE,
 )
 _CHANGELOG_PATH = Path("docs/changelog.md")
-_CHANGELOG_SECTION_HEADING = re.compile(r"##[ \t]+(?P<title>\S.*?)[ \t]*")
+_CHANGELOG_SECTION_HEADING = re.compile(r"[ ]{0,3}##[ \t]+(?P<title>\S.*?)(?:[ \t]+#+)?[ \t]*")
 _CHANGELOG_RELEASE_HEADING = re.compile(
     rf"\[(?P<version>{_STABLE_SEMVER.pattern})\] - (?P<date>[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
 )
