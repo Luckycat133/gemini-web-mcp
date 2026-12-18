@@ -76,8 +76,7 @@ from .services.music_recovery import fetch_music_media_from_chat, music_response
 from .services.media_generation import (
     MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
-    is_official_api_media_request, music_option_arguments, music_options_error,
-    official_api_media_error, video_options_error,
+    music_option_arguments, music_options_error, video_options_error,
 )
 from .services.native_media_generation import native_media_enabled
 from .services.native_media_inline import submit_and_wait_native_media
@@ -1190,13 +1189,6 @@ async def create(
     )
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
-    if api_key_err := official_api_media_error(model, media_type):
-        failure: DomainResult[Any] = DomainResult.failure(
-            DomainErrorCode.AUTH_REQUIRED,
-            api_key_err,
-            verification_status="api_key_required_before_dispatch",
-        )
-        return domain_text(failure, domain_failure_text(failure), use_result_data=True)
     request_model: str | None = None
     effective_backend: str | None = None
     input_artifacts: tuple[Artifact, ...] = ()
@@ -1229,9 +1221,8 @@ async def create(
             return domain_text(submission, "Media task submitted." if submission.ok else "Media task submission failed.",
                                use_result_data=True)
 
-        official_api = is_official_api_media_request(model, media_type)
-        client = None if official_api else get_gemini_client()
-        if not official_api and native_media_enabled(client, media_type):
+        client = get_gemini_client()
+        if native_media_enabled(client, media_type):
             waited = await submit_and_wait_native_media(request, operation="create")
             inline_data = waited.data
             summary = (f"Media operation {inline_data.operation_id}: {inline_data.state.value}."
@@ -1239,16 +1230,15 @@ async def create(
             text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
             content = domain_text(waited, text, use_result_data=True)
             return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-        if not official_api:
-            await initialize_client()
-            await cleanup_due_remote_chats(client)
+        await initialize_client()
+        await cleanup_due_remote_chats(client)
 
         model = _normalize_model(model)
         media_request = resolve_media_request(model, media_type, thinking_level)
         request_model = media_request["request_model"]
         effective_backend = media_request["backend_label"]
 
-        media_prompt = prompt if official_api else compose_media_prompt(media_type, prompt)
+        media_prompt = compose_media_prompt(media_type, prompt)
         files = [safe_image_path] if safe_image_path else None
         input_artifacts = _skill_input_artifacts(safe_image_path, requested_model, request_model, effective_backend)
 
