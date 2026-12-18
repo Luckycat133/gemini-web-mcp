@@ -24,9 +24,7 @@ from gemini_web_core.infrastructure.account_identity import (
 from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore, RETENTION_SECONDS
 from ..tools.utils import validate_image_paths
 from .media_cleanup import reconcile_owned_media_cleanup
-from .media_generation import (
-    is_official_api_media_request, music_options_error, official_api_media_error, video_options_error,
-)
+from .media_generation import music_options_error, video_options_error
 from .media_inputs import MediaSourceUnavailable, image_workflow_options_error, resolve_saved_image, verify_source_image
 from .media_storage import _valid_media_filename
 
@@ -173,16 +171,8 @@ async def submit_media(request: dict[str, Any], *, operation: str,
     )
     if invalid:
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, invalid)
-    official_api = is_official_api_media_request(model, media_type)
-    if api_key_err := official_api_media_error(model, media_type):
-        return DomainResult.failure(
-            DomainErrorCode.AUTH_REQUIRED,
-            api_key_err,
-            verification_status="api_key_required_before_dispatch",
-        )
-    if (not official_api
-            and (request.get("music_duration") is not None or request.get("music_vocals") is not None
-                 or request.get("music_genre") is not None)
+    if ((request.get("music_duration") is not None or request.get("music_vocals") is not None
+            or request.get("music_genre") is not None)
             and request.get("web_media_transport", os.environ.get("GEMINI_WEB_MEDIA_TRANSPORT")) == "sdk"):
         return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                                     "Explicit music options require the native Gemini Web composer.")
@@ -199,7 +189,7 @@ async def submit_media(request: dict[str, Any], *, operation: str,
     if settings["effective_alias"] == "flash-lite" and (source_operation_id or len(image_paths or ()) > 1):
         return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                                     "Use Flash for multiple image references or editing a previous result.")
-    if not official_api and not current_account_key():
+    if not current_account_key():
         from gemini_web_core.client_manager import ClientAuthenticationRequired, ClientRateLimited
         from gemini_web_core.client_wrapper import ensure_web_cookie
 

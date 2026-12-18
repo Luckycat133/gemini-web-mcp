@@ -28,8 +28,7 @@ from ..services.music_recovery import (
 from ..services.media_generation import (
     MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
-    is_official_api_media_request, music_option_arguments,
-    music_options_error, official_api_media_error, video_options_error,
+    music_option_arguments, music_options_error, video_options_error,
 )
 from ..services.native_media_generation import native_media_enabled
 from ..services.native_media_inline import submit_and_wait_native_media
@@ -397,16 +396,6 @@ def register_media_tools(mcp: MCPServer):
         )
         if invalid:
             return _invalid_media_argument(invalid)
-        if api_key_err := official_api_media_error(model, media_type):
-            return domain_text(
-                DomainResult.failure(
-                    DomainErrorCode.AUTH_REQUIRED,
-                    api_key_err,
-                    verification_status="api_key_required_before_dispatch",
-                ),
-                f"❌ {api_key_err}",
-                use_result_data=True,
-            )
         valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
         if not valid_image:
             return _invalid_image_response(image_error)
@@ -455,10 +444,9 @@ def register_media_tools(mcp: MCPServer):
             media_request["backend_label"],
         )
         progress = MediaGenerationProgress()
-        official_api = is_official_api_media_request(model, media_type)
         try:
-            client = None if official_api else get_gemini_client()
-            if not official_api and native_media_enabled(client, media_type):
+            client = get_gemini_client()
+            if native_media_enabled(client, media_type):
                 waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
                 inline_data = waited.data
                 summary = (f"媒体任务 {inline_data.operation_id}，状态 {inline_data.state.value}。"
@@ -466,12 +454,11 @@ def register_media_tools(mcp: MCPServer):
                 text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
                 content = domain_text(waited, text, use_result_data=True)
                 return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-            if not official_api:
-                await initialize_client()
-                await cleanup_due_remote_chats(client)
+            await initialize_client()
+            await cleanup_due_remote_chats(client)
             media_kwargs: dict[str, object] = {
                 "arguments": dict(
-                    prompt=job.prompt if official_api else _generation_prompt(job),
+                    prompt=_generation_prompt(job),
                     files=job.files,
                     model=job.request_model,
                     thinking_level=thinking_level,

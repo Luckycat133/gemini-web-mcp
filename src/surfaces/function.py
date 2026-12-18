@@ -24,7 +24,7 @@ from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
     ImageOutputFormat, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
-    music_option_arguments, music_options_error, official_api_media_error, video_options_error,
+    music_option_arguments, music_options_error, video_options_error,
 )
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
 from ..services.media_inputs import image_workflow_options_error
@@ -98,13 +98,6 @@ async def _submit(
     )
     if invalid:
         return _invalid_media(invalid)
-    if api_key_err := official_api_media_error(model, media_type):
-        auth_failure: DomainResult[Any] = DomainResult.failure(
-            DomainErrorCode.AUTH_REQUIRED,
-            api_key_err,
-            verification_status="api_key_required_before_dispatch",
-        )
-        return domain_text(auth_failure, domain_failure_text(auth_failure), use_result_data=True)
     if edit and not (image_path or image_paths or source_operation_id):
         return _invalid_media("Editing requires an image_path, image_paths, or source_operation_id.")
     valid, safe_path, message = validate_optional_image_path(image_path)
@@ -266,7 +259,7 @@ async def gemini_generate_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro) or opt-in Gemini API (gemini-nano-banana-3).
+    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro).
 
     Accepts optional ordered reference image_paths, aspect_ratio (16:9, 9:16,
     1:1, 4:3, 3:4), and output_format ("image" or "gif"). Defaults to 4 Hydrogen

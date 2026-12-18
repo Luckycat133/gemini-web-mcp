@@ -9,6 +9,16 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.34] - 2026-12-18
+
+### Removed
+
+- Remove all official Gemini API (`generativelanguage.googleapis.com` / `gemini_api_models`) additions introduced in `0.25.33`, including `gemini-nano-banana-3` / `lyria-4` routing, `OfficialApiMediaError` / `is_official_api_media_request` / `official_api_media_error` / `generate_official_api_media_response`, and the "Official Gemini API Models" section in `gemini_list_models`, keeping `gemini-web-mcp` focused on reverse-engineered Gemini Web features (Web GIF `output_format`, `music_genre` parity, `auto` Deep Research resolution, and Web model listing with the retired `argon` → `carbon` note).
+
+### Changed
+
+- Align `gemini-web-core>=0.1.16,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.16"`).
+
 ## [0.25.33] - 2026-12-17
 
 ### Added

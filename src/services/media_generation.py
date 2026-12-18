@@ -5,17 +5,12 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import inspect
-import mimetypes
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Literal, TypedDict
 
-from gemini_web_core.constants import LYRIA_4_MODEL, NANO_BANANA_3_MODEL, resolve_media_request
-from gemini_web_core.services import gemini_api_models
+from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
+from .artifacts import response_chat_id
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.model_policy import model_policy_scope
-from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
-from .artifacts import detect_image_mime_type, response_chat_id
 
 IN_PROGRESS_CLEANUP_SECONDS = 1800
 ImageOutputFormat = Literal["image", "gif"]
@@ -93,154 +88,6 @@ def video_options_error(
     if output_format is not None and output_format not in ("video", "gif"):
         return "output_format for videos must be 'video' or 'gif'."
     return None
-
-
-class OfficialApiMediaError(RuntimeError):
-    def __init__(self, message: str, *, code: str = "AUTH_REQUIRED"):
-        super().__init__(message)
-        self.code = code
-
-
-def is_official_api_media_request(model: str | None, media_type: str) -> bool:
-    """Return True only for explicit opt-in official Gemini API image/music models."""
-    if not isinstance(model, str) or not model.strip() or media_type not in {"image", "music"}:
-        return False
-    settings = resolve_media_request(model, media_type)
-    return (
-        (media_type == "image" and settings["request_model"] == NANO_BANANA_3_MODEL)
-        or (media_type == "music" and settings["request_model"] == LYRIA_4_MODEL)
-    )
-
-
-def official_api_media_error(
-    model: str | None, media_type: str, *, api_key: str | None = None,
-) -> str | None:
-    """Require GEMINI_API_KEY before dispatching an explicit opt-in official API model."""
-    if not is_official_api_media_request(model, media_type):
-        return None
-    try:
-        gemini_api_models.gemini_api_key(api_key)
-    except ValueError as exc:
-        return str(exc)
-    return None
-
-
-class _OfficialApiBytesMedia:
-    """Expose official Gemini API bytes to the existing media-storage verifier."""
-
-    def __init__(self, data: bytes, mime_type: str, *, media_type: str, observed_backend: str):
-        self._data = data
-        self.mime_type = mime_type
-        self._media_type = media_type
-        self.observed_backend = observed_backend
-        self.url = ""
-        # Use a non-reusable blob: marker so extract_response_artifacts does not emit
-        # a fake remote URI while _save_generated_media still invokes save(download_type="audio").
-        self.mp3_url = "blob:inline-official-api" if media_type == "music" else ""
-        self.title = None
-
-    async def save(
-        self, *, path: str, filename: str, download_type: str | None = None, **_: Any,
-    ) -> dict[str, str] | str:
-        destination = Path(path) / filename
-        destination.write_bytes(self._data)
-        resolved = str(destination.absolute())
-        if self._media_type == "music":
-            return {download_type or "audio": resolved}
-        return resolved
-
-
-def _load_reference_images(files: list[str] | None) -> list[tuple[bytes, str]]:
-    loaded: list[tuple[bytes, str]] = []
-    for raw_path in files or ():
-        path = Path(raw_path)
-        data = path.read_bytes()
-        mime_type = detect_image_mime_type(path) or mimetypes.guess_type(str(path))[0] or "image/png"
-        loaded.append((data, mime_type))
-    return loaded
-
-
-async def generate_official_api_media_response(
-    *,
-    prompt: str,
-    media_type: str,
-    model: str,
-    aspect_ratio: str | None = None,
-    files: list[str] | None = None,
-    music_duration: MusicDuration | None = None,
-    music_vocals: MusicVocals | None = None,
-    api_key: str | None = None,
-) -> Any:
-    """Dispatch opt-in Gemini API media (Nano Banana 3 / Lyria 4) via GEMINI_API_KEY."""
-    settings = resolve_media_request(model, media_type)
-    request_model = settings["request_model"]
-    if media_type == "image" and request_model == NANO_BANANA_3_MODEL:
-        try:
-            key = gemini_api_models.gemini_api_key(api_key)
-        except ValueError as exc:
-            raise OfficialApiMediaError(str(exc), code="AUTH_REQUIRED") from None
-        reference_images = _load_reference_images(files)
-        payload = await gemini_api_models.call_gemini_image_api(
-            prompt,
-            model=request_model,
-            aspect_ratio=aspect_ratio,
-            reference_images=reference_images or None,
-            api_key=key,
-        )
-        observed = str(payload.get("model") or request_model)
-        images = [
-            _OfficialApiBytesMedia(bytes(raw_bytes), mime_type, media_type="image", observed_backend=observed)
-            for raw_bytes, mime_type in (payload.get("images") or ())
-            if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes
-        ]
-        return SimpleNamespace(
-            metadata=[],
-            candidates=None,
-            chosen=0,
-            rcid="",
-            text=str(payload.get("text") or ""),
-            images=images,
-            videos=[],
-            media=[],
-            observed_backend=observed,
-            _mcp_official_api=True,
-        )
-    if media_type == "music" and request_model == LYRIA_4_MODEL:
-        try:
-            key = gemini_api_models.gemini_api_key(api_key)
-        except ValueError as exc:
-            raise OfficialApiMediaError(str(exc), code="AUTH_REQUIRED") from None
-        duration_seconds = 45 if music_duration == "short" else None
-        instrumental = music_vocals == "instrumental"
-        payload = await gemini_api_models.call_gemini_music_api(
-            prompt,
-            model=request_model,
-            duration_seconds=duration_seconds,
-            instrumental=instrumental,
-            api_key=key,
-        )
-        observed = str(payload.get("model") or request_model)
-        tracks = [
-            _OfficialApiBytesMedia(bytes(raw_bytes), mime_type, media_type="music", observed_backend=observed)
-            for raw_bytes, mime_type in (payload.get("audio") or ())
-            if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes
-        ]
-        return SimpleNamespace(
-            metadata=[],
-            candidates=None,
-            chosen=0,
-            rcid="",
-            text="",
-            images=[],
-            videos=[],
-            media=tracks,
-            observed_backend=observed,
-            _mcp_official_api=True,
-        )
-    raise OfficialApiMediaError(
-        f"Unsupported official Gemini API media model {model!r} for {media_type!r}.",
-        code="CAPABILITY_UNAVAILABLE",
-    )
 
 
 def music_options_error(
@@ -453,16 +300,6 @@ async def generate_media_response(
         media_type=media_type, music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
     ):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
-    if is_official_api_media_request(arguments.get("model"), media_type):
-        return await generate_official_api_media_response(
-            prompt=str(arguments.get("prompt") or ""),
-            media_type=media_type,
-            model=str(arguments.get("model")),
-            aspect_ratio=aspect_ratio,
-            files=arguments.get("files"),
-            music_duration=music_duration,
-            music_vocals=music_vocals,
-        )
     if native_media_enabled(client, media_type, transport):
         native_kwargs: dict[str, Any] = {
             "arguments": arguments,

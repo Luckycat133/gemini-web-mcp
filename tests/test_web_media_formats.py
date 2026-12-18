@@ -1,53 +1,28 @@
-"""Tests for Dec 2026 web media output_format, music_genre parity, API model listing, and opt-in API media routing."""
+"""Tests for Web media output_format, music_genre parity, Web model listing, and auto Deep Research resolution."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-import io
-from pathlib import Path
-import struct
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
-import wave
+from unittest.mock import AsyncMock
 
 from mcp import Client
-from PIL import Image
 import pytest
 
-from gemini_web_core.infrastructure.operation_store import OperationStore
-from gemini_web_core.services import gemini_api_models
 from src import skill_server
 from src.adapters import MCPServer
-from src.domain import ArtifactKind, ArtifactState, CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
+from src.domain import CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
 from src.onboarding import domain_result_from_call
-from src.services import background, media_jobs
+from src.services import background
 from src.services.media_generation import (
-    OfficialApiMediaError,
     VideoModeUnavailable,
     generate_media_response,
     video_options_error,
 )
-from src.services.media_storage import _save_generated_media
 from src.surfaces import function
 from src.tools import manage as manage_tools
 from src.tools.media import register_media_tools
-
-
-def _synthetic_png_bytes() -> bytes:
-    buf = io.BytesIO()
-    Image.new("RGBA", (8, 8), (20, 120, 220, 255)).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def _synthetic_wav_bytes() -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(8000)
-        wav_file.writeframes(struct.pack("<16h", *([0] * 16)))
-    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +213,11 @@ def test_skill_server_create_forwards_and_validates_music_genre(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 3. gemini_list_models includes Dec 2026 official Gemini API catalog
+# 3. gemini_list_models lists Web models and retired argon -> carbon note
 # ---------------------------------------------------------------------------
 
 
-def test_gemini_list_models_includes_dec2026_official_api_catalog_and_argon_note(monkeypatch):
+def test_gemini_list_models_includes_web_models_and_argon_note(monkeypatch):
     class FakeClient:
         def list_models(self):
             return [
@@ -263,171 +238,11 @@ def test_gemini_list_models_includes_dec2026_official_api_catalog_and_argon_note
     assert "🤖 Gemini Web 模型目录" in text
     assert "argon" in text and "carbon" in text
     assert "- 4 Hydrogen: gemini-4-hydrogen (可用)" in text
-    assert "Official Gemini API Models (Dec 2026, opt-in via GEMINI_API_KEY):" in text
-    for expected_id in (
-        "gemini-nano-banana-3",
-        "lyria-4",
-        "veo-3.1",
-        "gemini-decision-2",
-        "gemini-live-1",
-        "gemini-live-duplex-1",
-        "gemini-transcribe-1",
-        "gemini-transcribe-live-1",
-    ):
-        assert expected_id in text
+    assert "Official Gemini API Models" not in text
 
 
 # ---------------------------------------------------------------------------
-# 4. Opt-in gemini-nano-banana-3 & lyria-4 routing + missing GEMINI_API_KEY guard
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(("media_type", "model"), [
-    ("image", "gemini-nano-banana-3"),
-    ("image", "nano-banana-3"),
-    ("music", "lyria-4"),
-])
-def test_official_api_media_rejects_missing_api_key_before_dispatch(monkeypatch, tmp_path, media_type, model):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite"))
-    launch = Mock(return_value=999)
-    monkeypatch.setattr(background, "_launch_detached_worker", launch)
-    image_api = AsyncMock()
-    music_api = AsyncMock()
-    monkeypatch.setattr(gemini_api_models, "call_gemini_image_api", image_api)
-    monkeypatch.setattr(gemini_api_models, "call_gemini_music_api", music_api)
-
-    result = asyncio.run(background.submit_media(
-        {"prompt": "Test opt-in", "media_type": media_type, "model": model},
-        operation="test_official_api",
-    ))
-    assert not result.ok
-    assert result.error is not None
-    assert result.error.code.value == "AUTH_REQUIRED"
-    assert "GEMINI_API_KEY" in result.error.message
-    launch.assert_not_called()
-
-    with pytest.raises(OfficialApiMediaError, match="GEMINI_API_KEY") as exc_info:
-        asyncio.run(generate_media_response(
-            None,
-            arguments={"prompt": "Test opt-in", "model": model},
-            schedule_cleanup=lambda *_a, **_kw: None,
-            retain_chat=False,
-            delete_after_seconds=None,
-            source="test",
-            media_type=media_type,
-        ))
-    assert exc_info.value.code == "AUTH_REQUIRED"
-    image_api.assert_not_awaited()
-    music_api.assert_not_awaited()
-
-
-def test_official_api_nano_banana_3_saves_verified_image_via_existing_storage(monkeypatch, tmp_path):
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-test-key")
-    monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
-    png_bytes = _synthetic_png_bytes()
-    mock_image_api = AsyncMock(return_value={
-        "model": "gemini-nano-banana-3",
-        "images": [(png_bytes, "image/png")],
-        "text": "Generated via Nano Banana 3",
-        "raw": {},
-    })
-    monkeypatch.setattr(gemini_api_models, "call_gemini_image_api", mock_image_api)
-
-    store = OperationStore(tmp_path / "operations.sqlite")
-    store.create_or_get(
-        "op_nb3", "gemini_generate_image", media_type="image", output_dir=str(tmp_path), filename="hero",
-        requested_model="nano-banana-3", request_model="gemini-nano-banana-3",
-        effective_backend="Gemini API (Nano Banana 3)",
-    )
-    assert store.claim_worker("op_nb3", "worker-token")
-
-    asyncio.run(media_jobs.execute_media_job(
-        {
-            "prompt": "A translucent glass prism",
-            "media_type": "image",
-            "model": "nano-banana-3",
-            "aspect_ratio": "16:9",
-            "output_dir": str(tmp_path),
-            "filename": "hero",
-        },
-        operation_id="op_nb3",
-        store=store,
-        worker_token="worker-token",
-    ))
-
-    mock_image_api.assert_awaited_once()
-    call_kwargs = mock_image_api.await_args.kwargs
-    assert call_kwargs["model"] == "gemini-nano-banana-3"
-    assert call_kwargs["aspect_ratio"] == "16:9"
-    assert call_kwargs["api_key"] == "synthetic-test-key"
-
-    record = store.get("op_nb3")
-    assert record is not None
-    assert record.state == "completed"
-    assert record.verification_status == "local_artifact_verified"
-    saved_artifacts = store.get_media_artifacts("op_nb3")
-    assert len(saved_artifacts) == 1
-    saved_path = Path(saved_artifacts[0]["local_path"])
-    assert saved_path.is_file()
-    assert saved_path.read_bytes() == png_bytes
-
-
-def test_official_api_lyria_4_saves_verified_audio_via_existing_storage(monkeypatch, tmp_path):
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-test-key")
-    monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-account")
-    wav_bytes = _synthetic_wav_bytes()
-    mock_music_api = AsyncMock(return_value={
-        "model": "lyria-4",
-        "audio": [(wav_bytes, "audio/wav")],
-        "raw": {},
-    })
-    monkeypatch.setattr(gemini_api_models, "call_gemini_music_api", mock_music_api)
-
-    response = asyncio.run(generate_media_response(
-        None,
-        arguments={"prompt": "Ambient piano chord progression", "model": "lyria-4"},
-        schedule_cleanup=lambda *_a, **_kw: None,
-        retain_chat=False,
-        delete_after_seconds=None,
-        source="test",
-        media_type="music",
-        music_duration="short",
-        music_vocals="instrumental",
-    ))
-    mock_music_api.assert_awaited_once()
-    assert mock_music_api.await_args.kwargs["model"] == "lyria-4"
-    assert mock_music_api.await_args.kwargs["duration_seconds"] == 45
-    assert mock_music_api.await_args.kwargs["instrumental"] is True
-    assert mock_music_api.await_args.kwargs["api_key"] == "synthetic-test-key"
-
-    outcome = asyncio.run(_save_generated_media(
-        response,
-        media_type="music",
-        output_dir=str(tmp_path),
-        filename="lyria_track",
-        prompt="",
-        requested_model="lyria-4",
-        request_model="lyria-4",
-        effective_backend="Gemini API (Lyria 4)",
-        observed_backend="lyria-4",
-        source_chat_id=None,
-        track_probe=lambda _path: frozenset({"audio"}),
-        duration_probe=lambda _path: 45.0,
-    ))
-    assert not outcome.failures
-    assert len(outcome.artifacts) == 1
-    artifact = outcome.artifacts[0]
-    assert artifact.kind == ArtifactKind.AUDIO
-    assert artifact.state == ArtifactState.LOCAL
-    assert artifact.mime_type == "audio/wav"
-    assert artifact.observed_backend == "lyria-4"
-    assert artifact.local_path is not None
-    assert Path(artifact.local_path).read_bytes() == wav_bytes
-
-
-# ---------------------------------------------------------------------------
-# 5. Deep Research auto transport model resolution
+# 4. Deep Research auto transport model resolution
 # ---------------------------------------------------------------------------
 
 
