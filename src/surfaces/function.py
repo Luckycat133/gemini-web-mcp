@@ -23,7 +23,7 @@ from gemini_web_core.client_wrapper import get_gemini_client, init_startup_infra
 from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
-    ImageOutputFormat, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
+    ImageOutputFormat, ImageResolution, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
     music_option_arguments, music_options_error, video_options_error,
 )
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
@@ -61,6 +61,7 @@ async def _submit(
     output_dir: str | None, filename: str | None,
     retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
     operation: str, edit: bool, duration_seconds: int | None = None, aspect_ratio: str | None = None,
+    resolution: ImageResolution | None = None,
     output_format: str | None = None,
     image_paths: list[str] | None = None, source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
@@ -89,7 +90,7 @@ async def _submit(
         media_type=media_type, model=model, thinking_level=thinking_level,
         duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
         background=True, aspect_ratio=aspect_ratio, image_path=image_path,
-        output_format=output_format,
+        output_format=output_format, resolution=resolution,
     )
     if invalid:
         return _invalid_media(invalid)
@@ -114,6 +115,8 @@ async def _submit(
     }
     if output_format is not None:
         request_payload["output_format"] = output_format
+    if resolution is not None:
+        request_payload["resolution"] = resolution
     result = await submit_media(request_payload, operation=operation, operation_id=operation_id)
     handle = result.data.operation_id if result.data else None
     if result.ok and handle and resolved_wait > 0:
@@ -143,6 +146,7 @@ async def _submit(
 async def generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     source_operation_id: str | None = None,
@@ -155,11 +159,13 @@ async def generate_image(
 ) -> list[TextContent]:
     """Generate a new image (or GIF) or edit/transform existing images.
 
-    Accepts optional `output_format` (`"image"` or `"gif"`). Pass local `image_paths`
-    (edit sources or style/character references) or `source_operation_id` (+ optional
-    `source_artifact_id`) to iterate on a prior generated image. Returns an operation
-    handle immediately. Use `get-operation` to resume, or pass `wait_seconds` to
-    observe progress in this call.
+    Accepts optional `resolution` (`"1K"` or `"2K"` for static images) and
+    `output_format` (`"image"` or `"gif"`; GIF disables resolution and only
+    allows `"16:9"`/`"9:16"`). Pass local `image_paths` (edit sources or
+    style/character references) or `source_operation_id` (+ optional
+    `source_artifact_id`) to iterate on a prior generated image. Returns an
+    operation handle immediately. Use `get-operation` to resume, or pass
+    `wait_seconds` to observe progress in this call.
     """
     is_op_edit = source_operation_id is not None
     return await _submit(
@@ -168,7 +174,7 @@ async def generate_image(
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None,
         operation="gemini_edit_image" if is_op_edit else "gemini_generate_image",
-        edit=is_op_edit, aspect_ratio=aspect_ratio, output_format=output_format,
+        edit=is_op_edit, aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format,
         image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds, ctx=ctx, compact=True,
@@ -248,6 +254,7 @@ async def check_quota(ctx: Context | None = None) -> list[TextContent]:
 async def gemini_generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     model: str | None = None,
@@ -259,19 +266,19 @@ async def gemini_generate_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro).
+    """Generate an image via Gemini Web (Nano Banana 2 / Nano Banana 3).
 
     Accepts optional ordered reference image_paths, aspect_ratio (16:9, 9:16,
-    1:1, 4:3, 3:4), and output_format ("image" or "gif"). Defaults to 4 Hydrogen
-    and returns an operation handle. Set wait_seconds to observe that operation
-    for this call.
+    1:1, 4:3, 3:4), resolution ("1K" or "2K" for static images), and
+    output_format ("image" or "gif"). Defaults to 4 Hydrogen and returns an
+    operation handle. Set wait_seconds to observe that operation for this call.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_image", edit=False,
-        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
+        aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format, image_paths=image_paths,
         wait_seconds=wait_seconds,
     )
 
@@ -284,6 +291,7 @@ async def gemini_edit_image(
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
@@ -294,19 +302,20 @@ async def gemini_edit_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Edit a local or previously generated image via Gemini Web (Nano Banana 2.1 / Pro).
+    """Edit a local or previously generated image via Gemini Web (Nano Banana 2 / 3).
 
     Requires image_path, ordered image_paths, or source_operation_id (+ optional
-    source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4) and
-    output_format ("image" or "gif"), and returns an operation handle. Set
-    wait_seconds to observe that operation.
+    source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4),
+    resolution ("1K" or "2K" for static images), and output_format ("image" or
+    "gif"), and returns an operation handle. Set wait_seconds to observe that
+    operation.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_edit_image", edit=True,
-        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
+        aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format, image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds,
     )

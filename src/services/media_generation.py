@@ -14,6 +14,7 @@ from gemini_web_core.services.model_policy import model_policy_scope
 
 IN_PROGRESS_CLEANUP_SECONDS = 1800
 ImageOutputFormat = Literal["image", "gif"]
+ImageResolution = Literal["1K", "2K"]
 VideoOutputFormat = Literal["video", "gif"]
 MediaOutputFormat = Literal["image", "video", "gif"]
 MusicDuration = Literal["short", "standard"]
@@ -63,16 +64,25 @@ def compose_media_prompt(media_type: str, prompt: str) -> str:
 def video_options_error(
     *, media_type: str, model: str | None, thinking_level: str, duration_seconds: int | None,
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
-    image_path: str | None = None, output_format: str | None = None,
+    image_path: str | None = None, output_format: str | None = None, resolution: str | None = None,
 ) -> str | None:
     if media_type == "image":
         if duration_seconds is not None:
             return "duration_seconds is only supported for video generation."
         if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16", "1:1", "4:3", "3:4"):
             return "aspect_ratio for images must be one of '16:9', '9:16', '1:1', '4:3', or '3:4'."
+        if resolution is not None and resolution not in ("1K", "2K"):
+            return "resolution for images must be '1K' or '2K'."
         if output_format is not None and output_format not in ("image", "gif"):
             return "output_format for images must be 'image' or 'gif'."
+        if output_format == "gif":
+            if resolution is not None:
+                return "resolution is not supported when output_format is 'gif'."
+            if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16"):
+                return "aspect_ratio for GIF images must be '16:9' or '9:16'."
         return None
+    if resolution is not None:
+        return "resolution is only supported for image generation."
     if media_type != "video":
         if duration_seconds is not None or aspect_ratio is not None:
             return "duration_seconds and aspect_ratio are only supported for video or image generation."
@@ -87,6 +97,8 @@ def video_options_error(
         return "aspect_ratio for videos must be '16:9' or '9:16'."
     if output_format is not None and output_format not in ("video", "gif"):
         return "output_format for videos must be 'video' or 'gif'."
+    if output_format == "gif" and duration_seconds is not None:
+        return "duration_seconds is not supported when output_format is 'gif'."
     return None
 
 
@@ -237,6 +249,7 @@ async def generate_media_response(
     media_type: str = "",
     duration_seconds: int | None = None,
     aspect_ratio: str | None = None,
+    resolution: str | None = None,
     output_format: str | None = None,
     music_duration: MusicDuration | None = None,
     music_vocals: MusicVocals | None = None,
@@ -291,9 +304,10 @@ async def generate_media_response(
 
     arguments = {**arguments, "timeout": 0}
     transport = arguments.pop("web_media_transport", None)
-    if output_format is not None and video_options_error(
+    if (output_format is not None or resolution is not None) and video_options_error(
         media_type=media_type, model=arguments.get("model"), thinking_level=arguments.get("thinking_level", "standard"),
-        duration_seconds=None, delete_after_seconds=None, output_format=output_format,
+        duration_seconds=duration_seconds, delete_after_seconds=None, aspect_ratio=aspect_ratio,
+        output_format=output_format, resolution=resolution,
     ):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if music_options_error(
@@ -344,7 +358,11 @@ async def generate_media_response(
             image_params = {}
         has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in image_params.values())
         image_scope_options: dict[str, Any] = {}
-        for name, value in (("aspect_ratio", aspect_ratio), ("output_format", output_format)):
+        for name, value in (
+            ("aspect_ratio", aspect_ratio),
+            ("resolution", resolution),
+            ("output_format", output_format),
+        ):
             if value is not None and (name in image_params or has_var_kw):
                 image_scope_options[name] = value
         scope = image_scope(client, **image_scope_options)

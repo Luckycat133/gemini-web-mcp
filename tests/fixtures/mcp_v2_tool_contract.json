@@ -185,13 +185,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "876948cdaa724bbb27c7e41186e1ffd456151063e62c26ef64c42694d45764a4",
+        "input_schema_sha256": "2340128ac0277f650e1fc0faf087098c6018a1907d5d6578d5a40aba0b6e166c",
         "name": "create",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "68d3c6820ec1456bedb383d7de54a3620dffbb0ee95f48c630811a6e07b69954",
+        "input_schema_sha256": "cfe9a9877ed7a2cadb5c041f16a72d95674ea9a000ea428d15e10dfe71c4dc03",
         "name": "edit",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -217,7 +217,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "7b9de141c4c0b523b8de2240d772cc33be130a66f2054c0eb34b557eaac1a963",
+        "input_schema_sha256": "4dd3f7ef9714b811923923ee6b9bb0b075e7abcddfbc4fbea469a3550ea3f3ae",
         "name": "generate-image",
         "output_schema_sha256": null
       },
@@ -267,13 +267,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "d4a4902d9c72d10808d1c3d6d45badbe31602d60c2f352f11f73744e63be5624",
+        "input_schema_sha256": "41345f8da4717c1317423c49e413f5218961b584900b22fc91d6db2955dc5d9b",
         "name": "gemini_edit_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "ad3fea119aa1e6e8be91796ed5f807a8b26059917dde609f6bac144db93d4cd9",
+        "input_schema_sha256": "d509f23934d1dbd03a23af2466cec0c67dc6aca36a87ae1c9d8b6a1e13c69783",
         "name": "gemini_generate_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },

@@ -74,7 +74,7 @@ from .services import (
 )
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
-    MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
+    ImageResolution, MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error, video_options_error,
 )
@@ -182,14 +182,14 @@ mcp = MCPServer(
 - **cleanup**: dry-run or delete test artifacts by marker
 
 ## Models
-- flash (default for search and multimodal work), argon (writing and particularly difficult reasoning), pro (explicit needs)
+- hydrogen (default for search and multimodal work), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
 - flash-lite requires fresh same-account basic Flash quota exhaustion and has no selectable thinking strength
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
 ## Media behavior
-- image: Flash-Lite -> Nano Banana 2 Lite; Flash / Pro -> Nano Banana 2
-- music: Lyria; upstream responses may not expose the exact version
-- video: uses the dedicated Gemini Web video mode; completion requires a verified video file
+- image: Gemini Web image mode (Nano Banana 2 / 3); supports aspect_ratio (16:9/9:16/1:1/4:3/3:4), resolution (1K/2K), and output_format (image/gif)
+- music: Gemini Web music mode (Lyria 3.5); supports duration, vocals, and 18 genres
+- video: Gemini Web video mode (Veo 3.1); supports 10s/15s, 16:9/9:16, and output_format (video/gif); completion requires a verified video/GIF artifact
 
 ## Quick
 chat(message="hi")
@@ -1139,7 +1139,8 @@ async def create(
     background: bool = True,
     operation_id: Optional[str] = None,
     duration_seconds: Optional[int] = None,
-    aspect_ratio: Literal["16:9", "9:16"] | None = None,
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: MediaOutputFormat | None = None,
     image_paths: list[str] | None = None,
     source_operation_id: str | None = None,
@@ -1157,9 +1158,11 @@ async def create(
     Background images accept ordered image_paths and can edit a verified saved
     image by source_operation_id and optional source_artifact_id. The saved
     image is attached before any other references.
-    Images accept output_format="image" or "gif".
+    Images accept aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4), resolution ("1K" or
+    "2K" for static images), and output_format="image" or "gif" (GIF disables
+    resolution and only allows 16:9/9:16).
     Web video accepts duration_seconds=10 or 15, aspect_ratio="16:9" or "9:16",
-    and output_format="video" or "gif".
+    and output_format="video" or "gif" (GIF disables duration_seconds).
     Web music accepts music_duration (short, standard), music_vocals
     (instrumental, vocals, auto), and music_genre.
     """
@@ -1175,7 +1178,8 @@ async def create(
     media_type = _normalize_media_type(type)
     invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
                                   duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                  background=background, aspect_ratio=aspect_ratio, output_format=output_format)
+                                  background=background, aspect_ratio=aspect_ratio, output_format=output_format,
+                                  resolution=resolution)
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
     invalid = music_options_error(
@@ -1215,6 +1219,8 @@ async def create(
         }
         if output_format is not None:
             request["output_format"] = output_format
+        if resolution is not None:
+            request["resolution"] = resolution
         if background:
             from .services.background import submit_media
             submission = await submit_media(request, operation="create", operation_id=operation_id)
@@ -1256,6 +1262,8 @@ async def create(
         }
         if output_format is not None:
             media_kwargs["output_format"] = output_format
+        if resolution is not None:
+            media_kwargs["resolution"] = resolution
         response = await generate_media_response(client, **media_kwargs)
         input_artifacts = _skill_input_artifacts(
             safe_image_path,
@@ -1363,6 +1371,9 @@ async def edit(
     filename: Optional[str] = None,
     background: bool = True,
     operation_id: Optional[str] = None,
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
+    output_format: Literal["image", "gif"] | None = None,
 ) -> list[TextContent]:
     """Edit an image in the background by default.
 
@@ -1379,6 +1390,14 @@ async def edit(
     if not _valid_media_filename(filename):
         return domain_text(_invalid_argument_result("filename must be a single non-empty file name."),
                            "Error: filename must be a single non-empty file name.")
+    invalid = video_options_error(
+        media_type="image", model=model, thinking_level=thinking_level,
+        duration_seconds=None, delete_after_seconds=delete_after_seconds,
+        background=background, aspect_ratio=aspect_ratio, output_format=output_format,
+        resolution=resolution,
+    )
+    if invalid:
+        return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
     requested_model = model
     request_model: str | None = None
     effective_backend: str | None = None
@@ -1396,12 +1415,18 @@ async def edit(
 
         if background:
             from .services.background import submit_media
-            submission = await submit_media({
+            edit_request: dict[str, Any] = {
                 "prompt": prompt, "media_type": "image", "model": model, "thinking_level": thinking_level,
                 "image_path": safe_image_path, "output_dir": output_dir, "filename": filename,
                 "retain_chat": retain_chat,
                 "delete_after_seconds": delete_after_seconds, "edit": True,
-            }, operation="edit", operation_id=operation_id)
+                "aspect_ratio": aspect_ratio,
+            }
+            if resolution is not None:
+                edit_request["resolution"] = resolution
+            if output_format is not None:
+                edit_request["output_format"] = output_format
+            submission = await submit_media(edit_request, operation="edit", operation_id=operation_id)
             return domain_text(submission, "Media edit submitted." if submission.ok else "Media edit submission failed.",
                                use_result_data=True)
 
@@ -1420,15 +1445,21 @@ async def edit(
             effective_backend,
         )
 
-        response = await generate_media_response(
-            client,
-            arguments=dict(prompt=f"Edit this image: {prompt}", files=[safe_image_path], model=request_model,
-                           thinking_level=thinking_level),
-            schedule_cleanup=schedule_remote_chat_cleanup_from_response,
-            retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-            source="skill_edit",
-            progress=progress,
-        )
+        edit_media_kwargs: dict[str, Any] = {
+            "arguments": dict(prompt=f"Edit this image: {prompt}", files=[safe_image_path], model=request_model,
+                              thinking_level=thinking_level),
+            "schedule_cleanup": schedule_remote_chat_cleanup_from_response,
+            "retain_chat": retain_chat, "delete_after_seconds": delete_after_seconds,
+            "source": "skill_edit",
+            "media_type": "image",
+            "aspect_ratio": aspect_ratio,
+            "progress": progress,
+        }
+        if resolution is not None:
+            edit_media_kwargs["resolution"] = resolution
+        if output_format is not None:
+            edit_media_kwargs["output_format"] = output_format
+        response = await generate_media_response(client, **edit_media_kwargs)
         input_artifacts = _skill_input_artifacts(
             safe_image_path or image_path,
             requested_model,

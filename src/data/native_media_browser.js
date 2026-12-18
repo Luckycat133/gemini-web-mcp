@@ -199,7 +199,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     const hasMusicControls = () => ["duration", "vocals"].every(key => musicButtons(key).length === 1);
     const verifiedMusicControls = () => ["duration", "vocals", "genre"].every(key => !musicSelected[key]
         || (typeof music_tokens?.[key] === "string" && music_tokens[key] === musicToken(key)));
-    const verifiedVideoControls = () => ["duration", "aspect"].every(key => {
+    const verifiedVideoControls = () => (videoSelection.format === "gif" ? ["aspect"] : ["duration", "aspect"]).every(key => {
         const buttons = videoButtons(key);
         if (buttons.length !== 1) return false;
         const selection = name(buttons[0]).replace(/^[^，,:：]+[，,:：]\s*/, "");

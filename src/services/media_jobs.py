@@ -473,6 +473,7 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 aspect_ratio=request.get("aspect_ratio"),
                 image_path=request.get("image_path"),
                 output_format=request.get("output_format"),
+                resolution=request.get("resolution"),
             )
             or music_options_error(
                 media_type=media_type,
@@ -583,6 +584,8 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 }
                 if request.get("output_format") is not None:
                     media_kwargs["output_format"] = request.get("output_format")
+                if request.get("resolution") is not None:
+                    media_kwargs["resolution"] = request.get("resolution")
                 response = await generate_media_response(client, **media_kwargs)
             if not store.is_worker_owner(operation_id, worker_token):
                 return

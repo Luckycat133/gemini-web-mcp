@@ -50,8 +50,12 @@ def test_output_format_validation_rules():
     ) is None
     assert video_options_error(
         media_type="video", model="hydrogen", thinking_level="standard",
-        duration_seconds=10, delete_after_seconds=None, output_format="gif",
+        duration_seconds=None, delete_after_seconds=None, output_format="gif",
     ) is None
+    assert video_options_error(
+        media_type="video", model="hydrogen", thinking_level="standard",
+        duration_seconds=10, delete_after_seconds=None, output_format="gif",
+    )
     assert video_options_error(
         media_type="video", model="hydrogen", thinking_level="standard",
         duration_seconds=10, delete_after_seconds=None, output_format="image",
@@ -108,17 +112,17 @@ def test_image_and_video_output_format_reach_generation_scopes_safely():
     asyncio.run(generate_media_response(
         ModernClient(), arguments={}, schedule_cleanup=cleanup,
         retain_chat=False, delete_after_seconds=None, source="test",
-        media_type="image", aspect_ratio="1:1", output_format="gif",
+        media_type="image", aspect_ratio="16:9", output_format="gif",
     ))
-    assert events == [("image_enter", "1:1", "gif"), ("generate",), ("image_exit",)]
+    assert events == [("image_enter", "16:9", "gif"), ("generate",), ("image_exit",)]
 
     events.clear()
     asyncio.run(generate_media_response(
         ModernClient(), arguments={}, schedule_cleanup=cleanup,
         retain_chat=False, delete_after_seconds=None, source="test",
-        media_type="video", duration_seconds=10, aspect_ratio="9:16", output_format="gif",
+        media_type="video", duration_seconds=None, aspect_ratio="9:16", output_format="gif",
     ))
-    assert events == [("video_enter", 10, "9:16", "gif"), ("generate",), ("video_exit",)]
+    assert events == [("video_enter", None, "9:16", "gif"), ("generate",), ("video_exit",)]
 
     # Legacy fake image client without output_format kwarg stays compatible.
     events.clear()

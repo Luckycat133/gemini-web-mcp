@@ -6,6 +6,17 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.35] - 2026-12-18
+
+### Added
+- Expose Gemini Web image `resolution` (`"1K"` or `"2K"`, companion group `23`, options `80`/`81`) across `generate-image`, `gemini_generate_image`, `gemini_edit_image`, `gemini_generate_media`, and `skill_server` `create`/`edit`.
+- Expand `aspect_ratio` on `gemini_generate_media` and `skill_server` `create`/`edit` to cover all 5 observed Web image ratios (`"16:9"`, `"9:16"`, `"1:1"`, `"4:3"`, `"3:4"`).
+
+### Fixed
+- Enforce live Gemini Web `otAQ7b` GIF mutual-exclusion rules: Image GIF (`64`) rejects `resolution` and non-`16:9`/`9:16` aspect ratios; Video GIF (`66`) rejects `duration_seconds` and skips the disabled duration chip in `native_media_browser.py` / `native_media_browser.js`.
+- Accept animated `image/gif` responses in `media_storage.py` for Video GIF mode (`format_code=1`) and `"gif"` saved artifact keys.
+- Align `gemini-web-core>=0.1.17,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.17"`).
+
 ## [0.25.34] - 2026-12-18
 
 ### Removed

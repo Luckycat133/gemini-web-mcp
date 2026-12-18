@@ -26,7 +26,7 @@ from ..services.music_recovery import (
     music_response_identity,
 )
 from ..services.media_generation import (
-    MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
+    ImageResolution, MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error, video_options_error,
 )
@@ -352,7 +352,8 @@ def register_media_tools(mcp: MCPServer):
         background: bool = True,
         operation_id: Optional[str] = None,
         duration_seconds: Optional[int] = None,
-        aspect_ratio: Literal["16:9", "9:16"] | None = None,
+        aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+        resolution: ImageResolution | None = None,
         output_format: MediaOutputFormat | None = None,
         image_paths: list[str] | None = None,
         source_operation_id: str | None = None,
@@ -368,9 +369,9 @@ def register_media_tools(mcp: MCPServer):
         同步网页视频和音乐会等待原任务，未取得可验证结果时可继续查询返回的任务句柄。
         后台生图支持有序 image_paths，也可用 source_operation_id 和可选
         source_artifact_id 续编已保存的图片。源图排在本地参考图前。
-        图片支持 output_format="image" 或 "gif"。
+        图片支持 aspect_ratio（16:9、9:16、1:1、4:3、3:4）、resolution（1K、2K）及 output_format="image" 或 "gif"（GIF 不支持 resolution 且仅支持 16:9/9:16）。
         网页视频支持 duration_seconds=10 或 15，aspect_ratio="16:9" 或 "9:16"，
-        以及 output_format="video" 或 "gif"。
+        以及 output_format="video" 或 "gif"（GIF 不支持 duration_seconds）。
         网页音乐支持 music_duration（short、standard）、music_vocals
         （instrumental、vocals、auto）及 music_genre。
         """
@@ -382,7 +383,8 @@ def register_media_tools(mcp: MCPServer):
             return _invalid_media_argument("filename must be a single non-empty file name.")
         invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
                                       duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                      background=background, aspect_ratio=aspect_ratio, output_format=output_format)
+                                      background=background, aspect_ratio=aspect_ratio, output_format=output_format,
+                                      resolution=resolution)
         if invalid:
             return _invalid_media_argument(invalid)
         invalid = music_options_error(
@@ -412,6 +414,8 @@ def register_media_tools(mcp: MCPServer):
         }
         if output_format is not None:
             request["output_format"] = output_format
+        if resolution is not None:
+            request["resolution"] = resolution
         if background:
             from ..services.background import submit_media
             result = await submit_media(request, operation="gemini_generate_media", operation_id=operation_id)
@@ -475,6 +479,8 @@ def register_media_tools(mcp: MCPServer):
             }
             if output_format is not None:
                 media_kwargs["output_format"] = output_format
+            if resolution is not None:
+                media_kwargs["resolution"] = resolution
             response = await generate_media_response(client, **cast("dict", media_kwargs))
         except Exception as e:
             return _media_failure_response(

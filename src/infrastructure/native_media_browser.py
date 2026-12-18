@@ -582,7 +582,8 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             or (music_genre is not None and music_genre not in MUSIC_GENRES)
             or (duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)))
             or aspect_ratio not in (None, "16:9", "9:16")
-            or output_format not in (None, "video", "gif")):
+            or output_format not in (None, "video", "gif")
+            or (output_format == "gif" and duration_seconds is not None)):
         return attempt.result(error_code="INVALID_ARGUMENT")
     try:
         if account_matches() is not True:
@@ -622,7 +623,8 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
                 if reference is not None:
                     attempt.stage = "video_reference"
                     uploaded_reference_token = await composer.attach_reference_image(str(reference), cookies)
-                for option in ("duration", "aspect", "format"):
+                video_steps = ("format", "aspect") if output_format == "gif" else ("duration", "aspect", "format")
+                for option in video_steps:
                     attempt.stage = f"video_{option}"
                     await composer.configure_video_option(option, select=True)
             attempt.stage = "edit_prompt"

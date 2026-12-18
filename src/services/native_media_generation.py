@@ -172,6 +172,8 @@ async def generate_native_media_response(
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if output_format is not None and (media_type != "video" or output_format not in ("video", "gif")):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
+    if output_format == "gif" and duration_seconds is not None:
+        raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if media_type not in {"music", "video"} or arguments.get("chat"):
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
     reference_image = None

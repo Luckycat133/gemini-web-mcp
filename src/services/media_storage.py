@@ -455,8 +455,12 @@ async def _save_generated_media(
                     continue
                 artifact_kind = _saved_artifact_kind(media_type, kind)
                 if media_type == "video" and artifact_kind == ArtifactKind.VIDEO:
-                    if detect_image_mime_type(path):
-                        # Some upstream responses return only a preview under the video key.
+                    detected_image_mime = detect_image_mime_type(path)
+                    if detected_image_mime == "image/gif":
+                        # Video GIF mode (Cypress format=1) may return an animated GIF image.
+                        artifact_kind = ArtifactKind.IMAGE
+                    elif detected_image_mime:
+                        # Some upstream responses return only a static preview under the video key.
                         failures.append(f"{kind}:content_signature")
                         artifact_kind = ArtifactKind.IMAGE
                 if media_type == "video" and artifact_kind == ArtifactKind.VIDEO:
@@ -621,7 +625,7 @@ def _saved_artifact_kind(media_type: str, saved_kind: str) -> ArtifactKind:
         return ArtifactKind.VIDEO
     if normalized in {"audio", "mp3", "music", "wav", "m4a"}:
         return ArtifactKind.AUDIO
-    if normalized in {"image", "png", "jpg", "jpeg", "webp"}:
+    if normalized in {"image", "png", "jpg", "jpeg", "webp", "gif"}:
         return ArtifactKind.IMAGE
     if media_type == "music":
         return ArtifactKind.AUDIO
