@@ -16,8 +16,8 @@
       "live_verified": false
     },
     "gemini-web-core": {
-      "requirement": "gemini-web-core>=0.1.17,<0.2",
-      "fixture_verified": "0.1.17",
+      "requirement": "gemini-web-core>=0.1.18,<0.2",
+      "fixture_verified": "0.1.18",
       "live_verified": false
     },
     "gemini-auto-approver": {

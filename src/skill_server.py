@@ -187,9 +187,9 @@ mcp = MCPServer(
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
 ## Media behavior
-- image: Gemini Web image mode (Nano Banana 2 / 3); supports aspect_ratio (16:9/9:16/1:1/4:3/3:4), resolution (1K/2K), and output_format (image/gif)
-- music: Gemini Web music mode (Lyria 3.5); supports duration, vocals, and 18 genres
-- video: Gemini Web video mode (Veo 3.1); supports 10s/15s, 16:9/9:16, and output_format (video/gif); completion requires a verified video/GIF artifact
+- image: Gemini Web image mode (Nano Banana 3); supports aspect_ratio (16:9/9:16/1:1/4:3/3:4), resolution (1K/2K), and output_format (image/gif)
+- music: Gemini Web music mode (Lyria 3.5); supports duration, vocals, 18 genres, and photo-to-music (image_path)
+- video: Gemini Web video mode (Gemini Omni); supports 10s/15s, 16:9/9:16, output_format (video/gif), up to 5 reference photos (image_paths), and video remix/edit (video_path); completion requires a verified video/GIF artifact
 
 ## Quick
 chat(message="hi")
@@ -1143,6 +1143,7 @@ async def create(
     resolution: ImageResolution | None = None,
     output_format: MediaOutputFormat | None = None,
     image_paths: list[str] | None = None,
+    video_path: Optional[str] = None,
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     music_duration: MusicDuration | None = None,
@@ -1178,7 +1179,8 @@ async def create(
     media_type = _normalize_media_type(type)
     invalid = video_options_error(media_type=media_type, model=model, thinking_level=thinking_level,
                                   duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
-                                  background=background, aspect_ratio=aspect_ratio, output_format=output_format,
+                                  background=background, aspect_ratio=aspect_ratio, image_path=image_path,
+                                  image_paths=image_paths, video_path=video_path, output_format=output_format,
                                   resolution=resolution)
     if invalid:
         return domain_text(_invalid_argument_result(invalid), invalid, use_result_data=True)
@@ -1206,6 +1208,13 @@ async def create(
                 _invalid_argument_result(image_error or "Invalid image path."),
                 f"Error: {image_error}",
             )
+        from .tools.utils import validate_optional_video_path
+        valid_video, safe_video_path, video_error = validate_optional_video_path(video_path)
+        if not valid_video:
+            return domain_text(
+                _invalid_argument_result(video_error or "Invalid video path."),
+                f"Error: {video_error}",
+            )
 
         request: dict[str, Any] = {
             "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
@@ -1217,6 +1226,8 @@ async def create(
             "source_artifact_id": source_artifact_id,
             **music_option_arguments(music_duration, music_vocals, music_genre),
         }
+        if safe_video_path is not None:
+            request["video_path"] = safe_video_path
         if output_format is not None:
             request["output_format"] = output_format
         if resolution is not None:
@@ -1245,7 +1256,7 @@ async def create(
         effective_backend = media_request["backend_label"]
 
         media_prompt = compose_media_prompt(media_type, prompt)
-        files = [safe_image_path] if safe_image_path else None
+        files = [p for p in (safe_image_path, safe_video_path) if p] or None
         input_artifacts = _skill_input_artifacts(safe_image_path, requested_model, request_model, effective_backend)
 
         media_kwargs: dict[str, Any] = {

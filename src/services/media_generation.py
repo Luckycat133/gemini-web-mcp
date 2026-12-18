@@ -64,9 +64,12 @@ def compose_media_prompt(media_type: str, prompt: str) -> str:
 def video_options_error(
     *, media_type: str, model: str | None, thinking_level: str, duration_seconds: int | None,
     delete_after_seconds: int | None, background: bool = True, aspect_ratio: str | None = None,
-    image_path: str | None = None, output_format: str | None = None, resolution: str | None = None,
+    image_path: str | None = None, image_paths: list[str] | None = None, video_path: str | None = None,
+    output_format: str | None = None, resolution: str | None = None,
 ) -> str | None:
     if media_type == "image":
+        if video_path is not None:
+            return "video_path is only supported for video generation."
         if duration_seconds is not None:
             return "duration_seconds is only supported for video generation."
         if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16", "1:1", "4:3", "3:4"):
@@ -84,6 +87,8 @@ def video_options_error(
     if resolution is not None:
         return "resolution is only supported for image generation."
     if media_type != "video":
+        if video_path is not None:
+            return "video_path is only supported for video generation."
         if duration_seconds is not None or aspect_ratio is not None:
             return "duration_seconds and aspect_ratio are only supported for video or image generation."
         if output_format is not None:
@@ -91,7 +96,7 @@ def video_options_error(
         return None
     if duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)):
         return "Gemini Web duration_seconds must be 10 or 15."
-    if image_path is not None and duration_seconds == 15:
+    if (image_path is not None or bool(image_paths)) and duration_seconds == 15:
         return "Reference-image video generation only supports duration_seconds=10."
     if aspect_ratio is not None and aspect_ratio not in ("16:9", "9:16"):
         return "aspect_ratio for videos must be '16:9' or '9:16'."
@@ -99,6 +104,10 @@ def video_options_error(
         return "output_format for videos must be 'video' or 'gif'."
     if output_format == "gif" and duration_seconds is not None:
         return "duration_seconds is not supported when output_format is 'gif'."
+    if video_path is not None and (image_path is not None or bool(image_paths)):
+        return "Cannot combine video_path with image_path or image_paths."
+    if video_path is not None and (duration_seconds is not None or aspect_ratio is not None or output_format is not None):
+        return "duration_seconds, aspect_ratio, and output_format are disabled when editing an uploaded video."
     return None
 
 

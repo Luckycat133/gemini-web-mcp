@@ -33,7 +33,10 @@ _TOOLS_MENU_OPEN_TIMEOUT = 4.0
 _POLL_INTERVAL = 0.4
 _MAX_BLOB_BYTES = 100 * 1024 * 1024
 _MAX_REFERENCE_BYTES = 25 * 1024 * 1024
-_REFERENCE_INPUT = 'input[type="file"][accept="image/*,video/*"]'
+_MAX_VIDEO_REFERENCE_BYTES = 100 * 1024 * 1024
+_VIDEO_EXTENSIONS = frozenset({".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
+_VIDEO_REFERENCE_INPUT = 'input[type="file"][accept="image/*,video/*"]'
+_MUSIC_REFERENCE_INPUT = 'input[type="file"][accept*="image"]'
 _BLOB_CHUNK_BYTES = 64 * 1024
 _CHAT_PATH = re.compile(r"/app/([a-f0-9]{16})")
 _BLOB_URL = re.compile(r"blob:https://gemini\.google\.com/[0-9a-f-]{36}")
@@ -97,13 +100,16 @@ class _Composer:
                  *, duration_seconds: int | None, aspect_ratio: str | None, thinking_level: str,
                  output_format: str | None = None,
                  music_duration: str | None = None, music_vocals: str | None = None,
-                 music_genre: str | None = None, reference_required: bool = False):
+                 music_genre: str | None = None, reference_required: bool = False,
+                 reference_count: int = 0, has_video_reference: bool = False):
         self.pipe, self.script, self.kind, self.model = pipe, script, kind, model
         self.account_matches = account_matches
         self.options = {"duration_seconds": duration_seconds, "aspect_ratio": aspect_ratio, "thinking_level": thinking_level,
                         "output_format": output_format,
                         "music_duration": music_duration, "music_vocals": music_vocals, "music_genre": music_genre,
-                        "reference_required": reference_required}
+                        "reference_required": reference_required,
+                        "reference_count": reference_count if reference_count > 0 else (1 if reference_required else 0),
+                        "has_video_reference": has_video_reference}
         self.session: str | None = None
         self.world: int | None = None
         self.frame_url: str | None = None
@@ -290,17 +296,19 @@ class _Composer:
                     return await self.wait(target_action)
         raise TimeoutError
 
-    async def attach_reference_image(self, path: str, cookies: Mapping[str, str]) -> str:
+    async def attach_reference_image(self, paths: str | list[str], cookies: Mapping[str, str]) -> str:
+        file_list = [paths] if isinstance(paths, str) else list(paths)
         await self.open_tools_for("reference_input")
         document = await self.call("DOM.getDocument", {"depth": 0}, page=True)
+        selector = _MUSIC_REFERENCE_INPUT if self.kind == "music" else _VIDEO_REFERENCE_INPUT
         selected = await self.call("DOM.querySelectorAll", {
-            "nodeId": document["root"]["nodeId"], "selector": _REFERENCE_INPUT,
+            "nodeId": document["root"]["nodeId"], "selector": selector,
         }, page=True)
         nodes = selected.get("nodeIds")
         if not isinstance(nodes, list) or len(nodes) != 1 or type(nodes[0]) is not int:
             raise TaskApprovalBrowserUnavailable("The native image upload input was not unique.")
         await self.verify_browser_account(cookies)
-        await self.call("DOM.setFileInputFiles", {"nodeId": nodes[0], "files": [path]}, page=True)
+        await self.call("DOM.setFileInputFiles", {"nodeId": nodes[0], "files": file_list}, page=True)
         token = await self.wait("reference_token")
         if not isinstance(token, str) or len(token) > 8192:
             raise TaskApprovalBrowserUnavailable("The native reference preview was not verified.")
@@ -559,17 +567,44 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
                                    output_format: str | None = None,
                                    music_duration: str | None = None, music_vocals: str | None = None,
                                    music_genre: str | None = None,
-                                   reference_image_path: str | None = None) -> NativeMediaObservation:
+                                   reference_image_path: str | None = None,
+                                   reference_paths: list[str] | None = None) -> NativeMediaObservation:
     """Send once from an empty exact composer, preserving whether submission was attempted."""
     attempt = _Attempt()
-    reference: Path | None = None
+    raw_refs: list[str] = []
+    if reference_image_path is not None and reference_paths is not None:
+        return attempt.result(error_code="INVALID_ARGUMENT")
     if reference_image_path is not None:
+        raw_refs = [reference_image_path]
+    elif reference_paths is not None:
+        raw_refs = list(reference_paths)
+    references: list[Path] = []
+    has_video_reference = False
+    if raw_refs:
         try:
-            if kind != "video" or not isinstance(reference_image_path, str):
+            if kind == "music" and len(raw_refs) != 1:
                 return attempt.result(error_code="INVALID_ARGUMENT")
-            reference = Path(reference_image_path).expanduser().resolve(strict=True)
-            if not reference.is_file() or not 0 < reference.stat().st_size <= _MAX_REFERENCE_BYTES:
+            image_refs = 0
+            video_refs = 0
+            for raw_item in raw_refs:
+                if not isinstance(raw_item, str):
+                    return attempt.result(error_code="INVALID_ARGUMENT")
+                resolved = Path(raw_item).expanduser().resolve(strict=True)
+                is_vid = resolved.suffix.lower() in _VIDEO_EXTENSIONS
+                if is_vid:
+                    if kind != "video":
+                        return attempt.result(error_code="INVALID_ARGUMENT")
+                    video_refs += 1
+                    max_bytes = _MAX_VIDEO_REFERENCE_BYTES
+                else:
+                    image_refs += 1
+                    max_bytes = _MAX_REFERENCE_BYTES
+                if not resolved.is_file() or not 0 < resolved.stat().st_size <= max_bytes:
+                    return attempt.result(error_code="INVALID_ARGUMENT")
+                references.append(resolved)
+            if image_refs > 5 or video_refs > 1:
                 return attempt.result(error_code="INVALID_ARGUMENT")
+            has_video_reference = video_refs > 0
         except (OSError, ValueError):
             return attempt.result(error_code="INVALID_ARGUMENT")
     level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0)
@@ -583,7 +618,8 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             or (duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)))
             or aspect_ratio not in (None, "16:9", "9:16")
             or output_format not in (None, "video", "gif")
-            or (output_format == "gif" and duration_seconds is not None)):
+            or (output_format == "gif" and duration_seconds is not None)
+            or (has_video_reference and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))):
         return attempt.result(error_code="INVALID_ARGUMENT")
     try:
         if account_matches() is not True:
@@ -596,7 +632,8 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             composer = _Composer(pipe, script, kind, model_label, account_matches, duration_seconds=duration_seconds,
                                  aspect_ratio=aspect_ratio, thinking_level=level, output_format=output_format,
                                  music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,
-                                 reference_required=reference is not None)
+                                 reference_required=bool(references), reference_count=len(references),
+                                 has_video_reference=has_video_reference)
             await composer.navigate(cookies)
             attempt.stage = "open_tools"
             media_tool_point = await composer.open_tools_for("media_tool")
@@ -620,13 +657,21 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             if kind == "video":
                 attempt.stage = "video_options"
                 await composer.wait_video_options()
-                if reference is not None:
+                if references:
                     attempt.stage = "video_reference"
-                    uploaded_reference_token = await composer.attach_reference_image(str(reference), cookies)
-                video_steps = ("format", "aspect") if output_format == "gif" else ("duration", "aspect", "format")
-                for option in video_steps:
-                    attempt.stage = f"video_{option}"
-                    await composer.configure_video_option(option, select=True)
+                    uploaded_reference_token = await composer.attach_reference_image(
+                        [str(item) for item in references], cookies
+                    )
+                if not has_video_reference:
+                    video_steps = ("format", "aspect") if output_format == "gif" else ("duration", "aspect", "format")
+                    for option in video_steps:
+                        attempt.stage = f"video_{option}"
+                        await composer.configure_video_option(option, select=True)
+            elif kind == "music" and references:
+                attempt.stage = "music_options"
+                uploaded_reference_token = await composer.attach_reference_image(
+                    [str(item) for item in references], cookies
+                )
             attempt.stage = "edit_prompt"
             await composer.focus_empty_editor(cookies)
             prompt = prompt.replace("\r\n", "\n")
@@ -650,7 +695,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             attempt.selected_model_verified = True
             await composer.exit_menu()
             await composer.wait("model_menu_closed")
-            if kind == "video":
+            if kind == "video" and not has_video_reference:
                 attempt.stage = "video_format"
                 await composer.configure_video_option("format", select=False)
             music_tokens: dict[str, str] = {}
@@ -660,7 +705,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
                         attempt.stage = f"music_{option}"
                         music_tokens[option] = await composer.configure_music_option(option, select=False)
             attempt.stage = "verify_composer"
-            reference_token = await composer.wait("reference_token") if reference is not None else None
+            reference_token = await composer.wait("reference_token") if references else None
             if reference_token != uploaded_reference_token:
                 raise TaskApprovalBrowserUnavailable("The native reference changed before submission.")
             baseline = await composer.evaluate("status")

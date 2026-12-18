@@ -159,6 +159,7 @@ async def submit_media(request: dict[str, Any], *, operation: str,
         media_type=media_type, model=model, thinking_level=thinking_level,
         duration_seconds=request.get("duration_seconds"), delete_after_seconds=request.get("delete_after_seconds"),
         aspect_ratio=request.get("aspect_ratio"), image_path=request.get("image_path"),
+        image_paths=request.get("image_paths"), video_path=request.get("video_path"),
         output_format=request.get("output_format"), resolution=request.get("resolution"),
     )
     if invalid:

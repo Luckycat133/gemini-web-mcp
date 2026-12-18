@@ -201,7 +201,11 @@ def classify_generated_media(
         "image": {ArtifactKind.IMAGE}, "image_edit": {ArtifactKind.IMAGE},
         "video": {ArtifactKind.VIDEO}, "music": {ArtifactKind.AUDIO, ArtifactKind.VIDEO},
     }.get(media_type, set())
-    primary = tuple(item for item in artifacts if item.kind in allowed)
+    primary = tuple(
+        item for item in artifacts
+        if item.kind in allowed
+        or (media_type == "video" and item.kind == ArtifactKind.IMAGE and item.mime_type == "image/gif")
+    )
     state = classify_artifact_state(response, primary)
     if state != ArtifactState.QUEUED and failures and (
         state == ArtifactState.EMPTY or (media_type == "video" and not any(a.state == ArtifactState.LOCAL for a in primary))
@@ -590,7 +594,14 @@ def _response_media_items(response, media_type: str) -> list:
             return images or list(getattr(response, "media", None) or [])
         return images
     if media_type == "video":
-        return list(getattr(response, "videos", None) or [])
+        videos = list(getattr(response, "videos", None) or [])
+        if videos:
+            return videos
+        return [
+            item for item in response_image_items(response, generated_only=True)
+            if type(item).__name__ == "AnimatedGeneratedImage"
+            or str(getattr(item, "title", "") or "").lower().endswith(".gif")
+        ]
     return list(getattr(response, "media", None) or [])
 
 

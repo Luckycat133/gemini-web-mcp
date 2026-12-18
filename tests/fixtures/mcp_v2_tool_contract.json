@@ -185,7 +185,7 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "2340128ac0277f650e1fc0faf087098c6018a1907d5d6578d5a40aba0b6e166c",
+        "input_schema_sha256": "cec4585ec615b161145beca516cca36503bf0ee1fd0cd14ae9c63d64c7003105",
         "name": "create",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -223,13 +223,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6e9004d390a3fa755bf7c69f370549d64b294ef38175255b09a33dae469683e1",
+        "input_schema_sha256": "0dae4484416267731983acaaf860a2131422c81e9f87d1ea473fa48a162c0a80",
         "name": "generate-music",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "975b57708dcb9792204145b6b274b57677985e75c6c5aad3a724725010b4915a",
+        "input_schema_sha256": "19b240669273734e71b085ebdfd7e9c7d44707799d3bb9cb3b066a4076250d57",
         "name": "generate-video",
         "output_schema_sha256": null
       },
@@ -279,13 +279,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6f8efe83c966d8b8669547d7d645d7d519d0a6658bcabe7d63659822fab7dd72",
+        "input_schema_sha256": "b561db2621300233f999c243cb7b12cd442c1c755ee87f17e09e78576b8c327b",
         "name": "gemini_generate_music",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "37f5702377f316897530b3e8290000bd70bec8df3e2c49fa88ea4d79569ae741",
+        "input_schema_sha256": "71ac977f507350f92a1330492ad968fbafd288bbd6834592cca51b8576d3ab87",
         "name": "gemini_generate_video",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },

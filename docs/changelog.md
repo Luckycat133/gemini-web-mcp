@@ -6,6 +6,17 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.36] - 2026-12-18
+
+### Added
+- Support up to 5 reference photos (`image_paths`) and uploaded video editing/remix (`video_path`) for **Gemini Omni** video generation across `generate-video`, `gemini_generate_video`, `gemini_generate_media`, `skill_server.create`, `native_media_generation`, and `native_media_browser` (`js`/`py`).
+- Support Photo-to-Music (`image_path`) for **Lyria 3.5** music generation across `generate-music`, `gemini_generate_music`, `gemini_generate_media`, `skill_server.create`, and the native music composer.
+
+### Fixed
+- Enforce live Gemini Web `PI8Ctf` video-upload companion stripping (`video_path` rejects `duration_seconds`, `aspect_ratio`, `output_format`, and mixing with `image_path`/`image_paths`) and keep reference-image video generation constrained to `duration_seconds=10`.
+- Accept verified `image/gif` artifacts and `AnimatedGeneratedImage` items under `media_type="video"` in `media_storage.py` and detect Video GIF `<img>` elements in `native_media_browser.js`.
+- Update stale tool descriptions from Nano Banana 2 / Veo 3.1 to **Nano Banana 3** (images) and **Gemini Omni** (videos), and align `gemini-web-core>=0.1.18,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.18"`).
+
 ## [0.25.35] - 2026-12-18
 
 ### Added
