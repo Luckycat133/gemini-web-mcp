@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (0.25.30)</h1>
+<h1 align="center">Gemini Web MCP (0.25.36)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
@@ -22,15 +22,22 @@
 
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Hydrogen Chat can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> **Status: Local Source / Unreleased Fix (`0.25.30`; verified releases on `main`, active development on `dev`)**
+> **Status: `0.25.36` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
 
 > Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
 
+## Ecosystem & Desktop App
+
+Prefer a native UI instead of managing CLI flags and cookie helpers by hand?
+
+- **[Gemini Web Studio (`gemini-web-app`)](https://github.com/Luckycat133/gemini-web-app)**: Native macOS 14+ SwiftUI desktop & menu bar hub for installing/managing `api`, `mcp`, and `approve` modules independently, monitoring live queues (`max_concurrency` / `max_queue`), reading structured logs, and refreshing cookies. Documents an [Open Control Plane HTTP API v1](https://github.com/Luckycat133/gemini-web-app/blob/main/docs/CONTROL_PLANE_SPEC.md) for community **Windows / Web / TUI** clients.
+- **[gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway)**: Standalone local Anthropic (`/v1/messages`) & OpenAI (`/v1/chat/completions`, `/v1/images/generations`, `/v1/images/edits`) HTTP gateway with sticky-session caching and per-model concurrency lanes.
+
 ## What It Does
 
-Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes.
+Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes — including **Nano Banana 3** (`1K`/`2K`, 5 aspect ratios, GIF, multi-image reference & edits), **Gemini Omni** video (`10s`/`15s`, up to 5 reference photos, uploaded video editing/remix, Video GIF), **Lyria 3.5** music (duration/vocals/18 genres + Photo-to-Music), Deep Research, NotebookLM, and async Tasks.
 
-Current local source/fix version is `0.25.30` (unreleased). Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Current version is `0.25.36`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
 Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
@@ -56,7 +63,7 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.30` (unreleased). Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.36`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
 
 ```bash
 clawhub install gemini-web-mcp

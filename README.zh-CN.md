@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.30)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.36)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -18,7 +18,11 @@
 
 > ⚠️ 免责声明: 本项目仅供技术研究与教育用途。使用逆向工程方式访问 Gemini Web 可能违反 Google 服务条款，并存在账户被限制的风险。
 
-基于 Gemini Web 网页版逆向工程的 MCP 服务器，支持 Claude Desktop、VS Code 等任何 MCP/Skills 兼容的 AI 应用。
+基于 Gemini Web 网页版逆向工程的 MCP 服务器，支持 Claude Desktop、VS Code 等任何 MCP/Skills 兼容的 AI 应用，现已完整支持 **Nano Banana 3**（`1K`/`2K`、5 画幅、GIF、多图参考编辑）、**Gemini Omni** 视频（`10s`/`15s`、最多 5 张参考图、上传视频编辑/混剪、Video GIF）与 **Lyria 3.5** 音乐（含 Photo-to-Music）。
+
+### 模块化生态与桌面端 App
+- **[Gemini Web Studio（`gemini-web-app`）](https://github.com/Luckycat133/gemini-web-app)**：原生 macOS 14+ SwiftUI 桌面端与菜单栏控制中心，支持 `api` / `mcp` / `approve` 独立安装配置、实时队列与并发调度（`max_concurrency` / `max_queue`）、高可读日志、内置 Cookie 刷新，并提供 [Open Control Plane HTTP API v1 规范](https://github.com/Luckycat133/gemini-web-app/blob/main/docs/CONTROL_PLANE_SPEC.md) 供社区开发 Windows / Web / TUI 客户端。
+- **[gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway)**：独立本地 Anthropic（`/v1/messages`）+ OpenAI（`/v1/chat/completions`、`/v1/images/generations`、`/v1/images/edits`）HTTP 网关。
 
 ---
 
@@ -36,7 +40,7 @@
 
 HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Hydrogen Chat 仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
 
-当前源码／本地修复版本为 `0.25.30`（尚未发布）。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+当前源码版本为 `0.25.36`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
 统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
