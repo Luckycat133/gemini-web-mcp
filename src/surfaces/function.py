@@ -23,7 +23,7 @@ from gemini_web_core.client_wrapper import get_gemini_client, init_startup_infra
 from ..domain import DomainErrorCode, DomainResult
 from ..services.background import submit_media
 from ..services.media_generation import (
-    ImageOutputFormat, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
+    ImageOutputFormat, ImageResolution, MusicDuration, MusicGenre, MusicVocals, VideoOutputFormat,
     music_option_arguments, music_options_error, video_options_error,
 )
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
@@ -33,7 +33,7 @@ from gemini_web_core.services.quota import fetch_initialized_quota_summary, form
 from ..tools.annotations import MUTATES_REMOTE, READS_PRIVATE_REMOTE
 from ..tools.task_generation import register_lean_task_tool, register_task_generation_tools
 from ..tools.operations import register_lean_operation_tool, register_operation_tools
-from ..tools.utils import validate_optional_image_path
+from ..tools.utils import validate_optional_image_path, validate_optional_video_path
 from .assist import register_assist_tools, register_lean_assist_tools
 from .catalogs import FUNCTION_FULL_TOOLS
 
@@ -41,8 +41,10 @@ logger = logging.getLogger(__name__)
 _MediaWait = Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] | None
 _INSTRUCTIONS = """
 Tools: `ask-gemini` (chat, multi-turn sessions, Notebooks, and `inputs` up to 16 images/files/URLs),
-`generate-image` (create or edit via image_paths/source_operation_id), `generate-video` (10s/15s, 16:9/9:16),
-`generate-music` (duration/vocals/genre), `run-research`, `run-task`, `get-operation`, `check-quota`.
+`generate-image` (1K/2K, 5 ratios, GIF, multi-ref & multi-turn edits),
+`generate-video` (10s/15s, 16:9/9:16, video/GIF, up to 5 reference photos or video edit),
+`generate-music` (duration/vocals/18 genres + photo-to-music), `run-research`, `run-task`,
+`get-operation`, `check-quota`.
 Models: `hydrogen` (default), `neon`, `carbon`, `auto`; thinking_level: `low`/`medium` (default)/`high`.
 On RATE_LIMITED, follow the reported cooldown and use `check-quota` to check account balance.
 For unconfirmed limits, wait before one retry or try off-peak. Resume pending or unverified work with the original
@@ -61,8 +63,10 @@ async def _submit(
     output_dir: str | None, filename: str | None,
     retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
     operation: str, edit: bool, duration_seconds: int | None = None, aspect_ratio: str | None = None,
+    resolution: ImageResolution | None = None,
     output_format: str | None = None,
-    image_paths: list[str] | None = None, source_operation_id: str | None = None,
+    image_paths: list[str] | None = None, video_path: str | None = None,
+    source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     wait_seconds: int | None = 0,
     music_duration: MusicDuration | None = None, music_vocals: MusicVocals | None = None,
@@ -89,7 +93,8 @@ async def _submit(
         media_type=media_type, model=model, thinking_level=thinking_level,
         duration_seconds=duration_seconds, delete_after_seconds=delete_after_seconds,
         background=True, aspect_ratio=aspect_ratio, image_path=image_path,
-        output_format=output_format,
+        image_paths=image_paths, video_path=video_path,
+        output_format=output_format, resolution=resolution,
     )
     if invalid:
         return _invalid_media(invalid)
@@ -103,6 +108,9 @@ async def _submit(
     valid, safe_path, message = validate_optional_image_path(image_path)
     if not valid:
         return _invalid_media(message or "Invalid image path.")
+    valid_vid, safe_video_path, vid_message = validate_optional_video_path(video_path)
+    if not valid_vid:
+        return _invalid_media(vid_message or "Invalid video path.")
     request_payload: dict[str, Any] = {
         "prompt": prompt, "media_type": media_type, "model": model, "thinking_level": thinking_level,
         "image_path": safe_path, "output_dir": output_dir, "filename": filename,
@@ -112,8 +120,12 @@ async def _submit(
         "image_paths": image_paths, "source_operation_id": source_operation_id, "source_artifact_id": source_artifact_id,
         **music_option_arguments(music_duration, music_vocals, music_genre),
     }
+    if safe_video_path is not None:
+        request_payload["video_path"] = safe_video_path
     if output_format is not None:
         request_payload["output_format"] = output_format
+    if resolution is not None:
+        request_payload["resolution"] = resolution
     result = await submit_media(request_payload, operation=operation, operation_id=operation_id)
     handle = result.data.operation_id if result.data else None
     if result.ok and handle and resolved_wait > 0:
@@ -143,6 +155,7 @@ async def _submit(
 async def generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     source_operation_id: str | None = None,
@@ -155,11 +168,13 @@ async def generate_image(
 ) -> list[TextContent]:
     """Generate a new image (or GIF) or edit/transform existing images.
 
-    Accepts optional `output_format` (`"image"` or `"gif"`). Pass local `image_paths`
-    (edit sources or style/character references) or `source_operation_id` (+ optional
-    `source_artifact_id`) to iterate on a prior generated image. Returns an operation
-    handle immediately. Use `get-operation` to resume, or pass `wait_seconds` to
-    observe progress in this call.
+    Accepts optional `resolution` (`"1K"` or `"2K"` for static images) and
+    `output_format` (`"image"` or `"gif"`; GIF disables resolution and only
+    allows `"16:9"`/`"9:16"`). Pass local `image_paths` (edit sources or
+    style/character references) or `source_operation_id` (+ optional
+    `source_artifact_id`) to iterate on a prior generated image. Returns an
+    operation handle immediately. Use `get-operation` to resume, or pass
+    `wait_seconds` to observe progress in this call.
     """
     is_op_edit = source_operation_id is not None
     return await _submit(
@@ -168,7 +183,7 @@ async def generate_image(
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None,
         operation="gemini_edit_image" if is_op_edit else "gemini_generate_image",
-        edit=is_op_edit, aspect_ratio=aspect_ratio, output_format=output_format,
+        edit=is_op_edit, aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format,
         image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds, ctx=ctx, compact=True,
@@ -182,22 +197,26 @@ async def generate_video(
     aspect_ratio: Literal["16:9", "9:16"] | None = None,
     output_format: VideoOutputFormat | None = None,
     image_path: str | None = None,
+    image_paths: list[str] | None = None,
+    video_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: _MediaWait = 0,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate a video (10s or 15s, 16:9 or 9:16, video or gif).
+    """Generate or edit a video via Gemini Omni (10s/15s, 16:9/9:16, video/gif).
 
-    Accepts optional `output_format` (`"video"` or `"gif"`) and `image_path` for an
-    optional first-frame reference (10s only). Returns an operation handle
-    immediately. Use `get-operation` to resume, or pass `wait_seconds` to observe
-    progress in this call.
+    Supports single `image_path` or up to 5 reference photos via `image_paths`
+    (10s only), or `video_path` to edit/remix an existing local video clip
+    (disables duration/aspect/format overrides). Returns an operation handle
+    immediately. Use `get-operation` to resume, or pass `wait_seconds` to
+    observe progress in this call.
     """
     return await _submit(
         prompt=prompt, media_type="video", model="hydrogen", thinking_level="standard",
-        image_path=image_path, output_dir=output_dir, filename=filename,
+        image_path=image_path, image_paths=image_paths, video_path=video_path,
+        output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_video", edit=False,
         duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, output_format=output_format,
@@ -211,20 +230,22 @@ async def generate_music(
     duration: MusicDuration | None = None,
     vocals: MusicVocals | None = None,
     genre: MusicGenre | None = None,
+    image_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
     wait_seconds: _MediaWait = 0,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate music or songs (short/standard, instrumental/vocals/auto, 18 genres).
+    """Generate music or songs via Lyria 3.5 (short/standard, instrumental/vocals/auto, 18 genres).
 
-    Returns an operation handle immediately. Use `get-operation` to resume, or pass
-    `wait_seconds` to observe progress in this call.
+    Accepts an optional `image_path` photo reference for photo-to-music scoring.
+    Returns an operation handle immediately. Use `get-operation` to resume, or
+    pass `wait_seconds` to observe progress in this call.
     """
     return await _submit(
         prompt=prompt, media_type="music", model="hydrogen", thinking_level="standard",
-        image_path=None, output_dir=output_dir, filename=filename,
+        image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_music", edit=False,
         music_duration=duration, music_vocals=vocals, music_genre=genre,
@@ -248,6 +269,7 @@ async def check_quota(ctx: Context | None = None) -> list[TextContent]:
 async def gemini_generate_image(
     prompt: str,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     image_paths: list[str] | None = None,
     model: str | None = None,
@@ -259,19 +281,19 @@ async def gemini_generate_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Generate an image via Gemini Web (Nano Banana 2.1 / Nano Banana Pro).
+    """Generate an image via Gemini Web (Nano Banana 3).
 
     Accepts optional ordered reference image_paths, aspect_ratio (16:9, 9:16,
-    1:1, 4:3, 3:4), and output_format ("image" or "gif"). Defaults to 4 Hydrogen
-    and returns an operation handle. Set wait_seconds to observe that operation
-    for this call.
+    1:1, 4:3, 3:4), resolution ("1K" or "2K" for static images), and
+    output_format ("image" or "gif"). Defaults to 4 Hydrogen and returns an
+    operation handle. Set wait_seconds to observe that operation for this call.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_image", edit=False,
-        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
+        aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format, image_paths=image_paths,
         wait_seconds=wait_seconds,
     )
 
@@ -284,6 +306,7 @@ async def gemini_edit_image(
     source_operation_id: str | None = None,
     source_artifact_id: str | None = None,
     aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None,
+    resolution: ImageResolution | None = None,
     output_format: ImageOutputFormat | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
@@ -294,19 +317,20 @@ async def gemini_edit_image(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Edit a local or previously generated image via Gemini Web (Nano Banana 2.1 / Pro).
+    """Edit a local or previously generated image via Gemini Web (Nano Banana 3).
 
     Requires image_path, ordered image_paths, or source_operation_id (+ optional
-    source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4) and
-    output_format ("image" or "gif"), and returns an operation handle. Set
-    wait_seconds to observe that operation.
+    source_artifact_id). Supports aspect_ratio (16:9, 9:16, 1:1, 4:3, 3:4),
+    resolution ("1K" or "2K" for static images), and output_format ("image" or
+    "gif"), and returns an operation handle. Set wait_seconds to observe that
+    operation.
     """
     return await _submit(
         prompt=prompt, media_type="image", model=model, thinking_level=thinking_level,
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_edit_image", edit=True,
-        aspect_ratio=aspect_ratio, output_format=output_format, image_paths=image_paths,
+        aspect_ratio=aspect_ratio, resolution=resolution, output_format=output_format, image_paths=image_paths,
         source_operation_id=source_operation_id, source_artifact_id=source_artifact_id,
         wait_seconds=wait_seconds,
     )
@@ -319,6 +343,8 @@ async def gemini_generate_video(
     aspect_ratio: Literal["16:9", "9:16"] | None = None,
     output_format: VideoOutputFormat | None = None,
     image_path: str | None = None,
+    image_paths: list[str] | None = None,
+    video_path: str | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
     output_dir: str | None = None,
@@ -328,16 +354,18 @@ async def gemini_generate_video(
     delete_after_seconds: int | None = None,
     operation_id: str | None = None,
 ) -> list[TextContent]:
-    """Generate a video via Gemini Web's native Create video composer (Gemini Omni).
+    """Generate or edit a video via Gemini Web's native Create video composer (Gemini Omni).
 
-    Accepts duration_seconds 10 or 15 (10s only when image_path reference frame
-    is attached), aspect_ratio 16:9 or 9:16, and output_format "video" or "gif".
-    Defaults to 4 Hydrogen and returns an operation handle. Set wait_seconds to
-    observe that operation.
+    Accepts duration_seconds 10 or 15 (10s only when reference photos are
+    attached), aspect_ratio 16:9 or 9:16, output_format "video" or "gif",
+    single image_path or up to 5 reference photos via image_paths, or
+    video_path to edit/remix an uploaded local video. Defaults to 4 Hydrogen
+    and returns an operation handle. Set wait_seconds to observe that operation.
     """
     return await _submit(
         prompt=prompt, media_type="video", model=model, thinking_level=thinking_level,
-        image_path=image_path, output_dir=output_dir, filename=filename,
+        image_path=image_path, image_paths=image_paths, video_path=video_path,
+        output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_video", edit=False,
         duration_seconds=duration_seconds, aspect_ratio=aspect_ratio, output_format=output_format,
@@ -351,6 +379,7 @@ async def gemini_generate_music(
     music_duration: MusicDuration | None = None,
     music_vocals: MusicVocals | None = None,
     music_genre: MusicGenre | None = None,
+    image_path: str | None = None,
     model: str | None = None,
     thinking_level: str = "standard",
     output_dir: str | None = None,
@@ -363,13 +392,12 @@ async def gemini_generate_music(
     """Generate music or songs via Gemini Web's native Create music composer (Lyria 3.5).
 
     Supports music_duration (short, standard), music_vocals (instrumental, vocals,
-    auto), and music_genre (auto, pop, hip_hop, rock, kpop, latin, electronic, rnb,
-    country, afrobeats, reggae, jazz_blues, classical, folk, lofi, acoustic,
-    cinematic, ambient). Defaults to 4 Hydrogen and returns an operation handle.
+    auto), music_genre (18 genres), and optional image_path photo-to-music scoring.
+    Defaults to 4 Hydrogen and returns an operation handle.
     """
     return await _submit(
         prompt=prompt, media_type="music", model=model, thinking_level=thinking_level,
-        image_path=None, output_dir=output_dir, filename=filename,
+        image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
         operation_id=operation_id, operation="gemini_generate_music", edit=False,
         music_duration=music_duration, music_vocals=music_vocals, music_genre=music_genre,

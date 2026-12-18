@@ -37,7 +37,7 @@ OPTIONAL_IMPORTS = {
 
 EXPECTED_REQUIREMENTS = {
     "curl-cffi": "curl-cffi>=0.16.2,<0.18",
-    "gemini-web-core": "gemini-web-core>=0.1.16,<0.2",
+    "gemini-web-core": "gemini-web-core>=0.1.18,<0.2",
     "gemini-webapi": "gemini-webapi>=2.1.1,<3",
     "jsonschema": "jsonschema>=4.0.0,<5",
     "mcp": "mcp>=2.0.0,<3",

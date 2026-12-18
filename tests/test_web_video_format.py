@@ -23,9 +23,9 @@ def _sdk_video_request():
 
 
 def test_native_video_format_67_writes_observed_gvd_field_five():
-    # Official frontend hve[67]=2 -> ive() -> og(gvd,5,2), in addition
-    # to the separate selected companion IDs in query field56.
-    assert VIDEO_FORMAT_CODES == {67: 2}
+    # Official frontend PI8Ctf lDe={[66]:1,[67]:2} -> mDe() -> og(FH,5,code),
+    # in addition to the separate selected companion IDs in query field56.
+    assert VIDEO_FORMAT_CODES == {66: 1, 67: 2}
     request = _sdk_video_request()
     apply_video_generation_transport(request, duration_seconds=15, aspect_ratio="9:16",
                                      format_code=VIDEO_FORMAT_CODES[67])
@@ -35,6 +35,20 @@ def test_native_video_format_67_writes_observed_gvd_field_five():
     assert request[54] == []
 
 
+def test_native_video_format_66_gif_writes_field_five_and_rejects_duration():
+    request = _sdk_video_request()
+    apply_video_generation_transport(request, aspect_ratio="9:16", format_code=VIDEO_FORMAT_CODES[66])
+    assert request[49] == 11
+    assert request[0][9] == [None] * 6 + [[[None, None, None, 2, 1]]]
+    assert request[0][9][6][0][4] == 1
+
+    bad = _sdk_video_request()
+    original = deepcopy(bad)
+    with pytest.raises(ValueError, match="duration_seconds"):
+        apply_video_generation_transport(bad, duration_seconds=10, format_code=VIDEO_FORMAT_CODES[66])
+    assert bad == original
+
+
 def test_omitted_video_format_preserves_the_legacy_payload_shape():
     request = _sdk_video_request()
     apply_video_generation_transport(request)
@@ -42,7 +56,7 @@ def test_omitted_video_format_preserves_the_legacy_payload_shape():
     assert len(request[0][9][6][0]) == 4
 
 
-@pytest.mark.parametrize("invalid", [False, True, 0, 1, 3, 67, 2.0, "2", [], {}])
+@pytest.mark.parametrize("invalid", [False, True, 0, 3, 66, 67, 2.0, "2", [], {}])
 def test_invalid_format_is_rejected_before_mutating_the_request(invalid):
     request = _sdk_video_request()
     original = deepcopy(request)

@@ -20,7 +20,7 @@ from gemini_web_core.domain.results import classify_exception
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..infrastructure.native_media_browser import run_native_media_browser
 from gemini_web_core.infrastructure.rpc_contracts import read_completed_empty_media_turn, read_completed_music_failure_turn
-from ..tools.utils import validate_optional_image_path
+from ..tools.utils import validate_optional_image_path, validate_optional_video_path
 from gemini_web_core.services.client_timeouts import client_readback_scope
 from .media_generation import MusicDuration, MusicGenre, MusicVocals, music_option_arguments, music_options_error
 from gemini_web_core.services.model_policy import ModelPolicyError, ModelSelection, account_model_tier, membership_restriction, model_policy_family
@@ -172,16 +172,40 @@ async def generate_native_media_response(
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if output_format is not None and (media_type != "video" or output_format not in ("video", "gif")):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
+    if output_format == "gif" and duration_seconds is not None:
+        raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if media_type not in {"music", "video"} or arguments.get("chat"):
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
-    reference_image = None
+    reference_files: list[str] = []
     if references := arguments.get("files"):
-        if (media_type != "video" or not isinstance(references, list) or len(references) != 1
-                or not isinstance(references[0], str)):
+        if not isinstance(references, list) or not all(isinstance(item, str) for item in references):
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
-        valid, reference_image, _ = validate_optional_image_path(references[0])
-        if not valid or reference_image is None:
-            raise NativeMediaGenerationError("INVALID_ARGUMENT")
+        if media_type == "music":
+            if len(references) != 1:
+                raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
+            valid, safe_img, _ = validate_optional_image_path(references[0])
+            if not valid or safe_img is None:
+                raise NativeMediaGenerationError("INVALID_ARGUMENT")
+            reference_files = [safe_img]
+        elif media_type == "video":
+            image_count = 0
+            video_count = 0
+            for raw_ref in references:
+                valid_img, safe_img, _ = validate_optional_image_path(raw_ref)
+                if valid_img and safe_img is not None:
+                    image_count += 1
+                    reference_files.append(safe_img)
+                    continue
+                valid_vid, safe_vid, _ = validate_optional_video_path(raw_ref)
+                if valid_vid and safe_vid is not None:
+                    video_count += 1
+                    reference_files.append(safe_vid)
+                    continue
+                raise NativeMediaGenerationError("INVALID_ARGUMENT")
+            if image_count > 5 or video_count > 1 or (video_count > 0 and image_count > 0):
+                raise NativeMediaGenerationError("INVALID_ARGUMENT")
+        else:
+            raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
     requested = arguments.get("model") or "flash"
     selected = client._resolve_policy_model(requested)
     tier = account_model_tier(client)
@@ -245,10 +269,14 @@ async def generate_native_media_response(
 
     options: dict[str, Any] = {}
     parameters = inspect.signature(run_native_media_browser).parameters
-    if reference_image is not None:
+    if len(reference_files) == 1 and validate_optional_image_path(reference_files[0])[0]:
         if "reference_image_path" not in parameters:
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
-        options["reference_image_path"] = reference_image
+        options["reference_image_path"] = reference_files[0]
+    elif reference_files:
+        if "reference_paths" not in parameters:
+            raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
+        options["reference_paths"] = reference_files
     for music_name, music_value in music_option_arguments(music_duration, music_vocals, music_genre).items():
         if music_name not in parameters:
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")

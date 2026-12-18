@@ -7,6 +7,7 @@ from typing import List, Optional
 from ..adapters.mcp_sdk import TextContent
 
 MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_VIDEO_ATTACHMENT_BYTES = 100 * 1024 * 1024
 IMAGE_ATTACHMENT_EXTENSIONS = {
     ".bmp",
     ".gif",
@@ -18,6 +19,14 @@ IMAGE_ATTACHMENT_EXTENSIONS = {
     ".tif",
     ".tiff",
     ".webp",
+}
+VIDEO_ATTACHMENT_EXTENSIONS = {
+    ".avi",
+    ".m4v",
+    ".mkv",
+    ".mov",
+    ".mp4",
+    ".webm",
 }
 
 
@@ -90,6 +99,20 @@ def validate_optional_image_path(image_path: Optional[str]) -> tuple[bool, Optio
     if not ok:
         return False, None, message
     return True, paths[0], ""
+
+
+def validate_optional_video_path(video_path: Optional[str]) -> tuple[bool, Optional[str], str]:
+    """Validate one optional local video attachment path (for Gemini Omni video editing/remix)."""
+    if not video_path:
+        return True, None, ""
+    ok, value = validate_local_file_path(
+        video_path,
+        allowed_extensions=VIDEO_ATTACHMENT_EXTENSIONS,
+        max_bytes=MAX_VIDEO_ATTACHMENT_BYTES,
+    )
+    if not ok:
+        return False, None, value
+    return True, value, ""
 
 
 def extract_remote_chat_id(response) -> Optional[str]:

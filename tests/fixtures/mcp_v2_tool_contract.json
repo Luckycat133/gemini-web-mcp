@@ -185,13 +185,13 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "876948cdaa724bbb27c7e41186e1ffd456151063e62c26ef64c42694d45764a4",
+        "input_schema_sha256": "cec4585ec615b161145beca516cca36503bf0ee1fd0cd14ae9c63d64c7003105",
         "name": "create",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "68d3c6820ec1456bedb383d7de54a3620dffbb0ee95f48c630811a6e07b69954",
+        "input_schema_sha256": "cfe9a9877ed7a2cadb5c041f16a72d95674ea9a000ea428d15e10dfe71c4dc03",
         "name": "edit",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -217,19 +217,19 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "7b9de141c4c0b523b8de2240d772cc33be130a66f2054c0eb34b557eaac1a963",
+        "input_schema_sha256": "4dd3f7ef9714b811923923ee6b9bb0b075e7abcddfbc4fbea469a3550ea3f3ae",
         "name": "generate-image",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6e9004d390a3fa755bf7c69f370549d64b294ef38175255b09a33dae469683e1",
+        "input_schema_sha256": "0dae4484416267731983acaaf860a2131422c81e9f87d1ea473fa48a162c0a80",
         "name": "generate-music",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "975b57708dcb9792204145b6b274b57677985e75c6c5aad3a724725010b4915a",
+        "input_schema_sha256": "19b240669273734e71b085ebdfd7e9c7d44707799d3bb9cb3b066a4076250d57",
         "name": "generate-video",
         "output_schema_sha256": null
       },
@@ -267,25 +267,25 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "d4a4902d9c72d10808d1c3d6d45badbe31602d60c2f352f11f73744e63be5624",
+        "input_schema_sha256": "41345f8da4717c1317423c49e413f5218961b584900b22fc91d6db2955dc5d9b",
         "name": "gemini_edit_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "ad3fea119aa1e6e8be91796ed5f807a8b26059917dde609f6bac144db93d4cd9",
+        "input_schema_sha256": "d509f23934d1dbd03a23af2466cec0c67dc6aca36a87ae1c9d8b6a1e13c69783",
         "name": "gemini_generate_image",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6f8efe83c966d8b8669547d7d645d7d519d0a6658bcabe7d63659822fab7dd72",
+        "input_schema_sha256": "b561db2621300233f999c243cb7b12cd442c1c755ee87f17e09e78576b8c327b",
         "name": "gemini_generate_music",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "37f5702377f316897530b3e8290000bd70bec8df3e2c49fa88ea4d79569ae741",
+        "input_schema_sha256": "71ac977f507350f92a1330492ad968fbafd288bbd6834592cca51b8576d3ab87",
         "name": "gemini_generate_video",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },

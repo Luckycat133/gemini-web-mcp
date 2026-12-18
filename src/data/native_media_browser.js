@@ -1,5 +1,5 @@
 async ({action, kind, model, model_token, prompt, url, offset, size, option, duration_seconds, aspect_ratio, output_format, thinking_level,
-        music_duration, music_vocals, music_genre, music_tokens, reference_required, reference_token}) => {
+        music_duration, music_vocals, music_genre, music_tokens, reference_required, reference_count, has_video_reference, reference_token}) => {
     const gemini = "https://gemini.google.com";
     if (location.origin !== gemini || window !== window.top) return null;
     const atComposer = location.pathname === "/app" || location.pathname === "/app/";
@@ -45,25 +45,48 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
             || el.classList.contains("ql-editor");
     });
     const editorText = el => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).replace(/\r\n/g, "\n");
-    const referenceInput = () => Array.from(document.querySelectorAll('input[type="file"][accept="image/*,video/*"]'))
+    const referenceInputSelector = kind === "music"
+        ? 'input[type="file"][accept*="image"]'
+        : 'input[type="file"][accept="image/*,video/*"]';
+    const referenceInput = () => Array.from(document.querySelectorAll(referenceInputSelector))
         .filter(el => !el.disabled);
     const referenceToken = () => {
         const inputs = editors();
         if (inputs.length !== 1) return null;
         const region = inputs[0].closest('.text-input-field');
         if (!region) return null;
+        const expectedCount = Number.isInteger(reference_count) && reference_count > 0 ? reference_count : 1;
         const previews = Array.from(region.querySelectorAll('uploader-file-preview')).filter(visible);
-        if (previews.length !== 1) return null;
-        const images = Array.from(previews[0].querySelectorAll('gem-media-attachment img')).filter(visible);
-        const close = previews[0].querySelectorAll('.gem-attachment-close-button button');
+        if (previews.length !== expectedCount) return null;
         const progress = Array.from(region.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(visible);
         const send = named(["发送消息", "发送", "Send message", "Send"]);
-        if (images.length !== 1 || close.length !== 1 || close[0].matches(':disabled, [aria-disabled="true"]')
-                || progress || send.length !== 1) return null;
-        const img = images[0], source = img.currentSrc || img.getAttribute('src');
-        if (!img.complete || !img.naturalWidth || !img.naturalHeight || !source
-                || !/^blob:https:\/\/gemini\.google\.com\//.test(source)) return null;
-        return `${source}\n${img.naturalWidth}x${img.naturalHeight}`;
+        if (progress || send.length !== 1) return null;
+        const tokens = [];
+        for (const preview of previews) {
+            const close = preview.querySelectorAll('.gem-attachment-close-button button');
+            if (close.length !== 1 || close[0].matches(':disabled, [aria-disabled="true"]')) return null;
+            const images = Array.from(preview.querySelectorAll('gem-media-attachment img')).filter(visible);
+            if (images.length === 1) {
+                const img = images[0], source = img.currentSrc || img.getAttribute('src');
+                if (!img.complete || !img.naturalWidth || !img.naturalHeight || !source
+                        || !/^blob:https:\/\/gemini\.google\.com\//.test(source)) return null;
+                tokens.push(`${source}\n${img.naturalWidth}x${img.naturalHeight}`);
+                continue;
+            }
+            const videos = Array.from(preview.querySelectorAll('gem-media-attachment video')).filter(visible);
+            if (has_video_reference && videos.length === 1) {
+                const vid = videos[0], source = vid.currentSrc || vid.getAttribute('src');
+                if (!source || !/^blob:https:\/\/gemini\.google\.com\//.test(source)) return null;
+                tokens.push(`video:${source}`);
+                continue;
+            }
+            if (has_video_reference && norm(preview.innerText)) {
+                tokens.push(`file:${norm(preview.innerText)}`);
+                continue;
+            }
+            return null;
+        }
+        return tokens.join("\n---\n");
     };
     const selectedTool = () => {
         const labels = kind === "music" ? ["取消选择“音乐”", 'Deselect "Music"', "Cancel music", "close 音乐"]
@@ -199,13 +222,13 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     const hasMusicControls = () => ["duration", "vocals"].every(key => musicButtons(key).length === 1);
     const verifiedMusicControls = () => ["duration", "vocals", "genre"].every(key => !musicSelected[key]
         || (typeof music_tokens?.[key] === "string" && music_tokens[key] === musicToken(key)));
-    const verifiedVideoControls = () => ["duration", "aspect"].every(key => {
+    const verifiedVideoControls = () => has_video_reference || ((videoSelection.format === "gif" ? ["aspect"] : ["duration", "aspect"]).every(key => {
         const buttons = videoButtons(key);
         if (buttons.length !== 1) return false;
         const selection = name(buttons[0]).replace(/^[^，,:：]+[，,:：]\s*/, "");
         return videoChoices[key][videoSelection[key]].includes(selection);
     }) && videoButtons("format").length === 1
-        && videoChoices.format[videoSelection.format].includes(name(videoButtons("format")[0]).replace(/^(格式|Format)[，,:：]\s*/i, ""));
+        && videoChoices.format[videoSelection.format].includes(name(videoButtons("format")[0]).replace(/^(格式|Format)[，,:：]\s*/i, "")));
     const thinkingLabels = {low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"]};
     const thinkingChoice = node => {
         const label = name(node).replace(/^(已选中\s+|Selected\s+)/i, "");
@@ -224,23 +247,37 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
             groups.findIndex(other => other.length === nodes.length && nodes.every(node => other.includes(node))) === index);
         return matching.length === 1 ? matching[0].filter(node => thinkingChoice(node) === thinking_level) : [];
     };
-    const media = () => Array.from(document.querySelectorAll("audio, video")).flatMap(el => {
-        const isVideo = el.localName === "video";
-        if (kind === "video" && !isVideo) return [];
-        // Music can arrive as a video player with cover art and a generated audio track.
-        if (kind === "music" && isVideo) {
-            const musicOutput = el.closest(musicOutputSelector);
-            if (!musicOutput?.closest(responseRegionSelector) || el.closest(userQuerySelector)) return [];
+    const media = () => {
+        const av = Array.from(document.querySelectorAll("audio, video")).flatMap(el => {
+            const isVideo = el.localName === "video";
+            if (kind === "video" && !isVideo) return [];
+            // Music can arrive as a video player with cover art and a generated audio track.
+            if (kind === "music" && isVideo) {
+                const musicOutput = el.closest(musicOutputSelector);
+                if (!musicOutput?.closest(responseRegionSelector) || el.closest(userQuerySelector)) return [];
+            }
+            const source = el.querySelector("source[src]");
+            const location = el.currentSrc || el.getAttribute("src") || source?.getAttribute("src");
+            if (!location || location.length > 8192) return [];
+            const mime = source?.getAttribute("type") || el.getAttribute("type");
+            return [{kind, url: location, mime_type: mime,
+                width: el.videoWidth || null, height: el.videoHeight || null,
+                duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
+                ready: el.readyState >= 1 && !el.error && (!isVideo || (el.videoWidth > 0 && el.videoHeight > 0))}];
+        });
+        if (kind === "video" && output_format === "gif" && av.length === 0) {
+            const gifs = Array.from(document.querySelectorAll(`${responseRegionSelector} img`)).flatMap(el => {
+                if (!visible(el) || el.closest(userQuerySelector)) return [];
+                const location = el.currentSrc || el.getAttribute("src");
+                if (!location || location.length > 8192 || !/^https:\/\/[a-z0-9.-]*googleusercontent\.com\//.test(location)) return [];
+                return [{kind: "video", url: location, mime_type: "image/gif",
+                    width: el.naturalWidth || null, height: el.naturalHeight || null,
+                    duration: null, ready: el.complete && el.naturalWidth > 0 && el.naturalHeight > 0}];
+            });
+            return gifs.slice(0, 12);
         }
-        const source = el.querySelector("source[src]");
-        const location = el.currentSrc || el.getAttribute("src") || source?.getAttribute("src");
-        if (!location || location.length > 8192) return [];
-        const mime = source?.getAttribute("type") || el.getAttribute("type");
-        return [{kind, url: location, mime_type: mime,
-            width: el.videoWidth || null, height: el.videoHeight || null,
-            duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null,
-            ready: el.readyState >= 1 && !el.error && (!isVideo || (el.videoWidth > 0 && el.videoHeight > 0))}];
-    }).slice(0, 12);
+        return av.slice(0, 12);
+    };
 
     if (action === "status") {
         const seen = window.__geminiNativeMediaNodes ||= {ids: new WeakMap(), next: 0};
@@ -371,8 +408,8 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         return tooltip ? coordinate(editors())
             || coordinate(named(["上传和工具", "Upload and tools", "Tools"])) : null;
     }
-    if (action === "reference_input") return kind === "video" && reference_required && referenceInput().length === 1;
-    if (action === "reference_token") return kind === "video" && reference_required ? referenceToken() : null;
+    if (action === "reference_input") return (kind === "video" || kind === "music") && reference_required && referenceInput().length === 1;
+    if (action === "reference_token") return (kind === "video" || kind === "music") && reference_required ? referenceToken() : null;
     if (action === "composer_menu_closed") return visibleMenus().length === 0 && visibleDialogs().length === 0;
     if (action === "tool_unselected") {
         const inputs = editors();

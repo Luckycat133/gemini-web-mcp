@@ -472,7 +472,10 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 delete_after_seconds=request.get("delete_after_seconds"),
                 aspect_ratio=request.get("aspect_ratio"),
                 image_path=request.get("image_path"),
+                image_paths=request.get("image_paths"),
+                video_path=request.get("video_path"),
                 output_format=request.get("output_format"),
+                resolution=request.get("resolution"),
             )
             or music_options_error(
                 media_type=media_type,
@@ -544,6 +547,12 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 raise MediaSourceUnavailable("A local image reference is no longer available.")
             if request.get("image_path"):
                 files.append(request["image_path"])
+            if request.get("video_path"):
+                from ..tools.utils import validate_optional_video_path
+                valid_video, safe_video, _ = validate_optional_video_path(request.get("video_path"))
+                if not valid_video or safe_video is None:
+                    raise MediaSourceUnavailable("A local video reference is no longer available.")
+                files.append(safe_video)
             with ExitStack() as stack:
                 if source_operation and source_artifact:
                     files.insert(0, stack.enter_context(source_image_upload(store, source_operation, source_artifact)))
@@ -583,6 +592,8 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 }
                 if request.get("output_format") is not None:
                     media_kwargs["output_format"] = request.get("output_format")
+                if request.get("resolution") is not None:
+                    media_kwargs["resolution"] = request.get("resolution")
                 response = await generate_media_response(client, **media_kwargs)
             if not store.is_worker_owner(operation_id, worker_token):
                 return

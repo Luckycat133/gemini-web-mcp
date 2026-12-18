@@ -18,11 +18,25 @@ class MediaSourceUnavailable(ValueError):
     pass
 
 
+MAX_VIDEO_REFERENCE_IMAGES = 5
+
+
 def image_workflow_options_error(
     *, media_type: str, image_path: str | None, image_paths: list[str] | None,
     source_operation_id: str | None, source_artifact_id: str | None, background: bool = True,
 ) -> str | None:
     if all(value is None for value in (image_paths, source_operation_id, source_artifact_id)):
+        return None
+    if media_type == "video":
+        if source_operation_id is not None or source_artifact_id is not None:
+            return "Image references and prior artifacts require background image generation or editing."
+        if image_paths is not None:
+            if not background:
+                return "Multiple reference images for video require background generation."
+            if image_path is not None or not image_paths:
+                return "Provide a nonempty image_paths list or a single image_path."
+            if len(image_paths) > MAX_VIDEO_REFERENCE_IMAGES:
+                return f"Gemini Omni video generation supports at most {MAX_VIDEO_REFERENCE_IMAGES} reference images."
         return None
     if media_type != "image" or not background:
         return "Image references and prior artifacts require background image generation or editing."
