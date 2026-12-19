@@ -45,6 +45,12 @@ from gemini_web_core.services.deadlines import await_before_deadline, consume_fi
 from gemini_web_core.services.model_policy import model_policy_scope
 
 from .research_helpers import (
+    _safe_failure_logger as _safe_failure_logger,
+    is_capability_probe_false_negative as is_capability_probe_false_negative,
+    is_research_refusal_reply as is_research_refusal_reply,
+    null_scope as null_scope,
+    resolve_model_name as resolve_model_name,
+    result_from_exception as result_from_exception,
     DeepResearchStart,
     ResearchCleanupPreconditionError,
     _NativeResearchOutcomeUnknown,
