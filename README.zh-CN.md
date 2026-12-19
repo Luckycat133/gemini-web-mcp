@@ -18,7 +18,8 @@
 
 > **想要原生 macOS 图形界面？** 试试 **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)**（[下载最新 DMG/ZIP](https://github.com/Luckycat133/gemini-web-app/releases/latest)）——原生 macOS 14+ SwiftUI 桌面端与菜单栏控制中心，一键安装管理 `api`/`mcp`/`approve`、实时监控 Gemini 4（`Auto`/`Helium`/`Neon`/`Carbon`）并发队列、高可读日志与一键刷新 Cookie。
 
-> ⚠️ 免责声明: 本项目仅供技术研究与教育用途。使用逆向工程方式访问 Gemini Web 可能违反 Google 服务条款，并存在账户被限制的风险。
+> [!NOTE]
+> **非官方本地研究工具：** 与 Google 无关，基于逆向工程的 Gemini Web 行为实现，可能违反 Google 服务条款并存在账号受限风险（生产或合规场景请使用官方 Gemini / Vertex AI API）。全程 100% 本地运行（`127.0.0.1`）、零遥测，会话 Cookie 与请求数据仅保留在本机。
 
 基于 Gemini Web 网页版逆向工程的 MCP 服务器，支持 Claude Desktop、VS Code 等任何 MCP/Skills 兼容的 AI 应用，现已完整支持 **Nano Banana 3**（`1K`/`2K`、5 画幅、GIF、多图参考编辑）、**Gemini Omni** 视频（`10s`/`15s`、最多 5 张参考图、上传视频编辑/混剪、Video GIF）与 **Lyria 3.5** 音乐（含 Photo-to-Music）。
 
@@ -582,7 +583,12 @@ mcp dev src/server.py
 
 ---
 
-## 📄 许可证
+## 📄 许可证与社区
+
+- **生态路线图：** [ROADMAP.md](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md)
+- **参与贡献：** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **安全与隐私：** [SECURITY.md](SECURITY.md)
+- **社区讨论与问答：** [Gemini Web Ecosystem Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
 
 MCP 服务器源码与仓库开发 skill 使用 [AGPL-3.0-only](LICENSE)。ClawHub 上的运行 skill 包使用 MIT-0。
 
