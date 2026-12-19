@@ -452,6 +452,37 @@ def test_prompt_manager_create_generates_id_and_persists(tmp_path, monkeypatch):
     assert prompt["category"] == "custom"
 
 
+@pytest.mark.parametrize("first,second", [("My Notes", "My_Notes"), ("My_Notes", "My Notes")])
+def test_prompt_manager_distinct_names_do_not_replace_slug_neighbours(tmp_path, monkeypatch, first, second):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    mgr = PromptManager(target)
+    first_id = mgr.create(first, "keep")
+    held_id = mgr.create("my_notes_2", "also keep")
+    second_id = mgr.create(second, "new")
+    assert len({first_id, held_id, second_id}) == 3
+    mgr = PromptManager(target)
+    assert mgr.create(second.upper(), "revised") == second_id
+    assert mgr.get_by_name(second)["content"] == "revised"
+    assert mgr.delete(second)
+    remaining = PromptManager(target)
+    assert remaining.get_by_name(first)["content"] == "keep"
+    assert remaining.get_by_name("my_notes_2")["content"] == "also keep"
+    assert remaining.get_by_name(second) is None
+
+
+def test_prompt_manager_uses_existing_name_even_if_saved_under_custom_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    entry = {"id": "old-7", "name": "Draft Notes", "content": "old",
+             "category": "notes", "description": "retain me"}
+    target.write_text(json.dumps({"prompts": {"old-7": entry}}), encoding="utf-8")
+    assert PromptManager(target).create("DRAFT NOTES", "new", "work") == "old-7"
+    assert PromptManager(target).list_all() == [
+        {**entry, "name": "DRAFT NOTES", "content": "new", "category": "work"},
+    ]
+
+
 def test_prompt_manager_delete_removes_and_persists(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
     f = tmp_path / "prompts.json"

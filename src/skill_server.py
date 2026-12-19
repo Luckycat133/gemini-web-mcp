@@ -183,7 +183,7 @@ mcp = MCPServer(
 - **cleanup**: dry-run or delete test artifacts by marker
 
 ## Models
-- helium (default for search and multimodal work; legacy alias: hydrogen), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
+- hydrogen (default for search and multimodal work), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
 - flash-lite requires fresh same-account basic Flash quota exhaustion and has no selectable thinking strength
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
@@ -307,10 +307,22 @@ class PromptManager:
 
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
-        prompt_id = name.lower().replace(" ", "_")
+        name_key = name.lower()
         with self._write_lock:
             data = self._data.copy()
+            # Display names are case-insensitive, but spaces and underscores are distinct.
+            # Reuse an imported prompt's actual key, not a slug guessed from its name.
+            prompt_id = next((key for key, entry in data.items()
+                              if entry.get("name", "").lower() == name_key), None)
+            if prompt_id is None:
+                base = name_key.replace(" ", "_")
+                prompt_id = base
+                suffix = 2
+                while prompt_id in data:
+                    prompt_id = f"{base}_{suffix}"
+                    suffix += 1
             data[prompt_id] = {
+                **data.get(prompt_id, {}),
                 "id": prompt_id,
                 "name": name,
                 "content": content,
