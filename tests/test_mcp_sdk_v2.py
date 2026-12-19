@@ -46,11 +46,19 @@ def test_catalog_trims_sdk_content_labels_and_preserves_business_schema():
     before = sdk["capture"].output_schema
     after = compact["capture"].output_schema
     assert before is not None and after is not None
-    assert "title" in before and "title" not in after
+    # SDK 2.4.0 generates output schemas with UntitledJsonSchema, so the SDK no
+    # longer emits a top-level title for the content-block wrapper and the
+    # project adapter must not reintroduce one.
+    assert "title" not in before
+    assert "title" not in after
     assert after["required"] == before["required"]
     assert after["properties"]["result"]["items"] == before["properties"]["result"]["items"]
+    # The SDK keeps the business schema title on the report tool; the compact
+    # adapter must preserve it rather than strip it.
+    assert sdk["report"].output_schema["title"] == "_BusinessOutput"
+    assert compact["report"].output_schema["title"] == "_BusinessOutput"
     assert "description" in before["$defs"]["TextContent"]
-    assert "description" not in after["$defs"]["TextContent"]
+    assert after["$defs"]["TextContent"]["description"] == before["$defs"]["TextContent"]["description"]
     payload = {"result": [{"type": "text", "text": "Frame ready"}]}
     jsonschema.validate(payload, before)
     jsonschema.validate(payload, after)
@@ -143,6 +151,32 @@ def test_tool_list_and_schema_golden_matches_v2_baseline():
     for profile, tools in actual["surfaces"].items():
         assert tools
         assert all((tool["output_schema_sha256"] is None) == (profile == "function") for tool in tools)
+
+
+def test_content_block_output_schema_carries_no_generated_top_level_title():
+    """SDK 2.4.0 strips generated schema titles; the project adapter keeps them out.
+
+    The SDK now builds output schemas with UntitledJsonSchema, so the generated
+    top-level title of the content-block wrapper is already absent upstream. The
+    project-owned adapter must publish exactly the same schema, and it must not
+    re-add a title of its own.
+    """
+
+    async def capture() -> list[TextContent | ImageContent]:
+        return [TextContent(type="text", text="Frame ready")]
+
+    async def tools_for(server):
+        server.tool(structured_output=True)(capture)
+        return {tool.name: tool for tool in await server.list_tools()}
+
+    sdk = asyncio.run(tools_for(SDKMCPServer("SDK")))
+    compact = asyncio.run(tools_for(MCPServer("Project")))
+    before = sdk["capture"].output_schema
+    after = compact["capture"].output_schema
+    assert before is not None and after is not None
+    assert "title" not in before
+    assert "title" not in after
+    assert after == before
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
