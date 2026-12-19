@@ -183,7 +183,7 @@ mcp = MCPServer(
 - **cleanup**: dry-run or delete test artifacts by marker
 
 ## Models
-- helium (default for search and multimodal work; legacy alias: hydrogen), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
+- hydrogen (default for search and multimodal work), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
 - flash-lite requires fresh same-account basic Flash quota exhaustion and has no selectable thinking strength
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
@@ -305,12 +305,32 @@ class PromptManager:
                 return p
         return None
 
+    def _mutation_key(self, name_key: str) -> Optional[str]:
+        """Resolve a single actual storage key; never guess between imported records."""
+        keys = (key for key, entry in self._data.items()
+                if entry.get("name", "").lower() == name_key)
+        first = next(keys, None)
+        if next(keys, None) is not None:
+            raise ValueError("Ambiguous prompt name; use a catalog with distinct names before changing it.")
+        return first
+
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
-        prompt_id = name.lower().replace(" ", "_")
+        name_key = name.lower()
         with self._write_lock:
             data = self._data.copy()
+            # Display names are case-insensitive, but spaces and underscores are distinct.
+            # Reuse an imported prompt's actual key, not a slug guessed from its name.
+            prompt_id = self._mutation_key(name_key)
+            if prompt_id is None:
+                base = name_key.replace(" ", "_")
+                prompt_id = base
+                suffix = 2
+                while prompt_id in data:
+                    prompt_id = f"{base}_{suffix}"
+                    suffix += 1
             data[prompt_id] = {
+                **data.get(prompt_id, {}),
                 "id": prompt_id,
                 "name": name,
                 "content": content,
@@ -322,10 +342,10 @@ class PromptManager:
     def delete(self, name: str) -> bool:
         """Delete prompt by name."""
         with self._write_lock:
-            prompt = self.get_by_name(name)
-            if prompt:
+            key = self._mutation_key(name.lower())
+            if key is not None:
                 data = self._data.copy()
-                del data[prompt["id"]]
+                del data[key]
                 self._save(data)
                 return True
         return False

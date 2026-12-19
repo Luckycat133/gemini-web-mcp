@@ -452,6 +452,37 @@ def test_prompt_manager_create_generates_id_and_persists(tmp_path, monkeypatch):
     assert prompt["category"] == "custom"
 
 
+@pytest.mark.parametrize("first,second", [("My Notes", "My_Notes"), ("My_Notes", "My Notes")])
+def test_prompt_manager_distinct_names_do_not_replace_slug_neighbours(tmp_path, monkeypatch, first, second):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    mgr = PromptManager(target)
+    first_id = mgr.create(first, "keep")
+    held_id = mgr.create("my_notes_2", "also keep")
+    second_id = mgr.create(second, "new")
+    assert len({first_id, held_id, second_id}) == 3
+    mgr = PromptManager(target)
+    assert mgr.create(second.upper(), "revised") == second_id
+    assert mgr.get_by_name(second)["content"] == "revised"
+    assert mgr.delete(second)
+    remaining = PromptManager(target)
+    assert remaining.get_by_name(first)["content"] == "keep"
+    assert remaining.get_by_name("my_notes_2")["content"] == "also keep"
+    assert remaining.get_by_name(second) is None
+
+
+def test_prompt_manager_uses_existing_name_even_if_saved_under_custom_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    entry = {"id": "old-7", "name": "Draft Notes", "content": "old",
+             "category": "notes", "description": "retain me"}
+    target.write_text(json.dumps({"prompts": {"old-7": entry}}), encoding="utf-8")
+    assert PromptManager(target).create("DRAFT NOTES", "new", "work") == "old-7"
+    assert PromptManager(target).list_all() == [
+        {**entry, "name": "DRAFT NOTES", "content": "new", "category": "work"},
+    ]
+
+
 def test_prompt_manager_delete_removes_and_persists(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
     f = tmp_path / "prompts.json"
@@ -459,6 +490,38 @@ def test_prompt_manager_delete_removes_and_persists(tmp_path, monkeypatch):
     mgr.create("ToDelete", "c")
     assert mgr.delete("ToDelete") is True
     assert mgr.get_by_name("ToDelete") is None
+
+
+@pytest.mark.parametrize("embedded_id", ["other", "missing", None])
+def test_prompt_manager_delete_uses_matched_catalog_key(tmp_path, monkeypatch, embedded_id):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    selected = {"name": "Draft", "content": "remove"}
+    if embedded_id is not None:
+        selected["id"] = embedded_id
+    other = {"id": "other", "name": "Keep", "content": "untouched"}
+    target.write_text(json.dumps({"prompts": {"imported": selected, "other": other}}), encoding="utf-8")
+    mgr = PromptManager(target)
+    assert mgr.delete("DRAFT")
+    assert not mgr.delete("Draft")
+    assert json.loads(target.read_text(encoding="utf-8"))["prompts"] == {"other": other}
+    assert PromptManager(target).get_by_name("keep") == other
+
+
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_prompt_manager_ambiguous_display_name_cannot_change_either_entry(tmp_path, monkeypatch, action):
+    target = tmp_path / "prompts.json"
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(skill_server, "PROMPTS_FILE", target)
+    monkeypatch.setattr(skill_server, "_prompt_manager", None)
+    entries = {key: {"id": key, "name": name, "content": key}
+               for key, name in [("one", "DrAfT"), ("two", "draft")]}
+    original = json.dumps({"prompts": entries}).encode()
+    target.write_bytes(original)
+    reply = asyncio.run(skill_server.prompts(action=action, name="Draft", content="new"))
+    assert "ambiguous" in reply[0].text.lower()
+    assert target.read_bytes() == original
+    assert get_prompts().list_all() == list(entries.values())
 
 
 def test_prompt_manager_delete_returns_false_when_missing(tmp_path, monkeypatch):
