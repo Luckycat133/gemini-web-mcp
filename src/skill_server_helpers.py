@@ -12,7 +12,6 @@ from .adapters.mcp_sdk import TextContent
 from .domain import CleanupObservation, ConversationLifecycleMetadata, DomainErrorCode, DomainResult, SessionLifecycleState
 from .resources import default_prompts_resource
 from .services import ChatService, ChatServiceDependencies
-from gemini_web_core.constants import resolve_model_name
 
 
 def _s():
@@ -311,7 +310,7 @@ def _build_chat_service() -> ChatService:
                 *args, **kwargs
             ),
             normalize_model=lambda model: _normalize_model(model),
-            resolve_model=lambda model: resolve_model_name(model),
+            resolve_model=lambda model: _s().resolve_model_name(model),
         )
     )
 
