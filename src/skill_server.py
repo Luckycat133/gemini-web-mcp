@@ -130,7 +130,6 @@ from .skill_server_helpers import (  # noqa: E402
     _tool_if as _tool_if,
     _truncate_text as _truncate_text,
     get_prompts as get_prompts,
-    resolve_model_name as resolve_model_name,
 )
 
 from .skill_server_handlers import (  # noqa: E402
@@ -249,3 +248,5 @@ from .skill_server_handlers import register_skill_tools  # noqa: E402
 register_skill_tools(mcp, DEFAULT_SKILL_TOOLS, ON_DEMAND_SKILL_TOOLS, SKILL_MODE)
 
 from gemini_web_core.client_wrapper import (cleanup_due_remote_chats as cleanup_due_remote_chats, create_session as create_session, get_gemini_client as get_gemini_client, initialize_client as initialize_client, finalize_remote_chat_cleanup_from_response as finalize_remote_chat_cleanup_from_response, lookup_session as lookup_session, schedule_remote_chat_cleanup as schedule_remote_chat_cleanup, schedule_remote_chat_cleanup_from_response as schedule_remote_chat_cleanup_from_response, send_session_message as send_session_message)  # noqa: F401, E402
+
+from gemini_web_core.constants import resolve_model_name as resolve_model_name  # noqa: F401, E402
