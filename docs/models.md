@@ -1,26 +1,26 @@
 # 模型选择指南
 
-## 当前网页模型与 MCP 选择（2026-11-22）
+## 当前网页模型与 MCP 选择（2026-12-19 更新）
 
 本项目通过登录账号的 Gemini Web 注册表发现模型。Chat 和图像沿用共享客户端；视频与音乐默认通过原生网页 composer 的 ProcessSession 工作流提交。`model` 选择的是聊天模型；图像、视频和音乐的生成器由网页媒体入口编排。聊天 selector、网页入口、媒体后端版本和本地产物是不同证据，不能相互替代。
 
-2026-11-21，授权的 `default` Ultra 账号返回 Auto、Hydrogen、Neon、Carbon。当前 [Gemini Apps 模型帮助](https://support.google.com/gemini/answer/18648722?hl=en)也列出这些模型。实际可用性仍取决于账号、地区、套餐、额度和 rollout。历史 Flash／Pro／Argon 菜单观察不代表当前账号目录。
+2026-12-19 起，Gemini Web 实测 4 个在线模型为 **Auto**（`1d44b34bcaa1c04d`）、**Gemini 4 Helium / 氦**（`56fdd199312815e2`，原地替换原 Hydrogen，保留旧 `hydrogen` / `gemini-4-hydrogen` / `氢` 别名兼容）、**Gemini 4 Neon**（`797f3d0293f288ad`）、**Gemini 4 Carbon**（`95a4c0abcba24364`）。实际可用性仍取决于账号、地区、套餐、额度和 rollout。历史 Flash／Pro／Argon／Hydrogen 菜单观察不代表当前账号目录。
 
-当日的[逐模型真实测试](live-model-matrix-2026-11-21.md)覆盖 19 个支持组合：四个 Chat，以及 Hydrogen／Neon／Carbon 各自的 Task、双参考图、产物续编、视频和音乐。Chat、Task 和图片两类工作流共 13 项通过；三个视频未产出文件，三个新音乐请求也未验证音频。支持规则与这些实际验收结果分别记录。
+2026-11-21 的[逐模型真实测试](live-model-matrix-2026-11-21.md)覆盖 19 个支持组合：四个 Chat，以及当时 Hydrogen／Neon／Carbon 各自的 Task、双参考图、产物续编、视频和音乐。Chat、Task 和图片两类工作流共 13 项通过；三个视频未产出文件，三个新音乐请求也未验证音频。支持规则与这些历史实际验收结果分别记录。
 
 | MCP 输入 | 当前选择规则 |
 | --- | --- |
-| 省略聊天 `model`，或 `flash` / `fast` | 优先当前账号发现的 Hydrogen；旧 Flash 仅用于仍提供该家族的目录 |
-| `hydrogen` / `gemini-4-hydrogen` | 精确选择已发现的 Hydrogen |
-| `neon` / `gemini-neon` / `gemini-4-neon` | 精确选择已发现的 Neon；Pro／Ultra 的 Chat、Task 可用 |
-| `carbon` / `gemini-carbon` | 精确选择已发现的 Carbon；需要 Ultra |
-| `auto` / `自动` | 选择当前注册表中的 Auto，仅用于 Chat；不提供调用方固定思考等级 |
-| `argon` / `pro` | 保留旧兼容选择；只有账号仍返回对应家族时才可用，不替换为 Neon 或 Hydrogen |
+| 省略聊天 `model`，或 `flash` / `fast` | 优先当前账号发现的 **Helium**（`4 Helium` / `氦`）；保留旧 `hydrogen` 兼容别名；旧 Flash 仅用于仍提供该家族的目录 |
+| `helium` / `gemini-4-helium` / `氦`（旧别名 `hydrogen` / `gemini-4-hydrogen` / `氢`） | 精确选择已发现的 **Helium**（`56fdd199312815e2`） |
+| `neon` / `gemini-neon` / `gemini-4-neon` | 精确选择已发现的 **Neon**（`797f3d0293f288ad`）；Pro／Ultra 的 Chat、Task 可用 |
+| `carbon` / `gemini-carbon` / `gemini-4-carbon` | 精确选择已发现的 **Carbon**（`95a4c0abcba24364`）；需要 Ultra |
+| `auto` / `自动` | 选择当前注册表中的 **Auto**（`1d44b34bcaa1c04d`），仅用于 Chat；不提供调用方固定思考等级 |
+| `argon` / `pro` | 保留旧兼容选择；只有账号仍返回对应家族时才可用，不替换为 Neon 或 Helium |
 | `flash-lite` / `lite` | 仅作为有新鲜同账号基础 Flash 额度耗尽证据时的普通 Chat 候选 |
 
 缺少精确匹配、注册表出现歧义或套餐不允许时，在生成前拒绝，不用模糊匹配把 Flash 选成 Flash-Lite，也不偷偷改变显式模型。Neon 的识别和套餐规则已纳入共享客户端。2026-11-21 的授权真实 MCP Neon 请求返回了预期结果，派发模型为 `gemini-neon`，自有对话清理完成；详细证据与离线测试分别记录在[开发状态](development-status.md)。
 
-Task 按当前官方套餐表使用 Hydrogen，Pro／Ultra 还可选 Neon，Ultra 可选 Carbon。Auto 不用于 Task。旧 Argon 只有仍存在于账号目录时才保留兼容性；普通 Chat、Notebook Chat 和 Task 不会相互替换。
+Task 按当前官方套餐表使用 Helium（兼容旧 `hydrogen` 别名），Pro／Ultra 还可选 Neon，Ultra 可选 Carbon。Auto 不用于 Task。旧 Argon 只有仍存在于账号目录时才保留兼容性；普通 Chat、Notebook Chat 和 Task 不会相互替换。
 
 ### 思考等级与额度
 
@@ -32,9 +32,9 @@ Lite 门控只接受当前账号明确的基础 Flash 普通文本额度耗尽�
 
 ## 多模态入口
 
-`gemini_create_media(kind="image"|"edit_image"|"video"|"music")` 默认省略 `model`，选择已发现的 Hydrogen。显式选择 Neon、Carbon 等可用聊天模型时保留原选择。媒体产物中的 `request_model` 或 `model_selection.effective_model` 只标识实际派发的聊天 selector；`observed_backend` 仅记录上游明确返回的生成器证据，没有证据时留空。
+`gemini_create_media(kind="image"|"edit_image"|"video"|"music")` 默认省略 `model`，选择已发现的 Helium（兼容旧 `hydrogen` 别名）。显式选择 Neon、Carbon 等可用聊天模型时保留原选择。媒体产物中的 `request_model` 或 `model_selection.effective_model` 只标识实际派发的聊天 selector；`observed_backend` 仅记录上游明确返回的生成器证据，没有证据时留空。
 
-视频和音乐默认使用 `GEMINI_WEB_MEDIA_TRANSPORT=native`。原生浏览器保留原用户提示，填写后选择并核验网页模型，发送前复核账号、模型和媒体入口，只发送一次。显式设置 `GEMINI_WEB_MEDIA_TRANSPORT=sdk` 才使用 SDK 兼容路线；失败后不自动切换路线重发。图片与显式付费 API 视频不受此开关影响。[11-22 诊断与安装版实测](live-media-diagnosis-2026-11-22.md)分开记录成功文件、拒绝和超时；不能用前一日 SDK 结果替代新包验收。
+视频和音乐默认使用 `GEMINI_WEB_MEDIA_TRANSPORT=native`。原生浏览器保留原用户提示，填写后选择并核验网页模型，发送前复核账号、模型和媒体入口，只发送一次。显式设置 `GEMINI_WEB_MEDIA_TRANSPORT=sdk` 才使用 SDK 兼容路线；失败后不自动切换路线重发。图片不受此开关影响。[11-22 诊断与安装版实测](live-media-diagnosis-2026-11-22.md)分开记录成功文件、拒绝和超时；不能用前一日 SDK 结果替代新包验收。
 
 当日诊断确认，曾把所有注入 Cookie 都设为 HttpOnly，阻止了网页读取其 JS 鉴权 Cookie；此前八个 guest CID 未持久化，不能据此推断新旧历史存储互不兼容。按 Chrome Default 的实际属性修复后，Hydrogen 与 Carbon 原生音乐均可通过 canonical 精确同 CID／RID／candidate 读回完成状态2和有效 GeneratedMedia，并从原操作句柄保存文件及验证清理。原生 Auto 音乐仅为独立网页对照，不扩大 MCP 的 Auto 媒体支持。
 
@@ -58,7 +58,7 @@ Lite 门控只接受当前账号明确的基础 Flash 普通文本额度耗尽�
 
 原生网页视频接受一张本地 `image_path`，在 Send 前上传并核验预览 token，发前复核同一附件、账号、模型与格式；缺失、变化或未知 UI 时拒绝发送。多图 `image_paths` 仍用于图片流程。[7c Carbon 补测](live-model-followup-2026-11-22.md)已验证一条主入口同步参考视频：10.026667 秒、1280×720、H.264＋AAC，首次返回 local 且清理完成。该结果不外推所有模型、15 秒／竖屏或 compact live 路径，H／N 视频超时的派发阶段仍未核实。
 
-显式 API 兼容路线仍保留：在 MCP 进程配置 `GEMINI_API_KEY`，再明确传 `model="gemini-omni-1.2-flash"`。它使用单独计费的 Developer API，接受整数 3–15 秒、默认 10 秒和一张参考图。普通网页调用不会自动走这条路线。真实付费 API 生成尚未验证。[官方 API 用法](https://ai.google.dev/gemini-api/docs/omni)
+本项目严格走逆向 Gemini Web 路由，不再支持付费 Developer API（`GEMINI_API_KEY` / `gemini-omni-1.2-flash`）；显式传入官方 API 模型会直接返回 `INVALID_ARGUMENT`。
 
 ### 音乐生成
 

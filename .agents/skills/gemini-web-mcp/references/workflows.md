@@ -18,7 +18,7 @@ Sources checked 2026-11-01: [Task workflows](https://support.google.com/gemini/a
 
 | Setting | What the caller should know |
 | --- | --- |
-| Model | Select among discovered live LLMs: `hydrogen` (default), `neon`, `carbon`, or `auto`. Compatibility profiles may accept legacy aliases if still discovered. Media generation selects its backend automatically. |
+| Model | Select among discovered live LLMs: `helium` (default; legacy `hydrogen` alias maps to `helium`), `neon`, `carbon`, or `auto`. Compatibility profiles may accept legacy aliases if still discovered. Media generation selects its backend automatically. |
 | Thinking | `low` / `medium` (default) / `high`. Media generation uses Gemini Web's native composer default (`standard`). |
 | Notebook context | Supply exact discovered `notebook_ids` to either function Chat or Task. Adding a Notebook does not select Task. |
 | Retention | Use `retain_chat=true` only when the user wants the thread kept. Default cleanup follows verified answer saving. An associated Task schedule protects the owned thread. |
@@ -49,11 +49,11 @@ In `account-full`, use `gemini_create_scheduled_action` for recurring Chat conte
 
 ## Model Selection
 
-Current Web catalogs may provide Auto, Hydrogen, Neon and Carbon. Resolve exact descriptors from the current signed-in registry and verify the account plan; a historical menu is not current capability evidence.
+Current Web catalogs provide Auto, Helium (`氦`, replacing Hydrogen while keeping legacy `hydrogen` aliases), Neon and Carbon. Resolve exact descriptors from the current signed-in registry and verify the account plan; a historical menu is not current capability evidence.
 
-- The Flash compatibility default prefers discovered Hydrogen for Chat. Omit media `model` to use discovered Hydrogen; explicit available Neon/Carbon choices are preserved. Request sources when needed and inspect returned evidence.
+- The Flash compatibility default prefers discovered Helium (with legacy `hydrogen` alias compatibility) for Chat. Omit media `model` to use discovered Helium; explicit available Neon/Carbon choices are preserved. Request sources when needed and inspect returned evidence.
 - Select Neon or Carbon explicitly when appropriate and available under the current plan. Earlier Argon writing preferences describe historical experience and do not map Argon to Neon. Check long-form continuity, factual claims and constraints independently.
-- Preserve an explicit legacy Pro/Argon choice only when its exact family is still discovered. Current Task families include Hydrogen, Neon and Carbon according to plan. Chat-model names do not establish media generator versions, better artifacts or entitlement.
+- Preserve an explicit legacy Pro/Argon choice only when its exact family is still discovered. Current Task families include Helium (legacy `hydrogen` alias), Neon and Carbon according to plan. Chat-model names do not establish media generator versions, better artifacts or entitlement.
 - Flash-Lite is not a normal recommendation. The client requires fresh, account-bound basic Flash text-quota exhaustion evidence, stored for up to 60 seconds and revoked by expiry or a basic Flash success. Extended-thinking, file, research or media-specific quota errors alone do not establish that basic Flash is exhausted. It may choose Lite for the next new query without replaying the original or changing an existing session or an explicit Pro/Argon choice. Lite uses fixed SDK default level 1 rather than a selectable level; callers need not check quota or remove their thinking argument. Inspect requested/effective model, fallback reason and thinking selectability when returned. Installed-SDK offline and public MCP integration checks passed; a real exhausted-account run has not been verified.
 
 For a failed media task, inspect the same operation handle and verified artifacts; do not infer that music requires chat Pro or Argon. A model change cannot guarantee a Lyria mode or a completed file.
@@ -194,7 +194,7 @@ primary: gemini_generate_media(... media_type="image")
 ```
 
 For multiple references, pass their local paths in order as `image_paths` on
-the background image request and omit model to select discovered Hydrogen. Retrieve the
+the background image request and omit model to select discovered Helium (legacy `hydrogen` alias compatible). Retrieve the
 verified result under its operation ID. To edit it in a follow-up request, pass
 `source_operation_id` and the result's `artifacts[].id` as `source_artifact_id`.
 The artifact ID is optional for a source with one saved image. The server attaches
@@ -239,7 +239,7 @@ Its response did not identify the exact Lyria version, even though current
 Gemini announcements describe Lyria 3.5. Treat queued/running results as
 incomplete. Media calls return a durable operation handle by default; use it to check status and retrieve verified artifacts.
 
-Current Web music/video default to the native browser composer and ProcessSession workflow, with the selected model verified after prompt entry and before one send. Set `GEMINI_WEB_MEDIA_TRANSPORT=sdk` only to explicitly select compatibility transport; do not switch routes to replay pending work. Images and paid API video are unaffected. Music may be an MP4 with an independently verified audio track; no MP3 output is guaranteed. On 2026-11-22, Hydrogen/Carbon music saved verified MP3/MP4 and completed cleanup through original-handle recovery. Neon refused one default-settings request, but a separate native browser control explicitly selecting Short and Instrumental produced a player; the first result does not establish lack of support. Native video success and live MCP acceptance of the new music controls remain unverified.
+Current Web music/video default to the native browser composer and ProcessSession workflow, with the selected model verified after prompt entry and before one send. Set `GEMINI_WEB_MEDIA_TRANSPORT=sdk` only to explicitly select compatibility transport; do not switch routes to replay pending work. Images are unaffected. Music may be an MP4 with an independently verified audio track; no MP3 output is guaranteed. On 2026-11-22, Hydrogen/Carbon music saved verified MP3/MP4 and completed cleanup through original-handle recovery. Neon refused one default-settings request, but a separate native browser control explicitly selecting Short and Instrumental produced a player; the first result does not establish lack of support. Native video success and live MCP acceptance of the new music controls remain unverified.
 
 When the user explicitly wants a short instrumental piece, pass `duration="short"` and `vocals="instrumental"` with the music prompt to `generate-music`. Duration also accepts `standard`; vocals accepts `vocals` or `auto`. Omitted options remain `None` and preserve actual webpage defaults. Do not guess defaults from prompt style or menu order. Verify explicit native selections before one send. Explicit SDK transport rejects these options before dispatch; do not silently drop them or replay an uncertain submission on another route. The current delivery includes these controls; individual generation refusals and timeouts remain separate from the browser control and require their own evidence.
 
@@ -249,9 +249,9 @@ For a full-length song or advanced arrangement, if the current Flash route expli
 
 A later authorized local test verified an MP4 video and separate JPEG preview through the primary video mode. A thumbnail alone is not a completed video. A subsequent compact test verified an MP4 video and separate preview; compact music also returned verified MP3 and MP4 artifacts. These are historical results; verify the current operation's actual Artifact before claiming completion.
 
-The dedicated `generate-video` tool defaults to discovered `4 Hydrogen` and enters the native Create video mode (**Gemini Omni**). Web `duration_seconds` accepts `10` or `15` (`10`s only when `image_path` is attached) and `aspect_ratio` accepts `16:9` or `9:16`. `generate-video` returns the operation handle immediately by default. A positive `wait_seconds` observes that operation. `get-operation(operation_id=..., wait_seconds=...)` can continue observing the same operation. Paid `gemini-omni-1.2-flash` / `GEMINI_API_KEY` is disabled and rejected with `INVALID_ARGUMENT`. [Gemini Apps video help](https://support.google.com/gemini/answer/16126339?hl=en)
+The dedicated `generate-video` tool defaults to discovered `4 Helium` (legacy `hydrogen` alias compatible) and enters the native Create video mode (**Gemini Omni**). Web `duration_seconds` accepts `10` or `15` (`10`s only when `image_path` is attached) and `aspect_ratio` accepts `16:9` or `9:16`. `generate-video` returns the operation handle immediately by default. A positive `wait_seconds` observes that operation. `get-operation(operation_id=..., wait_seconds=...)` can continue observing the same operation. Paid `gemini-omni-1.2-flash` / `GEMINI_API_KEY` is disabled and rejected with `INVALID_ARGUMENT`. [Gemini Apps video help](https://support.google.com/gemini/answer/16126339?hl=en)
 
-Preserve an explicitly requested model. Check a failed or interrupted operation before considering any new generation. The Cookie and paid API routes use separate credentials and quotas.
+Preserve an explicitly requested model. Check a failed or interrupted operation before considering any new generation.
 
 Process:
 

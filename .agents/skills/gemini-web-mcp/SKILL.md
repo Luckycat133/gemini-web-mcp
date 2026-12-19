@@ -4,7 +4,7 @@ description: "Use this skill when an agent should extend itself with Gemini Web:
 license: MIT-0
 compatibility: "Requires Python 3.11+ and a connected `gemini-web-mcp` server. The unified server exposes 8 verb-object tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`); `gemini-web-cli` handles account administration. Full compatibility catalogs (`function-full` / `account-full`) remain supported internally. Media completion requires verified artifacts. Live calls require Gemini Web account Cookies."
 metadata:
-  version: "0.25.36"
+  version: "0.25.37"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -47,7 +47,7 @@ Use this Skill to complete the user's task with Gemini, not to tour the Gemini t
 
 | User intent | Preferred route (`gemini-web-mcp`) | What success means |
 | --- | --- | --- |
-| Q&A, web search, multimodal inputs (images/files/URLs), multi-turn chat, or Notebook Q&A | `ask-gemini` (`model`: `hydrogen`/`neon`/`carbon`/`auto`; `thinking_level`: `low`/`medium`/`high`; optional `inputs` up to 16 paths/URLs/text, `start_session`/`session_id`, `notebook_ids`) | grounded answer (all `inputs` acknowledged in verified analysis) |
+| Q&A, web search, multimodal inputs (images/files/URLs), multi-turn chat, or Notebook Q&A | `ask-gemini` (`model`: `helium`/`neon`/`carbon`/`auto`, legacy `hydrogen` alias maps to `helium`; `thinking_level`: `low`/`medium`/`high`; optional `inputs` up to 16 paths/URLs/text, `start_session`/`session_id`, `notebook_ids`) | grounded answer (all `inputs` acknowledged in verified analysis) |
 | Delegate ongoing / multi-step / browser-app Task workflows | `run-task` (`wait_seconds=0` default, optional `notebook_ids`, `input_id`/`input_option_id`; auto-approves confirmation cards by default) | verified Task result or handle resumed via `get-operation` |
 | Deep Research & report derivatives | `run-research` (`query`, `wait_seconds=0` default; `report_action` on ready `operation_id`) | verified report or local webpage/infographic/quiz/flashcards/audio_overview/custom_app |
 | Generate new images or edit/transform existing images | `generate-image` (`aspect_ratio`, optional `output_format` `image`/`gif`, `image_paths` / `source_operation_id`, `wait_seconds=0`) | verified local image inspected via `read_file` |
@@ -60,7 +60,7 @@ Use this Skill to complete the user's task with Gemini, not to tour the Gemini t
 
 ## Models, Thinking & Prompting
 
-- **LLMs (`ask-gemini`, `run-research`, `run-task`)**: `hydrogen` (default — fast general & multimodal), `neon` (deeper analysis/reasoning), `carbon` (coding & complex work), `auto` (Gemini Web auto-routing). Default `thinking_level` is `medium` (`low` / `medium` / `high`).
+- **LLMs (`ask-gemini`, `run-research`, `run-task`)**: `helium` (default — fast general & multimodal; legacy `hydrogen` alias maps to `helium`), `neon` (deeper analysis/reasoning), `carbon` (coding & complex work), `auto` (Gemini Web auto-routing). Default `thinking_level` is `medium` (`low` / `medium` / `high`).
 - **Multimodal generation (`generate-image`, `generate-video`, `generate-music`)**: backend engines are selected and managed automatically by Gemini Web — no hidden engine parameters needed.
 - **Prompting Guides**: Load [prompting_guides.md](references/prompting_guides.md) before drafting complex media prompts. For `generate-video` (Gemini Omni 1.2 Flash): anchor recurring people in a keyframe built from their character sheet, refer to them by role instead of restating face/age, write `Single continuous shot, no scene cuts` unless you script timecoded beats, and rephrase (never blind-retry) after `UPSTREAM_REJECTED`. Keep `generate-music` prompts focused on natural musical descriptions (mood, instrumentation, genre, tempo feel) and avoid DAW/MIDI/bar-by-bar specs that can cause text-only replies.
 - **No Sensitive-Word Pre-Interception**: Do **not** pre-screen or block prompts locally using any sensitive-word list. Send the prompt as requested; if upstream returns `UPSTREAM_REJECTED`, rephrase and retry.

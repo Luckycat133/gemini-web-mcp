@@ -3,7 +3,7 @@ name: gemini-assist
 description: "Use this skill when the user wants a second opinion, critique, code or design review, current-web search that names its sources, image or screenshot understanding, file, URL, or mixed-input understanding, or Deep Research. Prefer this focused skill over the gemini-web-mcp compatibility skill for pure assistance and understanding workloads. Do not use it for pure image, video, or music generation, Gemini account administration, or repository development; route those requests to the creation, account, or development capability instead."
 license: MIT-0
 metadata:
-  version: "0.25.36"
+  version: "0.25.37"
   openclaw:
     emoji: "♊️"
     homepage: https://github.com/Luckycat133/gemini-web-mcp
@@ -32,7 +32,7 @@ Extend the current task with Gemini assistance: a second opinion, grounded curre
 
 This surface deliberately exposes no history, Cookie, Scheduled, Gem, Prompt, manifest, or cleanup tools.
 
-When the default `gemini-mcp-function` surface is connected, prefer its `gemini_ask` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Hydrogen, and no web or tool enable switch is exposed. Observed source evidence is returned, but answer prose does not prove that an external app action or Task was executed.
+When the default `gemini-mcp-function` surface is connected, prefer its `gemini_ask` for ordinary questions, current-web requests and natural-language app requests. The Flash compatibility default prefers discovered Helium (keeping legacy `hydrogen` alias compatibility), and no web or tool enable switch is exposed. Observed source evidence is returned, but answer prose does not prove that an external app action or Task was executed.
 
 ## Choose The Tool
 
@@ -58,7 +58,7 @@ The catalog is exactly five tools: `gemini_ask`, `gemini_search`, `gemini_unders
 
 For an existing Notebook's sources, use the function server's `gemini_ask(notebook_ids=...)`, which returns a background ordinary-chat handle. Explicit multi-step Task execution uses function `gemini_run_task`; it is a separate mode. Those function-only arguments and Task tools are not part of this five-tool assist schema. Notebook/Task account metadata and explicit deletion use the account server; preserve the original operation handle for result recovery.
 
-Use the Flash compatibility default, which prefers discovered Hydrogen, for web search and multimodal understanding. Explicit Neon and Carbon choices must match the current account registry and verified plan. Legacy Argon and Pro remain available only when independently discovered, with no silent substitution. Earlier Argon writing preferences describe historical experience; independently check long-form consistency and constraints.
+Use the Flash compatibility default, which prefers discovered Helium (keeping legacy `hydrogen` alias compatibility), for web search and multimodal understanding. Explicit Neon and Carbon choices must match the current account registry and verified plan. Legacy Argon and Pro remain available only when independently discovered, with no silent substitution. Earlier Argon writing preferences describe historical experience; independently check long-form consistency and constraints.
 
 Community snapshot (2026-10-31): [Flash users](https://www.reddit.com/r/GeminiAI/comments/1wjmz5x/actually_gemini_38_flash_is_a_beast/) report useful everyday coding, but [search users](https://www.reddit.com/r/GeminiAI/comments/1xeq89i/is_gemini_flash_38_web_search_broken/) also report skipped retrieval. [An Argon writing comparison](https://discuss.ai.google.dev/t/first-test-of-gemini-4-argon-much-better-immersion-but-stricter-with-explicit-adult-roleplay-than-gemini-3-x/189556) favors immersion; [other users](https://www.reddit.com/r/GeminiAI/comments/1xcbqfu/1_week_later_thoughts_on_gemini_4_argon/) describe both strengths and multi-step failures. [Pro feedback](https://www.reddit.com/r/Bard/comments/1rc68fg/how_was_your_experience_in_using_gemini_31_pro_in/) includes better context/coding in some settings and hallucinations in others. These are individual experiences across different products, not a universal ranking. Preserve the Flash default and verify sources and task results.
 
