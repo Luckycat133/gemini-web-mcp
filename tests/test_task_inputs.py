@@ -307,6 +307,8 @@ def test_has_task_input_is_read_only_and_separates_accounts(waiting, monkeypatch
     (True, "在此对话中允许", None),
 ])
 def test_task_worker_respects_shared_approval_policy(monkeypatch, local, first, expected):
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     monkeypatch.setenv("GEMINI_TASK_PREFER_CONVERSATION_ALLOW", "true")
     native = [None] * 13
     native[11] = [["terminal" if local else "terminal_rond100"]]
@@ -481,6 +483,9 @@ def test_auto_approve_task_input_fails_closed_on_history_or_account_failures(mon
 
 def test_auto_approve_task_input_dispatches_verified_web_chat_with_limit_20(monkeypatch):
     from gemini_web_core.services import web_context_transport as core_wct
+
+    monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
 
     record = SimpleNamespace(
         account_key="acct-key",

@@ -153,6 +153,7 @@ def test_compact_setup_routes_attention_to_original_task(setup_required):
 @pytest.mark.parametrize("enabled", [False, True])
 def test_task_status_marks_pending_input_and_shows_background_setting(monkeypatch, surface, enabled):
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true" if enabled else "false")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true" if enabled else "false")
 
     class Service:
         async def get_status(self, operation_id):

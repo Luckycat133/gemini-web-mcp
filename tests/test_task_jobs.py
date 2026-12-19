@@ -985,6 +985,7 @@ def test_confirmation_card_cannot_be_saved_as_final_task_answer_or_cleaned(store
 
 def test_task_input_status_is_metadata_only_even_with_auto_approval_enabled(store, monkeypatch):
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     record = _read_record(store, state="partial")
     store.update(record.operation_id, state="partial", phase="task_input_required")
     record = store.get(record.operation_id)
@@ -1013,6 +1014,7 @@ def test_background_observer_replies_once_to_each_new_browser_permission_card(st
     from src.operation_worker import run_worker
 
     monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+    monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     record = _make_record(store, retain_chat=True)
     client = TaskClient(raise_on_generate=True)
     _install_execute_doubles(monkeypatch, client)
@@ -1057,8 +1059,10 @@ def test_background_observer_replies_once_to_each_new_browser_permission_card(st
 def test_background_keeps_unsupported_or_unverified_cards_waiting(store, monkeypatch, reason):
     if reason == "disabled":
         monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "false")
+        monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
     else:
         monkeypatch.setenv("GEMINI_TASK_AUTO_APPROVE", "true")
+        monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "true")
     record = _make_record(store)
     _install_execute_doubles(monkeypatch, TaskClient(raise_on_generate=True), _metadata(5))
     label = {"persistent": "Always allow", "thread_scope": "允许在此对话中使用"}.get(reason, "允许一次")
