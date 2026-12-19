@@ -1550,3 +1550,447 @@ def test_native_video_disabled_option_fails_fast_invalid_argument(monkeypatch):
     assert result.state == "unverified" and not result.submitted and result.error_code == "INVALID_ARGUMENT"
     assert "disabled" in (result.error_message or "").lower()
     assert "submit" not in fixture.actions
+
+
+def test_bundled_dom_script_stylex_aria_hidden_ligatures_zh_and_en():
+    if _NODE is None:
+        pytest.skip("Node.js is needed to execute the bundled JavaScript fixture")
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const scriptPath = process.argv[1];
+const source = fs.readFileSync(scriptPath, "utf8");
+const fn = vm.runInThisContext(`(${source})`, { filename: scriptPath });
+
+function makeRect(x, y, w = 80, h = 32) {
+  return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+}
+
+function createDoc() {
+  const elements = [];
+  const byId = new Map();
+  const makeEl = (tag, attrs = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      attributes: { ...attrs },
+      children: [],
+      parentElement: null,
+      classList: {
+        contains: (c) => (el.attributes.class || "").split(/\s+/).includes(c),
+      },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
+      matches(selector) {
+        const checkOne = (sel) => {
+          if (sel === '[aria-hidden="true"]' || sel.includes('[aria-hidden="true"]')) return this.getAttribute('aria-hidden') === 'true';
+          if (sel === '[hidden]' || sel.includes('[hidden]')) return this.hasAttribute('hidden');
+          if (sel === '[inert]' || sel.includes('[inert]')) return this.hasAttribute('inert');
+          if (sel === ':disabled' || sel.includes(':disabled')) return this.hasAttribute('disabled');
+          if (sel === '[aria-disabled="true"]' || sel.includes('[aria-disabled="true"]')) return this.getAttribute('aria-disabled') === 'true';
+          if (sel === '[role="menu"]') return this.getAttribute('role') === 'menu';
+          return false;
+        };
+        return selector.split(',').map(s => s.trim()).some(checkOne);
+      },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(selector) {
+        const collect = (node, acc = []) => {
+          for (const c of (node.children || [])) {
+            if (c.nodeType === 1) {
+              acc.push(c);
+              collect(c, acc);
+            }
+          }
+          return acc;
+        };
+        return querySelectorAllFrom(collect(this), selector);
+      },
+      scrollIntoView() {},
+      getBoundingClientRect() { return this._rect || makeRect(10, 10); },
+      getClientRects() { return this._hidden ? [] : [this.getBoundingClientRect()]; },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n === "string") {
+            this.children.push({ nodeType: 3, nodeValue: n, parentElement: this });
+          } else {
+            n.parentElement = this;
+            this.children.push(n);
+          }
+        }
+      },
+    };
+    Object.defineProperty(el, "innerText", {
+      get() {
+        const walk = (n) => {
+          if (n.nodeType === 3) return n.nodeValue || "";
+          return (n.children || []).map(walk).join(" ");
+        };
+        return walk(this).replace(/\s+/g, " ").trim();
+      },
+    });
+    if (attrs.id) byId.set(attrs.id, el);
+    elements.push(el);
+    return el;
+  };
+  const querySelectorAllFrom = (nodes, selector) => {
+    const matchOne = (el, sel) => {
+      if (sel === "button") return el.tagName === "BUTTON";
+      if (sel === "textarea") return el.tagName === "TEXTAREA";
+      if (sel === "dialog") return el.tagName === "DIALOG";
+      if (sel === "span") return el.tagName === "SPAN";
+      if (sel === "div") return el.tagName === "DIV";
+      if (sel === "audio") return el.localName === "audio";
+      if (sel === "video") return el.localName === "video";
+      if (sel === "uploader-file-preview") return el.localName === "uploader-file-preview";
+      const attrMatch = /^\[([a-z-]+)="([^"]+)"\]$/.exec(sel);
+      if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+      return false;
+    };
+    const parts = selector.split(",").map(s => s.trim());
+    return nodes.filter(el => parts.some(p => matchOne(el, p)));
+  };
+  const doc = {
+    elements,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => byId.get(id) || null,
+    querySelectorAll(selector) {
+      return querySelectorAllFrom(elements, selector);
+    },
+    elementFromPoint(x, y) {
+      for (let i = elements.length - 1; i >= 0; i--) {
+        const el = elements[i];
+        if (el._hidden) continue;
+        const r = el.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          const child = el.children && el.children.find(c => c.nodeType === 1 && !c._hidden && c.getBoundingClientRect && (() => { const cr = c.getBoundingClientRect(); return x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom; })());
+          return child || el;
+        }
+      }
+      return null;
+    },
+    createTreeWalker(root, whatToShow, filter) {
+      const list = [];
+      const walk = (n) => {
+        if (n !== root) {
+          const show = (n.nodeType === 1 && (whatToShow & 1)) || (n.nodeType === 3 && (whatToShow & 4));
+          if (show) {
+            const verdict = filter ? filter.acceptNode(n) : 1;
+            if (verdict === 1) list.push(n);
+            if (verdict === 2) return;
+          }
+        }
+        for (const c of (n.children || [])) walk(c);
+      };
+      walk(root);
+      let idx = -1;
+      return { nextNode() { idx += 1; return idx < list.length ? list[idx] : null; } };
+    },
+  };
+  return { doc, makeEl };
+}
+
+async function runLocale(locale) {
+  const { doc, makeEl } = createDoc();
+  const win = {
+    location: { origin: "https://gemini.google.com", pathname: "/app" },
+    getComputedStyle: () => ({ visibility: "visible", opacity: "1" }),
+  };
+  win.window = win;
+  win.top = win;
+  global.window = win;
+  global.location = win.location;
+  global.document = doc;
+  global.getComputedStyle = win.getComputedStyle;
+  global.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
+  global.HTMLElement = function HTMLElement() {};
+  global.HTMLTextAreaElement = function HTMLTextAreaElement() {};
+  global.Blob = class Blob {};
+
+  const toolsBtn = makeEl("button", {
+    "aria-label": locale === "zh"
+      ? "打开输入菜单，以选择工具和上传内容类型"
+      : "Open input menu to select tools and upload types",
+  });
+  toolsBtn._rect = makeRect(20, 200);
+
+  const musicToolBtn = makeEl("button", { role: "menuitem" });
+  const iconMusic = makeEl("span", { "aria-hidden": "true" });
+  iconMusic.append("music_note");
+  musicToolBtn.append(iconMusic, locale === "zh" ? "创作音乐" : "Create music");
+  musicToolBtn._rect = makeRect(20, 250);
+
+  const videoToolBtn = makeEl("button", { role: "menuitem" });
+  const iconVideo = makeEl("span", { "aria-hidden": "true" });
+  iconVideo.append("videocam");
+  videoToolBtn.append(iconVideo, locale === "zh" ? "创作视频" : "Create videos");
+  videoToolBtn._rect = makeRect(20, 290);
+
+  const chipBtn = makeEl("button", {
+    "aria-label": locale === "zh" ? "取消选择“创作音乐”" : "Deselect Create music",
+  });
+  chipBtn._rect = makeRect(20, 330);
+
+  const videoChipBtn = makeEl("button", {
+    "aria-label": locale === "zh" ? "取消选择“创作视频”" : "Deselect Create videos",
+  });
+  videoChipBtn._rect = makeRect(20, 370);
+
+  const durBtn = makeEl("button", { "aria-label": locale === "zh" ? "时长，短版" : "Length, Short" });
+  const durIcon = makeEl("span", { "aria-hidden": "true" });
+  durIcon.append("schedule");
+  const durArrow = makeEl("span", { "aria-hidden": "true" });
+  durArrow.append("keyboard_arrow_down");
+  durBtn.append(durIcon, locale === "zh" ? "短版" : "Short", durArrow);
+  durBtn._rect = makeRect(120, 410);
+
+  const vocalsMenu = makeEl("div", { role: "menu" });
+  vocalsMenu._rect = makeRect(200, 440, 140, 120);
+  const vocalsBtn = makeEl("button", { "aria-label": locale === "zh" ? "人声，纯音乐" : "Vocals, Instrumental" });
+  const vocalsIcon = makeEl("span", { "aria-hidden": "true" });
+  vocalsIcon.append("voice_over_off");
+  vocalsBtn.append(vocalsIcon, locale === "zh" ? "纯音乐" : "Instrumental");
+  vocalsBtn._rect = makeRect(220, 410);
+
+  const vocalsOnRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  const vocalsOnIcon = makeEl("span", { "aria-hidden": "true" });
+  vocalsOnIcon.append("record_voice_over");
+  vocalsOnRadio.append(vocalsOnIcon, locale === "zh" ? "开启人声" : "Vocals on");
+  vocalsOnRadio._rect = makeRect(220, 450);
+
+  const instRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "true" });
+  const instIcon = makeEl("span", { "aria-hidden": "true" });
+  instIcon.append("voice_over_off");
+  instRadio.append(instIcon, locale === "zh" ? "纯音乐" : "Instrumental");
+  instRadio._rect = makeRect(220, 485);
+  vocalsMenu.append(vocalsOnRadio, instRadio);
+
+  const modelBtn = makeEl("button", {
+    "data-test-id": "bard-mode-menu-button",
+    "aria-label": locale === "zh" ? "已选模型：Neon" : "Selected model: Neon",
+  });
+  const modelIcon = makeEl("span", { "aria-hidden": "true" });
+  modelIcon.append("chat_spark_2");
+  modelBtn.append(modelIcon, "Neon");
+  modelBtn._rect = makeRect(320, 410);
+
+  const modelRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "true" });
+  const modelCheck = makeEl("span", { "aria-hidden": "true" });
+  modelCheck.append("check_small");
+  modelRadio.append(modelCheck, locale === "zh" ? "更深入的分析 Neon" : "Deeper analysis Neon");
+  modelRadio._rect = makeRect(320, 450);
+
+  const thinkingBtn = makeEl("button", { role: "menuitem" });
+  const thArrow = makeEl("span", { "aria-hidden": "true" });
+  thArrow.append("keyboard_arrow_right");
+  thinkingBtn.append(locale === "zh" ? "思考等级 低" : "Thinking level Low", thArrow);
+  thinkingBtn._rect = makeRect(420, 410);
+
+  const thinkingMenuEl = makeEl("div", { role: "menu" });
+  thinkingMenuEl._rect = makeRect(410, 445, 160, 130);
+  const lowRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "true" });
+  const lowCheck = makeEl("span", { "aria-hidden": "true" });
+  lowCheck.append("check_small");
+  lowRadio.append(lowCheck, locale === "zh" ? "低 快速、高效" : "Low Fast and efficient");
+  lowRadio._rect = makeRect(420, 450);
+  const medRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  medRadio.append(locale === "zh" ? "中 深度适中" : "Medium Balanced");
+  medRadio._rect = makeRect(420, 485);
+  const highRadio = makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  highRadio.append(locale === "zh" ? "高 超级详尽" : "High Thorough");
+  highRadio._rect = makeRect(420, 520);
+  thinkingMenuEl.append(lowRadio, medRadio, highRadio);
+
+  const editor = makeEl("div", {
+    contenteditable: "true",
+    "data-test-id": "prompt-input",
+    "aria-label": locale === "zh" ? "描述要创作的音乐" : "Describe your track",
+  });
+  editor._rect = makeRect(100, 500, 400, 80);
+
+  const base = {
+    kind: "music", model: "Neon", model_token: locale === "zh" ? "已选模型：Neon" : "Selected model: Neon",
+    prompt: "test", url: "", offset: 0, size: 0, option: "duration", duration_seconds: 15,
+    aspect_ratio: "16:9", output_format: "mp4", thinking_level: "low",
+    music_duration: "short", music_vocals: "instrumental", music_genre: null,
+    music_tokens: { duration: null, vocals: null, genre: null },
+    reference_required: false, reference_count: 0, has_video_reference: false, reference_token: null,
+  };
+
+  const out = {
+    tools: await fn({ ...base, action: "tools" }),
+    musicTool: await fn({ ...base, action: "media_tool", kind: "music" }),
+    videoTool: await fn({ ...base, action: "media_tool", kind: "video" }),
+    musicSelected: await fn({ ...base, action: "tool_selected", kind: "music" }),
+    videoSelected: await fn({ ...base, action: "tool_selected", kind: "video" }),
+    musicOptions: await fn({ ...base, action: "music_options" }),
+    vocalsOnTarget: await fn({ ...base, action: "music_option_target", option: "vocals", music_vocals: "vocals" }),
+    modelToken: await fn({ ...base, action: "model_checked" }),
+    thinkingMenu: await fn({ ...base, action: "thinking_menu" }),
+    thinkingChecked: await fn({ ...base, action: "thinking_checked" }),
+    editor: await fn({ ...base, action: "editor" }),
+  };
+  // Set music_tokens from actual music_option_token return.
+  const durToken = await fn({ ...base, action: "music_option_token", option: "duration" });
+  const vocToken = await fn({ ...base, action: "music_option_token", option: "vocals" });
+  out.durToken = durToken;
+  out.vocToken = vocToken;
+  out.musicOptionsWithTokens = await fn({
+    ...base,
+    action: "music_options",
+    music_tokens: { duration: durToken, vocals: vocToken, genre: null },
+  });
+  return out;
+}
+
+(async () => {
+  const zh = await runLocale("zh");
+  const en = await runLocale("en");
+  console.log(JSON.stringify({ zh, en }));
+})();
+"""
+    completed = subprocess.run([_NODE, "-e", harness, str(_SCRIPT)], capture_output=True, check=True, timeout=10)
+    data = json.loads(completed.stdout)
+    for locale in ("zh", "en"):
+        res = data[locale]
+        assert res["tools"] == {"x": 60.0, "y": 216.0}
+        assert res["musicTool"] == {"x": 60.0, "y": 266.0}
+        assert res["videoTool"] == {"x": 60.0, "y": 306.0}
+        assert res["musicSelected"] is True
+        assert res["videoSelected"] is True
+        assert res["musicOptions"] is True
+        assert res["vocalsOnTarget"] == {"x": 260.0, "y": 466.0}
+        assert res["modelToken"] == ("已选模型：Neon" if locale == "zh" else "Selected model: Neon")
+        assert res["thinkingMenu"] == {"x": 460.0, "y": 426.0}
+        assert res["thinkingChecked"] is True
+        assert res["editor"] == {"x": 300.0, "y": 540.0}
+        assert res["durToken"] is not None
+        assert "schedule" not in res["durToken"]
+        assert "keyboard_arrow_down" not in res["durToken"]
+        assert res["vocToken"] is not None
+        assert "voice_over_off" not in res["vocToken"]
+
+
+def test_animated_popup_menu_settles_shifting_coordinates_before_clicking(monkeypatch) -> None:
+    """StyleX popup menus animate in over ~150-200ms; wait until {x, y} settles within <2px."""
+    monkeypatch.setattr(browser, "_POLL_INTERVAL", 0.001)
+    monkeypatch.setattr(browser, "_MENU_SETTLE_INTERVAL", 0.001)
+
+    # 1. media_tool shifts mid-animation (566, 681.6) -> (579, 710.0) -> (590, 735.5) -> (590.5, 735.8)
+    media_readings = iter([
+        {"x": 566.0, "y": 681.6},
+        {"x": 579.0, "y": 710.0},
+        {"x": 590.0, "y": 735.5},
+        {"x": 590.5, "y": 735.8},
+    ])
+    # 2. model_menu_open shifts mid-animation (914, 594.4) -> (890, 546.5) -> (890.0, 546.5)
+    model_readings = iter([
+        {"x": 914.0, "y": 594.4},
+        {"x": 890.0, "y": 546.5},
+        {"x": 890.0, "y": 546.5},
+    ])
+    # 3. Transient disappearance during settling loops cleanly until settled reading returns
+    disappear_readings = iter([
+        {"x": 100.0, "y": 200.0},
+        None,
+        {"x": 150.0, "y": 250.0},
+        {"x": 150.4, "y": 250.2},
+    ])
+
+    composer = browser._Composer(
+        SimpleNamespace(), "", "music", "Neon", lambda: True,
+        duration_seconds=None, aspect_ratio=None, thinking_level="medium",
+    )
+
+    async def fake_eval(action: str, **_values):
+        if action == "media_tool":
+            return next(media_readings)
+        if action == "model_menu_open":
+            return next(model_readings)
+        if action == "thinking_target":
+            return next(disappear_readings)
+        if action == "tools":
+            return {"x": 50.0, "y": 50.0}
+        return None
+
+    clicked: list[dict[str, float]] = []
+
+    async def fake_click(point):
+        clicked.append(point)
+
+    monkeypatch.setattr(composer, "evaluate", fake_eval)
+    monkeypatch.setattr(composer, "click", fake_click)
+
+    async def _run():
+        media_pt = await composer.open_tools_for("media_tool")
+        model_pt = await composer.open_model_menu()
+        thinking_pt = await composer.wait("thinking_target")
+        return media_pt, model_pt, thinking_pt
+
+    media_pt, model_pt, thinking_pt = asyncio.run(_run())
+    assert media_pt == {"x": 590.5, "y": 735.8}
+    assert model_pt == {"x": 890.0, "y": 546.5}
+    assert thinking_pt == {"x": 150.4, "y": 250.2}
+    assert clicked == [{"x": 50.0, "y": 50.0}]
+
+
+def test_settle_menu_point_bounds_polls_and_handles_non_point_and_none(monkeypatch) -> None:
+    """_settle_menu_point must terminate at _MENU_SETTLE_MAX_POLLS and pass through non-point/None."""
+    monkeypatch.setattr(browser, "_POLL_INTERVAL", 0.0)
+    monkeypatch.setattr(browser, "_MENU_SETTLE_INTERVAL", 0.0)
+    monkeypatch.setattr(browser, "_MENU_SETTLE_MAX_POLLS", 3)
+
+    composer = browser._Composer(
+        SimpleNamespace(), "", "video", "Neon", lambda: True,
+        duration_seconds=None, aspect_ratio=None, thinking_level="medium",
+    )
+
+    # 1. Continuously shifting coordinates stop at cap and return latest valid point
+    shift_calls = 0
+
+    async def always_shifting(_action: str, **_values):
+        nonlocal shift_calls
+        shift_calls += 1
+        return {"x": 100.0 + shift_calls * 20.0, "y": 200.0 + shift_calls * 20.0}
+
+    monkeypatch.setattr(composer, "evaluate", always_shifting)
+    latest = asyncio.run(composer._settle_menu_point("media_tool", {"x": 100.0, "y": 200.0}))
+    assert shift_calls == 3
+    assert latest == {"x": 160.0, "y": 260.0}
+
+    # 2. Disappearance returns None immediately
+    async def disappeared(_action: str, **_values):
+        return None
+
+    monkeypatch.setattr(composer, "evaluate", disappeared)
+    assert asyncio.run(composer._settle_menu_point("media_tool", {"x": 100.0, "y": 200.0})) is None
+
+    # 3. Non-point truthy payload (e.g. video intro dialog) passes through immediately
+    intro = {"intro": {"x": 50.0, "y": 50.0}}
+
+    async def returns_intro(_action: str, **_values):
+        return intro
+
+    monkeypatch.setattr(composer, "evaluate", returns_intro)
+    assert asyncio.run(composer._settle_menu_point("video_option_target", {"x": 100.0, "y": 200.0})) == intro
+    assert asyncio.run(composer._settle_menu_point("video_option_target", intro)) == intro
+
+
+
