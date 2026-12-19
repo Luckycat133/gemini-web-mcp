@@ -81,7 +81,7 @@ def test_native_dispatch_uses_exact_registry_label_and_checkpoints_cid_before_ac
     seen = []
     calls = driver(monkeypatch, ready(kind))
     response = asyncio.run(generate(client, kind, model, observe=seen.append))
-    assert calls == [(kind, "A synthetic public-domain motif", f"4 {model.title()}")]
+    assert calls == [(kind, "A synthetic public-domain motif", "4 Helium" if model == "hydrogen" else f"4 {model.title()}")]
     assert seen[0].metadata == [CID] and seen[0]._mcp_native_media is True
     assert seen[1].metadata == [CID, RID] and seen[1].rcid == RCID
     assert response.metadata == [CID, RID] and response.rcid == RCID
@@ -156,7 +156,7 @@ def test_native_technical_selector_is_stable_when_registry_description_locale_ch
     for label in labels:
         client._model_registry[key] = original.model_copy(update={"display_name": label})
         response = asyncio.run(generate(client, model=model))
-        assert calls[-1][2] == f"4 {model.title()}"
+        assert calls[-1][2] == ("4 Helium" if model == "hydrogen" else f"4 {model.title()}")
         selection = model_selection_from_response(response)
         assert selection.effective_model == original.model_name and selection.fallback_reason is None
     assert len(calls) == 2
@@ -828,7 +828,7 @@ def test_proven_unsubmitted_timeout_reopens_same_native_composer_once_and_saves_
     monkeypatch.setattr(type(client), "generate_content", sdk_send)
     response = asyncio.run(_generate_with_retry(client, kind=kind, observe=seen.append, **options))
     assert len(calls) == 2 and calls[0] == calls[1]
-    assert calls[1]["model"] == "4 Hydrogen" and calls[1]["thinking_level"] == "low"
+    assert calls[1]["model"] == "4 Helium" and calls[1]["thinking_level"] == "low"
     assert seen[0].metadata == [CID] and seen[1].metadata == [CID, RID]
     assert response.metadata == [CID, RID] and response.rcid == RCID
     saved = asyncio.run(_save_generated_media(response, media_type=kind, output_dir=str(tmp_path / "saved"),

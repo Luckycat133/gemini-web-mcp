@@ -13,7 +13,7 @@ from .annotations import DESTRUCTIVE_REMOTE
 
 logger = logging.getLogger(__name__)
 
-_MODEL = Literal["hydrogen", "neon", "carbon", "auto"]
+_MODEL = Literal["helium", "neon", "carbon", "auto"]
 _THINKING = Literal["low", "medium", "high"]
 
 
@@ -22,7 +22,7 @@ def register_lean_task_tool(mcp: MCPServer) -> None:
     @domain_error_boundary("run-task", logger)
     async def run_task(
         prompt: str,
-        model: _MODEL = "hydrogen",
+        model: _MODEL = "helium",
         thinking_level: _THINKING = "medium",
         notebook_ids: list[str] | None = None,
         operation_id: str | None = None,
@@ -84,7 +84,7 @@ def register_task_generation_tools(mcp: MCPServer) -> None:
 
         Default to gemini_ask for Chat, writing, Notebook analysis and supported app
         requests. Use exact notebook_ids from `gemini-web-cli notebooks list`.
-        Discovered Web models: Hydrogen (flash default), Neon (pro), and Carbon.
+        Discovered Web models: Helium (flash default), Neon (pro), and Carbon.
         Thinking accepts low/medium/high (standard/extended alias low/high). Manage
         saved browser permissions with `gemini-web-cli preferences`.
         Use gemini_get_operation_status/result on the original handle. The worker

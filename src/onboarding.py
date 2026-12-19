@@ -278,7 +278,7 @@ async def run_image(
     prompt: str,
     *,
     output_dir: Path,
-    model: str = "hydrogen",
+    model: str = "helium",
     filename: str | None = None,
     server_command: str | None = None,
 ) -> dict[str, Any]:
@@ -375,14 +375,14 @@ def _build_parser() -> argparse.ArgumentParser:
     chat = subparsers.add_parser("chat", help="Make an explicitly authorized live text call")
     chat.add_argument("--allow-live-account", action="store_true", required=True)
     chat.add_argument("--prompt", required=True)
-    chat.add_argument("--model", default="hydrogen")
+    chat.add_argument("--model", default="helium")
     chat.add_argument("--thinking-level", choices=("low", "medium", "high"), default="medium")
 
     image = subparsers.add_parser("image", help="Generate and independently verify a local image artifact")
     image.add_argument("--allow-live-account", action="store_true", required=True)
     image.add_argument("--prompt", required=True)
     image.add_argument("--output-dir", type=Path, required=True)
-    image.add_argument("--model", default="hydrogen")
+    image.add_argument("--model", default="helium")
     image.add_argument("--filename")
     return parser
 

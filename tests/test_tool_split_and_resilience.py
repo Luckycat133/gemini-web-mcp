@@ -338,7 +338,7 @@ def test_lean_ask_gemini_inputs_accepts_plain_string_paths_urls_and_text(monkeyp
 
     assert len(captured) == 1
     req = captured[0]
-    assert req.model == "hydrogen" and req.thinking_level == "medium"
+    assert req.model == "helium" and req.thinking_level == "medium"
     assert [i.kind.value for i in req.inputs] == ["image", "url", "text"]
     assert req.inputs[0].path == str(img)
     assert req.inputs[1].url == "https://example.com/page"

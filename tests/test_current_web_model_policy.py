@@ -106,13 +106,13 @@ def test_neon_web_video_alias_is_accepted_without_allowing_arbitrary_models():
 @pytest.mark.parametrize("kind", ["image", "video", "music"])
 def test_omitted_media_model_selects_the_discovered_hydrogen_family(kind):
     selection = resolve_media_request(None, kind)
-    assert selection["requested_alias"] == "hydrogen"
-    assert selection["effective_alias"] == "hydrogen"
-    assert selection["request_model"] == "gemini-4-hydrogen"
+    assert selection["requested_alias"] == "helium"
+    assert selection["effective_alias"] == "helium"
+    assert selection["request_model"] == "gemini-4-helium"
 
 
 @pytest.mark.parametrize("kind", ["image", "video", "music"])
-@pytest.mark.parametrize("name", ["hydrogen", "neon", "carbon", "argon", "pro"])
+@pytest.mark.parametrize("name", ["helium", "neon", "carbon", "argon", "pro"])
 def test_explicit_media_model_is_never_silently_replaced_by_flash(kind, name):
     selection = resolve_media_request(name, kind)
     assert selection["requested_alias"] == name

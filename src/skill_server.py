@@ -183,7 +183,7 @@ mcp = MCPServer(
 - **cleanup**: dry-run or delete test artifacts by marker
 
 ## Models
-- hydrogen (default for search and multimodal work), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
+- helium (default for search and multimodal work; legacy alias: hydrogen), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
 - flash-lite requires fresh same-account basic Flash quota exhaustion and has no selectable thinking strength
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
