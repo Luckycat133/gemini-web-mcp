@@ -492,6 +492,38 @@ def test_prompt_manager_delete_removes_and_persists(tmp_path, monkeypatch):
     assert mgr.get_by_name("ToDelete") is None
 
 
+@pytest.mark.parametrize("embedded_id", ["other", "missing", None])
+def test_prompt_manager_delete_uses_matched_catalog_key(tmp_path, monkeypatch, embedded_id):
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    target = tmp_path / "prompts.json"
+    selected = {"name": "Draft", "content": "remove"}
+    if embedded_id is not None:
+        selected["id"] = embedded_id
+    other = {"id": "other", "name": "Keep", "content": "untouched"}
+    target.write_text(json.dumps({"prompts": {"imported": selected, "other": other}}), encoding="utf-8")
+    mgr = PromptManager(target)
+    assert mgr.delete("DRAFT")
+    assert not mgr.delete("Draft")
+    assert json.loads(target.read_text(encoding="utf-8"))["prompts"] == {"other": other}
+    assert PromptManager(target).get_by_name("keep") == other
+
+
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_prompt_manager_ambiguous_display_name_cannot_change_either_entry(tmp_path, monkeypatch, action):
+    target = tmp_path / "prompts.json"
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(skill_server, "PROMPTS_FILE", target)
+    monkeypatch.setattr(skill_server, "_prompt_manager", None)
+    entries = {key: {"id": key, "name": name, "content": key}
+               for key, name in [("one", "DrAfT"), ("two", "draft")]}
+    original = json.dumps({"prompts": entries}).encode()
+    target.write_bytes(original)
+    reply = asyncio.run(skill_server.prompts(action=action, name="Draft", content="new"))
+    assert "ambiguous" in reply[0].text.lower()
+    assert target.read_bytes() == original
+    assert get_prompts().list_all() == list(entries.values())
+
+
 def test_prompt_manager_delete_returns_false_when_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
     f = tmp_path / "prompts.json"

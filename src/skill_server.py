@@ -305,6 +305,15 @@ class PromptManager:
                 return p
         return None
 
+    def _mutation_key(self, name_key: str) -> Optional[str]:
+        """Resolve a single actual storage key; never guess between imported records."""
+        keys = (key for key, entry in self._data.items()
+                if entry.get("name", "").lower() == name_key)
+        first = next(keys, None)
+        if next(keys, None) is not None:
+            raise ValueError("Ambiguous prompt name; use a catalog with distinct names before changing it.")
+        return first
+
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
         name_key = name.lower()
@@ -312,8 +321,7 @@ class PromptManager:
             data = self._data.copy()
             # Display names are case-insensitive, but spaces and underscores are distinct.
             # Reuse an imported prompt's actual key, not a slug guessed from its name.
-            prompt_id = next((key for key, entry in data.items()
-                              if entry.get("name", "").lower() == name_key), None)
+            prompt_id = self._mutation_key(name_key)
             if prompt_id is None:
                 base = name_key.replace(" ", "_")
                 prompt_id = base
@@ -334,10 +342,10 @@ class PromptManager:
     def delete(self, name: str) -> bool:
         """Delete prompt by name."""
         with self._write_lock:
-            prompt = self.get_by_name(name)
-            if prompt:
+            key = self._mutation_key(name.lower())
+            if key is not None:
                 data = self._data.copy()
-                del data[prompt["id"]]
+                del data[key]
                 self._save(data)
                 return True
         return False
