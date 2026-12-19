@@ -16,6 +16,8 @@
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
+> **想要原生 macOS 图形界面？** 试试 **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)**（[下载最新 DMG/ZIP](https://github.com/Luckycat133/gemini-web-app/releases/latest)）——原生 macOS 14+ SwiftUI 桌面端与菜单栏控制中心，一键安装管理 `api`/`mcp`/`approve`、实时监控 Gemini 4（`Auto`/`Helium`/`Neon`/`Carbon`）并发队列、高可读日志与一键刷新 Cookie。
+
 > ⚠️ 免责声明: 本项目仅供技术研究与教育用途。使用逆向工程方式访问 Gemini Web 可能违反 Google 服务条款，并存在账户被限制的风险。
 
 基于 Gemini Web 网页版逆向工程的 MCP 服务器，支持 Claude Desktop、VS Code 等任何 MCP/Skills 兼容的 AI 应用，现已完整支持 **Nano Banana 3**（`1K`/`2K`、5 画幅、GIF、多图参考编辑）、**Gemini Omni** 视频（`10s`/`15s`、最多 5 张参考图、上传视频编辑/混剪、Video GIF）与 **Lyria 3.5** 音乐（含 Photo-to-Music）。

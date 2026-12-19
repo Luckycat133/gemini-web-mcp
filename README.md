@@ -20,6 +20,8 @@
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
+> **Prefer a native macOS UI?** Try **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)** ([latest DMG/ZIP releases](https://github.com/Luckycat133/gemini-web-app/releases/latest)) — a native macOS 14+ SwiftUI desktop & menu bar hub for one-click `api`/`mcp`/`approve` setup, live Gemini 4 (`Auto`/`Helium`/`Neon`/`Carbon`) queue telemetry, structured logs, and cookie refresh.
+
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Helium Chat (and legacy `hydrogen` alias) can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
 > **Status: `0.25.37` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
