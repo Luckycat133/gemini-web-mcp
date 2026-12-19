@@ -365,22 +365,56 @@ def test_prompt_manager_save_persists_to_file(tmp_path, monkeypatch):
     assert "test" in data["prompts"]
 
 
-def test_prompt_manager_save_handles_io_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action, name", [("create", "Second"), ("delete", "First")])
+@pytest.mark.parametrize("failure", ["partial_write", "replace"])
+def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypatch, action, name, failure):
+    target = tmp_path / "prompts.json"
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
-    f = tmp_path / "prompts.json"
-    mgr = PromptManager(f)
+    monkeypatch.setattr(skill_server, "PROMPTS_FILE", target)
+    monkeypatch.setattr(skill_server, "_prompt_manager", None)
+    first = {"id": "first", "name": "First", "content": "原文", "category": "notes"}
+    original = json.dumps({"version": "1.0", "prompts": {"first": first}}).encode()
+    target.write_bytes(original)
+    target.chmod(0o640)
 
-    # 让 open 抛 IOError 触发 except 分支
-    real_open = open
+    def partial_write(data, stream, **kwargs):
+        stream.write('{"version":')
+        raise OSError("simulated storage failure")
 
-    def raising_open(path, *args, **kwargs):
-        if str(path) == str(f) and "w" in (args[0] if args else kwargs.get("mode", "")):
-            raise IOError("disk full")
-        return real_open(path, *args, **kwargs)
+    def failed_replace(*args):
+        raise OSError("simulated replace failure")
 
-    monkeypatch.setattr("builtins.open", raising_open)
-    # 不抛异常，仅记录日志
-    mgr._save()
+    def change():
+        return asyncio.run(skill_server.prompts(action=action, name=name, content="另一条"))[0].text
+
+    with monkeypatch.context() as patch:
+        if failure == "partial_write":
+            patch.setattr(json, "dump", partial_write)
+        else:
+            patch.setattr(skill_server.os, "replace", failed_replace)
+        assert change().startswith("Error:")
+
+    assert target.read_bytes() == original
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert list(tmp_path.iterdir()) == [target]
+    assert get_prompts().list_all() == [first]
+    assert PromptManager(target).list_all() == [first]
+    assert change() == ("Created: Second" if action == "create" else "Deleted: First")
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert get_prompts().list_all() == PromptManager(target).list_all()
+    assert [item["name"] for item in get_prompts().list_all()] == (["First", "Second"] if action == "create" else [])
+
+
+def test_prompt_manager_replaces_linked_catalog_without_replacing_link(tmp_path, monkeypatch):
+    target = tmp_path / "actual.json"
+    target.write_text('{"prompts": {}}', encoding="utf-8")
+    alias = tmp_path / "linked.json"
+    alias.symlink_to(target.name)
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+
+    PromptManager(alias).create("Link", "保存")
+    assert alias.is_symlink()
+    assert PromptManager(target).get_by_name("Link")["content"] == "保存"
 
 
 def test_prompt_manager_list_all_sorts_by_name_case_insensitive(tmp_path):
