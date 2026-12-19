@@ -12,7 +12,35 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         && getComputedStyle(el).visibility === "visible" && getComputedStyle(el).opacity !== "0";
     const usable = el => visible(el) && !el.matches(':disabled, [aria-disabled="true"]');
     const norm = text => (text || "").replace(/\s+/g, " ").trim();
-    const name = el => norm(el.getAttribute("aria-label") || el.innerText);
+    const visibleText = el => {
+        if (!el) return "";
+        if (typeof document.createTreeWalker !== "function" || typeof NodeFilter === "undefined") {
+            return norm(el.innerText);
+        }
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+                if (node.nodeType === 1) {
+                    if (node.matches?.('[hidden], [inert], [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_SKIP;
+                }
+                if (node.nodeType === 3) {
+                    const parent = node.parentElement;
+                    if (!parent) return NodeFilter.FILTER_REJECT;
+                    if (parent.closest?.('[hidden], [inert], [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+                return NodeFilter.FILTER_SKIP;
+            },
+        });
+        const parts = [];
+        let current;
+        while ((current = walker.nextNode())) {
+            if (current.nodeType === 3) parts.push(current.nodeValue || "");
+        }
+        const text = norm(parts.join(" "));
+        return text || norm(el.innerText);
+    };
+    const name = el => norm(el.getAttribute("aria-label") || visibleText(el));
     const matches = (selector, predicate) => Array.from(document.querySelectorAll(selector)).filter(el => usable(el) && predicate(el));
     const named = labels => matches(buttonSelector, el => labels.includes(name(el)));
     const coordinate = nodes => {
@@ -29,19 +57,21 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         if (!available(el)) return false;
         const label = name(el).replace(/^(已选中\s+|Selected\s+)/i, "");
         return label === model || label.startsWith(`${model} `) || label.endsWith(` ${model}`)
-            || Array.from(el.querySelectorAll("span, div")).some(child => visible(child) && norm(child.innerText) === model);
+            || Array.from(el.querySelectorAll("span, div")).some(child => visible(child) && norm(visibleText(child)) === model);
     });
     const modeTriggers = (available = usable) => Array.from(document.querySelectorAll('button, [role="button"]'))
-        .filter(el => available(el) && /^(打开模式选择器|Open mode selector|打开模型选择器|Open model selector)/i.test(name(el)));
+        .filter(el => available(el) && (el.getAttribute("data-test-id") === "bard-mode-menu-button"
+            || /^(打开模式选择器|Open mode selector|打开模型选择器|Open model selector|已选模型[：:]|Selected model[：:])/i.test(name(el))));
     const modelToken = () => {
         const triggers = modeTriggers();
         if (triggers.length !== 1) return null;
         const label = name(triggers[0]);
-        return /当前模式为|当前模型为|current mode|current model/i.test(label) ? label : null;
+        return /当前模式为|当前模型为|current mode|current model|已选模型[：:]|Selected model[：:]/i.test(label) ? label : null;
     };
     const editors = () => matches('textarea, [contenteditable="true"], [role="textbox"]', el => {
         const label = name(el);
-        return /^(为 Gemini 输入提示|问问 Gemini|描述视频|描述要创作的音乐|描述任务|Ask Gemini|Enter a prompt for Gemini|Describe (?:your )?(?:video|music|task))/i.test(label)
+        return /^(为 Gemini 输入提示|问问 Gemini|描述视频|描述要创作的音乐|描述任务|Ask Gemini|Enter a prompt for Gemini|Describe (?:your )?(?:video|music|track|task))/i.test(label)
+            || el.getAttribute("data-test-id") === "prompt-input"
             || el.classList.contains("ql-editor");
     });
     const editorText = el => (el instanceof HTMLTextAreaElement ? el.value : el.innerText).replace(/\r\n/g, "\n");
@@ -89,8 +119,9 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         return tokens.join("\n---\n");
     };
     const selectedTool = () => {
-        const labels = kind === "music" ? ["取消选择“音乐”", 'Deselect "Music"', "Cancel music", "close 音乐"]
-            : ["取消选择“视频”", 'Deselect "Video"', "Cancel video", "close 视频"];
+        const labels = kind === "music"
+            ? ["取消选择“音乐”", "取消选择“创作音乐”", 'Deselect "Music"', 'Deselect "Create music"', "Deselect Create music", "Cancel music", "close 音乐"]
+            : ["取消选择“视频”", "取消选择“创作视频”", 'Deselect "Video"', 'Deselect "Create video"', "Deselect Create video", "Deselect Create videos", "Cancel video", "close 视频"];
         return named(labels).length === 1;
     };
     const visibleDialogs = () => Array.from(document.querySelectorAll('dialog, [role="dialog"]')).filter(visible);
@@ -142,7 +173,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     };
     const hasVideoControls = () => ["duration", "aspect", "format"].every(key => videoButtons(key).length === 1);
     const musicTitles = {
-        duration: ["时长", "Duration"],
+        duration: ["时长", "Duration", "Length"],
         vocals: ["人声", "Vocals", "Voice"],
         genre: ["流派", "Genre"],
     };
@@ -178,7 +209,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
             if (["标准", "Standard"].includes(text)) return "standard";
         } else if (key === "vocals") {
             if (["纯音乐", "Instrumental"].includes(text)) return "instrumental";
-            if (["开启人声", "人声", "Vocals", "With vocals"].includes(text)) return "vocals";
+            if (["开启人声", "人声", "Vocals", "Vocals on", "With vocals"].includes(text)) return "vocals";
             if (/^(自定义|Custom)(?:\s|$)/i.test(text) || text === "Auto") return "auto";
         } else if (key === "genre") {
             if (/^(自定义|Custom)(?:\s|$)/i.test(text) || lower === "auto") return "auto";
@@ -210,7 +241,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         const buttons = musicButtons(key);
         if (buttons.length !== 1 || !musicSelected[key]) return null;
         const button = buttons[0];
-        const text = norm(button.innerText);
+        const text = visibleText(button);
         const choices = [norm(button.getAttribute("aria-label")), text]
             // A bare "Vocals" or "人声" may just label the menu.
             .filter(label => !musicTitles[key].includes(label))
@@ -393,7 +424,8 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     if (!atComposer) return null;
     if (["editor", "editor_focused", "send", "reference_input", "reference_token", "composer_menu_closed"].includes(action)
             && Array.from(document.querySelectorAll('dialog, [role="dialog"]')).some(visible)) return null;
-    if (action === "tools") return coordinate(named(["上传和工具", "Upload and tools", "Tools"]));
+    const toolLabels = ["上传和工具", "打开输入菜单，以选择工具和上传内容类型", "Upload and tools", "Open input menu to select tools and upload types", "Tools"];
+    if (action === "tools") return coordinate(named(toolLabels));
     if (action === "tooltip_dismiss") {
         if (visibleDialogs().length || visibleMenus().length) return null;
         const discovery = Array.from(document.querySelectorAll('gem-discovery-tooltip, .gem-discovery-tooltip-container'))
@@ -406,7 +438,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         const tooltip = Array.from(document.querySelectorAll('[role="tooltip"], .mat-mdc-tooltip-surface'))
             .some(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");
         return tooltip ? coordinate(editors())
-            || coordinate(named(["上传和工具", "Upload and tools", "Tools"])) : null;
+            || coordinate(named(toolLabels)) : null;
     }
     if (action === "reference_input") return (kind === "video" || kind === "music") && reference_required && referenceInput().length === 1;
     if (action === "reference_token") return (kind === "video" || kind === "music") && reference_required ? referenceToken() : null;
@@ -418,7 +450,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         return !chip && !visibleDialogs().length && inputs.length === 1 && !editorText(inputs[0]).trim();
     }
     if (action === "more") return coordinate(named(["更多工具", "More tools"]));
-    if (action === "media_tool") return coordinate(named(kind === "music" ? ["制作音乐", "创作音乐", "Create music"] : ["制作视频", "Create video"]));
+    if (action === "media_tool") return coordinate(named(kind === "music" ? ["制作音乐", "创作音乐", "Create music"] : ["制作视频", "创作视频", "Create video", "Create videos"]));
     if (action === "tool_entry") return toolEntry();
     if (action === "tool_selected") return selectedTool();
     if (action === "video_intro_closed") return kind === "video" && visibleDialogs().length === 0;
@@ -472,7 +504,11 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         })) return null;
         return coordinate(triggers);
     }
-    if (action === "thinking_menu") return coordinate(named(["思考等级", "思考级别", "Thinking level"]));
+    if (action === "thinking_menu") return coordinate(matches(buttonSelector, el => {
+        const label = name(el);
+        return ["思考等级", "思考级别", "Thinking level"].includes(label)
+            || /^(思考等级|思考级别|Thinking level)(?:\s|$)/i.test(label);
+    }));
     if (action === "thinking_target") return coordinate(thinkingRadios());
     if (action === "thinking_checked") return thinkingRadios().length === 1
         && thinkingRadios()[0].getAttribute("aria-checked") === "true";

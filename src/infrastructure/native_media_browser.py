@@ -31,6 +31,16 @@ _MODEL_MENU_OPEN_TIMEOUT = 2.0
 _OPTION_MENU_OPEN_TIMEOUT = 2.0
 _TOOLS_MENU_OPEN_TIMEOUT = 4.0
 _POLL_INTERVAL = 0.4
+_MENU_SETTLE_INTERVAL = 0.12
+_MENU_SETTLE_TOLERANCE_PX = 2.0
+_MENU_SETTLE_MAX_POLLS = 10
+_ANIMATED_MENU_ACTIONS = frozenset({
+    "media_tool",
+    "model_menu_open",
+    "music_option_target",
+    "video_option_target",
+    "thinking_target",
+})
 _MAX_BLOB_BYTES = 100 * 1024 * 1024
 _MAX_REFERENCE_BYTES = 25 * 1024 * 1024
 _MAX_VIDEO_REFERENCE_BYTES = 100 * 1024 * 1024
@@ -199,11 +209,44 @@ class _Composer:
             raise TaskApprovalBrowserUnavailable("The native media composer returned an unverified result.")
         return result.get("value")
 
+    @staticmethod
+    def _is_point_dict(value: Any) -> bool:
+        return isinstance(value, dict) and all(
+            type(value.get(axis)) in (int, float) and math.isfinite(value[axis]) and value[axis] >= 0
+            for axis in ("x", "y")
+        )
+
+    async def _settle_menu_point(self, action: str, initial: Any, **values: Any) -> Any:
+        """Wait until an animated popup menu target's {x, y} stabilizes within <2px (bounded)."""
+        if action not in _ANIMATED_MENU_ACTIONS or not self._is_point_dict(initial):
+            return initial
+        latest = initial
+        prev_x, prev_y = float(initial["x"]), float(initial["y"])
+        for _ in range(_MENU_SETTLE_MAX_POLLS):
+            settle_delay = max(0.0, min(_MENU_SETTLE_INTERVAL, _POLL_INTERVAL, _UI_TIMEOUT / 20.0))
+            await asyncio.sleep(settle_delay)
+            current = await self.evaluate(action, **values)
+            if not current:
+                return None
+            if not self._is_point_dict(current):
+                return current
+            latest = current
+            cur_x, cur_y = float(current["x"]), float(current["y"])
+            if abs(cur_x - prev_x) < _MENU_SETTLE_TOLERANCE_PX and abs(cur_y - prev_y) < _MENU_SETTLE_TOLERANCE_PX:
+                return current
+            prev_x, prev_y = cur_x, cur_y
+        return latest
+
     async def wait(self, action: str, **values: Any) -> Any:
         async with asyncio.timeout(_UI_TIMEOUT):
             while True:
                 result = await self.evaluate(action, **values)
                 if result:
+                    if action in _ANIMATED_MENU_ACTIONS:
+                        settled = await self._settle_menu_point(action, result, **values)
+                        if settled:
+                            return settled
+                        continue
                     return result
                 if action in {"tools", "mode", "video_option_menu", "music_option_menu", "send"}:
                     if point := await self.evaluate("tooltip_dismiss"):
@@ -275,7 +318,9 @@ class _Composer:
                             hovered_more = False
                             while True:
                                 if (direct := await self.evaluate("media_tool")):
-                                    return direct
+                                    if (settled := await self._settle_menu_point("media_tool", direct)):
+                                        return settled
+                                    continue
                                 if not hovered_more and (more_point := await self.evaluate("more")):
                                     await self.hover(more_point)
                                     hovered_more = True
@@ -284,7 +329,8 @@ class _Composer:
                         if not attempt and await self.evaluate("composer_menu_closed") is True:
                             continue
                         if (direct := await self.evaluate("media_tool")):
-                            return direct
+                            if (settled := await self._settle_menu_point("media_tool", direct)):
+                                return settled
                         await self.hover(await self.wait("more"))
                         return await self.wait("media_tool")
                 try:
@@ -329,7 +375,9 @@ class _Composer:
             reset = False
             while True:
                 if point := await self.evaluate("model_menu_open"):
-                    return point
+                    if settled := await self._settle_menu_point("model_menu_open", point):
+                        return settled
+                    continue
                 if await self.evaluate("model_menu_closed") is not True:
                     if clicks == 1 and not reset and await self.evaluate("model_menu_stale"):
                         if point := await self.evaluate("model_menu_stale"):
@@ -645,7 +693,8 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
             except TimeoutError:
                 if await composer.evaluate("tool_unselected") is True:
                     if (retry_point := await composer.evaluate("media_tool")):
-                        await composer.click(retry_point)
+                        if (settled_retry := await composer._settle_menu_point("media_tool", retry_point)):
+                            await composer.click(settled_retry)
                     elif await composer.evaluate("composer_menu_closed") is True:
                         await composer.click(await composer.open_tools_for("media_tool"))
                 tool_entry = await composer.wait("tool_entry")

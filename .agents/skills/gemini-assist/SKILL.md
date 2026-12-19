@@ -28,6 +28,8 @@ metadata:
 
 # Gemini Assist
 
+> **Notice:** Unofficial local-only tool using reverse-engineered Gemini Web session cookies (not an official Google API; runs 100% locally with zero telemetry). For full multimodal generation, macOS desktop management, or local Anthropic/OpenAI HTTP Gateway, see [`gemini-web-mcp`](https://github.com/Luckycat133/gemini-web-mcp) and **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)**.
+
 Extend the current task with Gemini assistance: a second opinion, grounded current-web evidence, visual or mixed-input understanding, or Deep Research. Use the user's task to pick one tool; do not tour the Gemini surface.
 
 This surface deliberately exposes no history, Cookie, Scheduled, Gem, Prompt, manifest, or cleanup tools.

@@ -26,7 +26,8 @@ HTTP Chat preserves upstream 1095 error text and the selected model. Text attach
 
 > **Status: `0.25.37` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
 
-> Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
+> [!NOTE]
+> **Unofficial research & local-only tool:** Not affiliated with Google. Uses reverse-engineered Gemini Web behavior, which may violate Google Terms of Service and carry account restriction risk (use the official Gemini / Vertex AI API for production or ToS-compliant workloads). Runs 100% locally (`127.0.0.1`) with zero telemetry—session cookies and request data stay on your machine.
 
 ## Ecosystem & Desktop App
 
@@ -294,6 +295,7 @@ python scripts/package_release.py --outdir dist
 - [Opt-in live compatibility canary](docs/live-canary.md)
 - [Launch kit](docs/launch-kit.md)
 - [Changelog](CHANGELOG.md) ([detailed validation log](docs/changelog.md) · [release tag archive](docs/version-history.md))
+- [Ecosystem Roadmap](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
 
 ## Verification
 

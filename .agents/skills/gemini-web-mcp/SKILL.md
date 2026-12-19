@@ -1,6 +1,6 @@
 ---
 name: gemini-web-mcp
-description: "Use this skill when an agent should extend itself with Gemini Web: get a second opinion, search current web sources, understand images/files/URLs, run Deep Research, generate image/video/music artifacts, edit images, delegate ongoing workflows or operate websites through Gemini Task, or explicitly work with Gemini account data. Route by user intent to single-purpose tools instead of loading every tool. This skill is the compatibility router; prefer the focused gemini-assist skill when only assistance and understanding are needed. Do not use for repository implementation, tests, CI, packaging, or releases—use gemini-web-mcp-development instead."
+description: "Use this skill when an agent should extend itself with Gemini Web (Gemini 4 Helium/Neon/Carbon, 8 unified MCP tools, plus local Anthropic/OpenAI Gateway and macOS Gemini Web Studio companion): get a second opinion, search current web sources, understand images/files/URLs, run Deep Research, generate image/video/music artifacts, edit images, delegate ongoing workflows or operate websites through Gemini Task, or explicitly work with Gemini account data. Route by user intent to single-purpose tools instead of loading every tool. This skill is the compatibility router; prefer the focused gemini-assist skill when only assistance and understanding are needed. Do not use for repository implementation, tests, CI, packaging, or releases—use gemini-web-mcp-development instead."
 license: MIT-0
 compatibility: "Requires Python 3.11+ and a connected `gemini-web-mcp` server. The unified server exposes 8 verb-object tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`); `gemini-web-cli` handles account administration. Full compatibility catalogs (`function-full` / `account-full`) remain supported internally. Media completion requires verified artifacts. Live calls require Gemini Web account Cookies."
 metadata:
@@ -34,6 +34,8 @@ metadata:
 ---
 
 # Gemini Web MCP
+
+> **Notice:** Unofficial local-only tool using reverse-engineered Gemini Web session cookies (not an official Google API; runs 100% locally on `127.0.0.1` with zero telemetry). Also pairs with **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)** (macOS native control hub) and the local Anthropic/OpenAI HTTP Gateway (`gemini-web-cli serve` / [`gemini-web-gateway`](https://github.com/Luckycat133/gemini-web-gateway)).
 
 Use this Skill to complete the user's task with Gemini, not to tour the Gemini tool surface.
 
