@@ -5,6 +5,7 @@ import logging
 import os
 import tempfile
 import threading
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional
 
@@ -14,7 +15,12 @@ from .resources import default_prompts_resource
 from .services import ChatService, ChatServiceDependencies
 
 
+_active_skill_server: ContextVar[Any] = ContextVar('_active_skill_server', default=None)
+
 def _s():
+    bound = _active_skill_server.get()
+    if bound is not None:
+        return bound
     from . import skill_server as _skill_server
     return _skill_server
 
@@ -50,16 +56,8 @@ _chat_service: Optional[ChatService] = None
 
 
 def _tool_if(tool_name: str, annotations=None):
-    """条件性注册装饰器：仅在默认底座或 full 模式下注册对应工具。"""
+    """条件性注册标记：由 skill_server.py 在模块初始化/重载时通过 register_skill_tools 绑定到当前 mcp 实例。"""
     def decorator(func):
-        should_register = (
-            tool_name in _s().DEFAULT_SKILL_TOOLS
-            or (tool_name in _s().ON_DEMAND_SKILL_TOOLS and _s().SKILL_MODE == "full")
-        )
-        if should_register:
-            if annotations is not None:
-                return _s().mcp.tool(annotations=annotations)(func)
-            return _s().mcp.tool()(func)
         return func
     return decorator
 

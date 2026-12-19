@@ -6,6 +6,7 @@ Low-token, production-ready.
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 try:
@@ -245,7 +246,7 @@ from gemini_web_core.infrastructure.rpc_parsers import (extract_rpc_bodies as _e
 from .services.scheduled import (fetch_scheduled_registry as _fetch_scheduled_registry, fetch_scheduled_task_by_id as _fetch_scheduled_task_by_id, scheduled_daily_payload as _scheduled_daily_payload)  # noqa: F401, E402
 
 from .skill_server_handlers import register_skill_tools  # noqa: E402
-register_skill_tools(mcp, DEFAULT_SKILL_TOOLS, ON_DEMAND_SKILL_TOOLS, SKILL_MODE)
+globals().update(register_skill_tools(mcp, DEFAULT_SKILL_TOOLS, ON_DEMAND_SKILL_TOOLS, SKILL_MODE, owner_mod=sys.modules[__name__]))
 
 from gemini_web_core.client_wrapper import (cleanup_due_remote_chats as cleanup_due_remote_chats, create_session as create_session, get_gemini_client as get_gemini_client, initialize_client as initialize_client, finalize_remote_chat_cleanup_from_response as finalize_remote_chat_cleanup_from_response, lookup_session as lookup_session, schedule_remote_chat_cleanup as schedule_remote_chat_cleanup, schedule_remote_chat_cleanup_from_response as schedule_remote_chat_cleanup_from_response, send_session_message as send_session_message)  # noqa: F401, E402
 

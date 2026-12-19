@@ -51,7 +51,8 @@ from .services.media_storage import (
 )
 from .services.music_recovery import music_response_identity
 from .tools.annotations import DESTRUCTIVE_LOCAL, DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READS_PRIVATE_REMOTE
-from .skill_server_helpers import _tool_if
+from functools import wraps
+from .skill_server_helpers import _active_skill_server, _s, _tool_if
 from gemini_web_core.constants import resolve_model_name
 
 
@@ -72,9 +73,6 @@ logger = logging.getLogger(__name__)
 
 
 
-def _s():
-    from . import skill_server as _skill_server
-    return _skill_server
 
 
 @_tool_if("chat", annotations=MUTATES_REMOTE)
@@ -1620,14 +1618,33 @@ _SKILL_TOOL_SPECS: tuple[tuple[str, Any, Any], ...] = (
 )
 
 
+def _bind_owner_module(fn: Any, owner_mod: Any) -> Any:
+    if owner_mod is None:
+        return fn
+
+    @wraps(fn)
+    async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+        token = _active_skill_server.set(owner_mod)
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _active_skill_server.reset(token)
+
+    return _wrapped
+
+
 def register_skill_tools(
     mcp_server: Any,
     default_tools: set[str],
     on_demand_tools: set[str],
     skill_mode: str,
-) -> None:
+    owner_mod: Any = None,
+) -> dict[str, Any]:
     """Register enabled skill tools on the active skill_server.mcp instance (safe across module reloads)."""
+    bound: dict[str, Any] = {}
     for tool_name, fn, annotations in _SKILL_TOOL_SPECS:
+        wrapped = _bind_owner_module(fn, owner_mod)
+        bound[tool_name] = wrapped
         should_register = (
             tool_name in default_tools
             or (tool_name in on_demand_tools and skill_mode == "full")
@@ -1636,4 +1653,5 @@ def register_skill_tools(
             existing_tools = getattr(getattr(mcp_server, "_tool_manager", None), "_tools", None)
             if isinstance(existing_tools, dict) and tool_name in existing_tools:
                 continue
-            mcp_server.tool(annotations=annotations)(fn)
+            mcp_server.tool(annotations=annotations)(wrapped)
+    return bound
