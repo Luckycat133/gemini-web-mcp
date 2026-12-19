@@ -323,19 +323,34 @@ def test_prompt_manager_load_reads_existing_file(tmp_path):
     assert items[0]["name"] == "Prompt 1"
 
 
-def test_prompt_manager_load_handles_invalid_json(tmp_path):
-    f = tmp_path / "prompts.json"
-    f.write_text("not valid json {{{", encoding="utf-8")
-    mgr = PromptManager(f)
-    # 损坏 JSON 触发 except 分支，_data 重置为 {}
-    assert mgr.list_all() == []
+@pytest.mark.parametrize("original", [
+    b'{"prompts": {"old": {"name": "Old"}},',
+    b'{"version": "1.0"}',
+    b'{"prompts": []}',
+    b'[]',
+    b'\xff',
+])
+def test_compact_prompts_create_preserves_unreadable_catalog_and_retries_after_repair(
+    tmp_path, monkeypatch, original
+):
+    target = tmp_path / "prompts.json"
+    monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(skill_server, "PROMPTS_FILE", target)
+    monkeypatch.setattr(skill_server, "_prompt_manager", None)
+    target.write_bytes(original)
 
+    result = asyncio.run(skill_server.prompts(action="create", name="New", content="new text"))
+    assert result[0].text.startswith("Error:")
+    assert target.read_bytes() == original
+    assert skill_server._prompt_manager is None
 
-def test_prompt_manager_load_handles_missing_prompts_key(tmp_path):
-    f = tmp_path / "prompts.json"
-    f.write_text(json.dumps({"version": "1.0"}), encoding="utf-8")
-    mgr = PromptManager(f)
-    assert mgr.list_all() == []
+    old = {"id": "old", "name": "Old", "content": "original text", "category": "general"}
+    target.write_text(json.dumps({"prompts": {"old": old}}), encoding="utf-8")
+    result = asyncio.run(skill_server.prompts(action="create", name="New", content="new text"))
+    assert result[0].text == "Created: New"
+    saved = json.loads(target.read_text(encoding="utf-8"))["prompts"]
+    assert saved["old"] == old
+    assert saved["new"]["content"] == "new text"
 
 
 def test_prompt_manager_save_persists_to_file(tmp_path, monkeypatch):

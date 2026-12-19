@@ -252,14 +252,17 @@ class PromptManager:
 
     def _load(self) -> None:
         """Load prompts from file."""
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._data = data.get("prompts", {})
-            except (json.JSONDecodeError, IOError) as e:
-                logger.error(f"Failed to load prompts: {e}")
-                self._data = {}
+        try:
+            with self.file_path.open(encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("prompts"), dict):
+                raise ValueError("Invalid prompt catalog structure")
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            # Do not cache an empty manager: a later create would replace the original.
+            raise ValueError("Cannot read the prompt catalog; restore or repair it and retry.") from e
+        self._data = data["prompts"]
 
     def _save(self) -> None:
         """Save prompts to file."""
