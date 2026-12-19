@@ -2402,7 +2402,7 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
         """列出所有可用模型及其说明"""
         aliases = """🤖 Gemini Web 模型目录:
 
-1. hydrogen → gemini-4-hydrogen (4 Hydrogen, 默认)
+1. helium → gemini-4-helium (4 Helium, 默认; 兼容旧别名 hydrogen)
    - 日常对话、网页检索、多模态理解与分析
 
 2. neon → gemini-neon (4 Neon)

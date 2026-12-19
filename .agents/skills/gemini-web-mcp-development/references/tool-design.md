@@ -12,7 +12,7 @@ A large tool catalog, a successful raw RPC, or response prose alone is not produ
 
 ### Function surface
 
-Use `gemini-mcp-function` for Chat, Task, media, Research and operation recovery. `gemini_ask` keeps the Flash compatibility default, preferring discovered Hydrogen, and retains observed sources. Exact Neon/Carbon choices and verified plan restrictions use the current account registry. Its `inputs`, Notebook IDs and session options are mutually exclusive. Notebook IDs start background ordinary Chat, while `gemini_run_task` starts Task. Preserve `execution_mode="chat"|"task"` and the original operation handle. `gemini_create_media` starts one background operation, defaults its media model to discovered Hydrogen and returns its original handle immediately. Result recovery accepts a 0–300 second observation wait. Web video supports 10/15 seconds and landscape/portrait choices. Report derivatives belong to `function-full`. Assist preserves the compatibility `gemini_search` schema. Verify app changes by resource read-back.
+Use `gemini-mcp-function` for Chat, Task, media, Research and operation recovery. `gemini_ask` keeps the Flash compatibility default, preferring discovered Helium (keeping legacy `hydrogen` alias compatibility), and retains observed sources. Exact Neon/Carbon choices and verified plan restrictions use the current account registry. Its `inputs`, Notebook IDs and session options are mutually exclusive. Notebook IDs start background ordinary Chat, while `gemini_run_task` starts Task. Preserve `execution_mode="chat"|"task"` and the original operation handle. `gemini_create_media` starts one background operation, defaults its media model to discovered Helium and returns its original handle immediately. Result recovery accepts a 0–300 second observation wait. Web video supports 10/15 seconds and landscape/portrait choices. Report derivatives belong to `function-full`. Assist preserves the compatibility `gemini_search` schema. Verify app changes by resource read-back.
 
 ### Account surface
 
@@ -228,7 +228,7 @@ Starts asynchronously by default. Input contains the research question and bound
 
 ## Creation Tool Contracts
 
-`gemini_create_media` submits background `image`, `edit_image`, `video` or `music` and returns the original handle. Require an input image for edits. Reserve video duration for explicit paid API video. Return verified artifacts through operation recovery. Keep modality-specific compatibility routes on the full profile.
+`gemini_create_media` submits background `image`, `edit_image`, `video` or `music` and returns the original handle. Require an input image for edits. Keep Web video duration (`10`/`15`s) and aspect ratio (`16:9`/`9:16`) validated against the signed-in Gemini Web route (paid official API models are disabled). Return verified artifacts through operation recovery. Keep modality-specific compatibility routes on the full profile.
 
 ## Artifact Handoff
 

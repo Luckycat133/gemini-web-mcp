@@ -5,7 +5,7 @@
   </qa_pair>
   <qa_pair>
     <question>Does a JPEG thumbnail alone prove that a video generation request produced a video?</question>
-    <answer>No. A verified video artifact is required; the thumbnail is a separate preview. The function surface defaults video to discovered Hydrogen, while an explicit available model choice is preserved. A chat selector or static backend label does not prove a particular media generator version.</answer>
+    <answer>No. A verified video artifact is required; the thumbnail is a separate preview. The function surface defaults video to discovered Helium (keeping legacy hydrogen alias compatibility), while an explicit available model choice is preserved. A chat selector or static backend label does not prove a particular media generator version.</answer>
   </qa_pair>
   <qa_pair>
     <question>How should an agent combine two distinguishable synthetic image references, reconnect to retrieve the generated image, and then edit only its background?</question>
@@ -17,7 +17,7 @@
   </qa_pair>
   <qa_pair>
     <question>How can a caller explicitly request the latest Omni video model and a 15-second video?</question>
-    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Hydrogen, accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and returns the original operation handle immediately by default, as do generate-music and generate-image. A positive wait_seconds only observes that operation. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
+    <answer>generate-video (or gemini_generate_video on function-full) uses the signed-in Gemini App with discovered Helium (legacy hydrogen alias compatible), accepts duration_seconds=10 or 15 (10s only when image_path is attached) and aspect_ratio=16:9 or 9:16, and returns the original operation handle immediately by default, as do generate-music and generate-image. A positive wait_seconds only observes that operation. Recover the verified MP4 using the same operation_id and get-operation(operation_id=..., wait_seconds=30), without re-submission. Chat selectors and route labels do not prove exact Web generator versions.</answer>
   </qa_pair>
   <qa_pair>
     <question>May a timed-out Gemini Web video start be repeated automatically, or deleted before saving its MP4?</question>
@@ -25,7 +25,7 @@
   </qa_pair>
   <qa_pair>
     <question>When Flash and Flash-Lite both appear in the runtime registry, may Flash be selected by a fuzzy match to Flash-Lite?</question>
-    <answer>No. The Flash compatibility default prefers the exact discovered Hydrogen family. Select legacy Flash only when appropriate to the current registry, never by a fuzzy match to Flash-Lite. Explicit current selectors remain exact and unavailable legacy models are refused.</answer>
+    <answer>No. The Flash compatibility default prefers the exact discovered Helium family (keeping legacy hydrogen alias compatibility). Select legacy Flash only when appropriate to the current registry, never by a fuzzy match to Flash-Lite. Explicit current selectors remain exact and unavailable legacy models are refused.</answer>
   </qa_pair>
   <qa_pair>
     <question>When may research status be reported as running while no report is available?</question>
@@ -77,7 +77,7 @@
   </qa_pair>
   <qa_pair>
     <question>Which default tool handles ordinary questions, current-web questions and natural-language requests to connected apps?</question>
-    <answer>Use gemini_ask with Flash by default as a compatibility alias preferring discovered Hydrogen, state the goal and app directly in the prompt, and do not add web or tool enable switches; inspect observed sources and grounding state. gemini_search remains a compatibility assist tool.</answer>
+    <answer>Use gemini_ask with Flash by default as a compatibility alias preferring discovered Helium (keeping legacy hydrogen alias compatibility), state the goal and app directly in the prompt, and do not add web or tool enable switches; inspect observed sources and grounding state. gemini_search remains a compatibility assist tool.</answer>
   </qa_pair>
   <qa_pair>
     <question>Does a connected-app menu or a completed text answer prove that an external app action or Gemini Task completed?</question>
@@ -177,7 +177,7 @@
   </qa_pair>
   <qa_pair>
     <question>Which model should an agent normally use for search and multimodal tasks, and when is Argon appropriate?</question>
-    <answer>Default to Flash as a Chat compatibility alias preferring discovered Hydrogen; omitted media model selects discovered Hydrogen. Current Neon and Carbon selections must match the account registry and verified plan. Neon is allowed for Pro/Ultra Chat and Task; a stale Argon whitelist must not block it. An unavailable explicit Argon is refused rather than mapped to Neon. The historical Argon writing and creative-work preference and community reports are task-specific anecdotes, not a universal ranking, and music does not always require Pro or Argon.</answer>
+    <answer>Default to Flash as a Chat compatibility alias preferring discovered Helium (keeping legacy hydrogen alias compatibility); omitted media model selects discovered Helium. Current Neon and Carbon selections must match the account registry and verified plan. Neon is allowed for Pro/Ultra Chat and Task; a stale Argon whitelist must not block it. An unavailable explicit Argon is refused rather than mapped to Neon. The historical Argon writing and creative-work preference and community reports are task-specific anecdotes, not a universal ranking, and music does not always require Pro or Argon.</answer>
   </qa_pair>
   <qa_pair>
     <question>May a caller choose Flash-Lite merely for speed or after an advanced-thinking, media, authentication or network failure?</question>
@@ -285,11 +285,11 @@
   </qa_pair>
   <qa_pair>
     <question>Which models and thinking settings may a caller select for Task?</question>
-    <answer>The Flash compatibility default prefers discovered Hydrogen. Task may select Hydrogen, Neon or Carbon according to the verified account plan and exact current registry; Neon is allowed for Pro/Ultra and Carbon requires Ultra. Legacy Flash/Argon remain compatibility families only when discovered. Task rejects Auto, Pro, Lite and unrecognized or conflicting discovered families without silently changing model or mode. Use thinking_level low, medium or high; request body and model header use the verified 1/4/2 mapping. standard/extended remain low/high aliases and Lite thinking is locked.</answer>
+    <answer>The Flash compatibility default prefers discovered Helium (keeping legacy hydrogen alias compatibility). Task may select Helium (legacy hydrogen alias), Neon or Carbon according to the verified account plan and exact current registry; Neon is allowed for Pro/Ultra and Carbon requires Ultra. Legacy Flash/Argon remain compatibility families only when discovered. Task rejects Auto, Pro, Lite and unrecognized or conflicting discovered families without silently changing model or mode. Use thinking_level low, medium or high; request body and model header use the verified 1/4/2 mapping. standard/extended remain low/high aliases and Lite thinking is locked.</answer>
   </qa_pair>
   <qa_pair>
     <question>Are native remote-browser preferences and always-allow permissions per-call MCP switches?</question>
-    <answer>Use gemini_preferences for saved account browser and ask/allow settings. GEMINI_TASK_AUTO_APPROVE=true enables supported one-time browser permissions on MCP-owned Tasks. Together with GEMINI_TASK_WEB_APPROVALS=true, it also enables bounded background checks of latest pending cards on existing native Web Tasks in the verified account. Browser permission replies use the default Flash compatibility route, preferring discovered Hydrogen and the original conversation is retained. For Google Tasks deletions, GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES defaults to an empty rule list. An exact Task ID and item title must match a supported native single-item card before isolated Chrome clicks Allow, at most once per account, Task and title. Read-back of an account setting verifies stored_preference only, with saved permission_preference, unknown effective_permission and behavior_verified=false.</answer>
+    <answer>Use gemini_preferences for saved account browser and ask/allow settings. GEMINI_TASK_AUTO_APPROVE=true enables supported one-time browser permissions on MCP-owned Tasks. Together with GEMINI_TASK_WEB_APPROVALS=true, it also enables bounded background checks of latest pending cards on existing native Web Tasks in the verified account. Browser permission replies use the default Flash compatibility route, preferring discovered Helium (legacy hydrogen alias compatible) and the original conversation is retained. For Google Tasks deletions, GEMINI_TASK_GOOGLE_TASKS_DELETE_RULES defaults to an empty rule list. An exact Task ID and item title must match a supported native single-item card before isolated Chrome clicks Allow, at most once per account, Task and title. Read-back of an account setting verifies stored_preference only, with saved permission_preference, unknown effective_permission and behavior_verified=false.</answer>
   </qa_pair>
   <qa_pair>
     <question>Does a recurring morning digest automatically require Task or expose native event triggers?</question>

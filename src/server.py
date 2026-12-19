@@ -46,7 +46,7 @@ mcp = MCPServer(
 # Gemini Web MCP Server (v{__version__})
 
 ## 可用模型
-- flash / fast / hydrogen → Web UI 4 Hydrogen（默认）
+- flash / fast / helium → Web UI 4 Helium（默认；兼容旧别名 hydrogen）
 - pro / neon → Web UI 4 Neon（更深入的分析）
 - carbon → Web UI 4 Carbon（代码和复杂工作）
 - auto / 自动 → 当前账号的自动 Chat 选择

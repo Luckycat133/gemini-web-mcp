@@ -704,7 +704,7 @@ async def _handle_research_report_action(
     return append_artifact_block(content, data.artifacts, compact=True)
 
 
-_LEAN_MODEL = Literal["hydrogen", "neon", "carbon", "auto"]
+_LEAN_MODEL = Literal["helium", "neon", "carbon", "auto"]
 _LEAN_THINKING = Literal["low", "medium", "high"]
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".avif", ".svg"})
 
@@ -750,7 +750,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
     ) -> list[TextContent]:
         """Chat, analyze images/files/URLs, run multi-turn sessions, or query Notebooks.
 
-        Defaults to model="hydrogen" and thinking_level="medium". Pass `inputs`
+        Defaults to model="helium" and thinking_level="medium". Pass `inputs`
         (up to 16 local file/image paths, URLs, or text snippets) for multimodal
         analysis. Pass `start_session=true` to start a multi-turn session, then
         use `session_id` on follow-ups. Chat waits for Gemini; Notebook Chat returns
@@ -769,7 +769,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
         if session_id is not None and (not session_id.strip() or model is not None or thinking_level is not None):
             return _reject_ask("Provide a nonblank session_id and inherit its model and thinking level.")
 
-        resolved_model = "hydrogen" if model is None else model
+        resolved_model = "helium" if model is None else model
         resolved_thinking = "medium" if thinking_level is None else thinking_level
         await report_tool_progress(ctx, 0.0, 1.0, "Sending ask-gemini request...")
 
@@ -847,7 +847,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
     @server.tool(name="run-research", annotations=DESTRUCTIVE_REMOTE, structured_output=False)
     async def run_research(
         query: str = "",
-        model: _LEAN_MODEL = "hydrogen",
+        model: _LEAN_MODEL = "helium",
         thinking_level: _LEAN_THINKING = "medium",
         operation_id: str | None = None,
         report_action: Literal[

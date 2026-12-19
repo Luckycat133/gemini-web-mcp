@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -182,7 +183,7 @@ mcp = MCPServer(
 - **cleanup**: dry-run or delete test artifacts by marker
 
 ## Models
-- hydrogen (default for search and multimodal work), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
+- helium (default for search and multimodal work; legacy alias: hydrogen), neon (deeper analysis), carbon (coding and complex work), auto (automatic routing)
 - flash-lite requires fresh same-account basic Flash quota exhaustion and has no selectable thinking strength
 - thinking_level: low, medium or high; standard/extended remain low/high aliases
 
@@ -247,33 +248,51 @@ class PromptManager:
 
     def __init__(self, file_path: Path):
         self.file_path = file_path
+        self._write_lock = threading.Lock()
         self._data: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
         """Load prompts from file."""
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._data = data.get("prompts", {})
-            except (json.JSONDecodeError, IOError) as e:
-                logger.error(f"Failed to load prompts: {e}")
-                self._data = {}
-
-    def _save(self) -> None:
-        """Save prompts to file."""
-        _ensure_config_dir()
         try:
-            with open(self.file_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"version": "1.0", "prompts": self._data},
-                    f,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-        except IOError as e:
-            logger.error(f"Failed to save prompts: {e}")
+            with self.file_path.open(encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("prompts"), dict):
+                raise ValueError("Invalid prompt catalog structure")
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            # Do not cache an empty manager: a later create would replace the original.
+            raise ValueError("Cannot read the prompt catalog; restore or repair it and retry.") from e
+        self._data = data["prompts"]
+
+    def _save(self, data: dict[str, dict]) -> None:
+        """Publish a complete catalog before making the mutation visible in memory."""
+        _ensure_config_dir()
+        # Preserve a user-selected catalog path and its ordinary access permissions.
+        target = self.file_path.resolve()
+        try:
+            mode = target.stat().st_mode & 0o777
+        except FileNotFoundError:
+            mode = None
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=f".{target.name}.", suffix=".tmp", delete=False,
+            ) as f:
+                temp_path = Path(f.name)
+                json.dump({"version": "1.0", "prompts": data}, f, ensure_ascii=False, indent=2)
+                f.flush()
+                if mode is not None:
+                    os.chmod(temp_path, mode)
+                os.fsync(f.fileno())
+            os.replace(temp_path, target)
+            temp_path = None
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+        self._data = data
 
     def list_all(self) -> list[dict]:
         """List all prompts."""
@@ -289,22 +308,26 @@ class PromptManager:
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
         prompt_id = name.lower().replace(" ", "_")
-        self._data[prompt_id] = {
-            "id": prompt_id,
-            "name": name,
-            "content": content,
-            "category": category,
-        }
-        self._save()
+        with self._write_lock:
+            data = self._data.copy()
+            data[prompt_id] = {
+                "id": prompt_id,
+                "name": name,
+                "content": content,
+                "category": category,
+            }
+            self._save(data)
         return prompt_id
 
     def delete(self, name: str) -> bool:
         """Delete prompt by name."""
-        prompt = self.get_by_name(name)
-        if prompt:
-            del self._data[prompt["id"]]
-            self._save()
-            return True
+        with self._write_lock:
+            prompt = self.get_by_name(name)
+            if prompt:
+                data = self._data.copy()
+                del data[prompt["id"]]
+                self._save(data)
+                return True
         return False
 
 

@@ -35,7 +35,7 @@
 
 后台请求返回 `operation_id`，用这个句柄查询原任务。状态和结果分开，以便客户端区分只读观察与可能包含清理的结果恢复。
 
-`gemini_ask` 合并普通问答和联网问题，也可直接在提示中指定“去用某个 App”，默认 `flash` 兼容别名优先选择当前账号发现的 Hydrogen，可显式选择 Neon／Carbon；不提供联网或工具启用开关。返回观察到的 `sources`、`grounding_state`、来源数量和时间；普通文本中的链接不冒充联网证据。旧 `gemini_search` 在五工具 assist 兼容入口保留。App/Task 的实测范围与协议边界见 [Connected Apps](connected-apps.md)。
+`gemini_ask` 合并普通问答和联网问题，也可直接在提示中指定“去用某个 App”，默认 `flash` 兼容别名优先选择当前账号发现的 Helium（`氦`，兼容旧 `hydrogen` 别名），可显式选择 Neon／Carbon；不提供联网或工具启用开关。返回观察到的 `sources`、`grounding_state`、来源数量和时间；普通文本中的链接不冒充联网证据。旧 `gemini_search` 在五工具 assist 兼容入口保留。App/Task 的实测范围与协议边界见 [Connected Apps](connected-apps.md)。
 
 功能面 `gemini_ask` 可以选择 `inputs`、`notebook_ids` 或续聊。附件最多 16 项，按 `id` 和 `kind` 标识，用对应的 `text`、`path` 或 `url` 提供内容。需要续聊时首轮传 `start_session=true`，后续用返回的 `session_id` 并继承原模型和思考等级。上轮未核验时仅传 `session_id` 和 `recover_only=true` 读回原轮次。会话句柄在原进程内有效。
 
@@ -43,7 +43,7 @@
 
 `gemini_run_task(prompt, model="flash", thinking_level="standard", notebook_ids=None, retain_chat=false, delete_after_seconds=None, operation_id=None)` 明确启动后台 Task，返回 `execution_mode="task"`。使用 `gemini_get_operation_status/result` 读取同一操作，不能通过重发提示查询进度。该工具可按用户提示执行应用修改，注解为 destructive；Task 完成不替代应用侧修改的独立核验。见 [Notebook 与 Task 工作流](notebook-task-workflows.md)。
 
-功能面的 `gemini_create_media(kind="video")` 默认省略 `model`，选择发现的 Hydrogen 并进入 Gemini 网页的「创建视频」模式。网页路径支持 10／15 秒及横／竖画幅。只有明确选择 API 模型 ID 时才使用单独计费的 Developer API 路径。见[视频生成参数与示例](#gemini_generate_video)。
+功能面的 `gemini_create_media(kind="video")` 默认省略 `model`，选择发现的 Helium（兼容旧 `hydrogen` 别名）并进入 Gemini 网页的「创建视频」模式。网页路径支持 10／15 秒及横／竖画幅。见[视频生成参数与示例](#gemini_generate_video)。
 
 ### 显式账号面（`gemini-mcp-account`）
 
@@ -242,7 +242,7 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 
 **参数：**
 - `message`: str - 要发送的消息
-- `model`: str - `flash`（优先发现的 Hydrogen）/ `hydrogen` / `neon` / `carbon`，兼容别名或运行时模型名；旧 Argon／Pro 仅在注册表仍提供时可用 (默认: `flash`)；`flash-lite` 仅在运行时确认当前账号基础 Flash 额度耗尽时可用，且不可选思考强度
+- `model`: str - `flash`（优先发现的 Helium）/ `helium`（含旧 `hydrogen` 别名）/ `neon` / `carbon`，兼容别名或运行时模型名；旧 Argon／Pro 仅在注册表仍提供时可用 (默认: `flash`)；`flash-lite` 仅在运行时确认当前账号基础 Flash 额度耗尽时可用，且不可选思考强度
 - `thinking_level`: str - `standard` / `extended` (默认: `standard`)
 - `learning_mode`: str - 可选；`interactive_quiz`/`quiz`、`flashcards`、`practice_test`、`study_guide`/`exam_prep`
 - `image_paths`: list[str] - 可选图片路径
@@ -375,26 +375,15 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 
 每次后续编辑都会把校验过的本地源图作为第一张图上传到新的 Gemini Web 对话，返回新的操作句柄。提交、状态和结果中的 `source_operation_id`、`source_artifact_id` 记录了父任务和源图。源对话在默认清理后仍可用本地图片继续编辑。源图需要仍可读取，且与账本中的验证记录一致。产物解码能验证文件可用性，图片是否遵循参考图和编辑要求需检查实际画面。
 
-多图参考与续编省略 `model` 时选择已发现的 Hydrogen，显式可用模型不会被强制改成 Flash。兼容入口 `gemini_generate_image`（`function-full`）、`gemini_generate_media(media_type="image")` 和紧凑入口 `create(type="image")` 也接受这些参数。兼容入口的同步调用继续使用原有单图参数。
+多图参考与续编省略 `model` 时选择已发现的 Helium（兼容旧 `hydrogen` 别名），显式可用模型不会被强制改成 Flash。兼容入口 `gemini_generate_image`（`function-full`）、`gemini_generate_media(media_type="image")` 和紧凑入口 `create(type="image")` 也接受这些参数。兼容入口的同步调用继续使用原有单图参数。
 
 ### gemini_generate_video
 
-`gemini_create_media(kind="video")` 是默认视频入口，`gemini_generate_video` 在 `function-full` 中保留原参数。省略 `model` 时选择已发现的 Hydrogen；兼容 `model="flash"` 也优先选择 Hydrogen。使用 Cookie 登录并进入当前账号的网页「创建视频」模式。网页参数支持 `duration_seconds=10|15` 和 `aspect_ratio="16:9"|"9:16"`，具体权限由账号决定。Google 将此入口标为 Gemini Omni 1.2 Flash，账号开放范围由 Google 决定。网页结果未提供精确版本时，`observed_backend` 留空。[Gemini Apps 视频帮助](https://support.google.com/gemini/answer/16126339?hl=en)
+`gemini_create_media(kind="video")` 是默认视频入口，`gemini_generate_video` 在 `function-full` 中保留原参数。省略 `model` 时选择已发现的 Helium（兼容旧 `hydrogen` 别名）；兼容 `model="flash"` 也优先选择 Helium。使用 Cookie 登录并进入当前账号的网页「创建视频」模式。网页参数支持 `duration_seconds=10|15`（带参考图时仅支持 10 秒）和 `aspect_ratio="16:9"|"9:16"`，也支持最多 5 张参考图（`image_paths`）、上传视频编辑/混剪（`video_path`）与 Video GIF（`output_format="gif"`），具体权限由账号决定。网页结果未提供精确版本时，`observed_backend` 留空。[Gemini Apps 视频帮助](https://support.google.com/gemini/answer/16126339?hl=en)
 
-如需锁定版本，在 MCP 进程中配置 `GEMINI_API_KEY`，为 `gemini_create_media` 提供以下参数。
+本项目严格走逆向 Gemini Web 路由，付费 Developer API（`GEMINI_API_KEY` / `gemini-omni-1.2-flash`）已停用并在传入时直接返回 `INVALID_ARGUMENT`。
 
-```json
-{
-  "kind": "video",
-  "prompt": "一只纸飞机穿过安静的图书馆，连续跟拍",
-  "model": "gemini-omni-1.2-flash",
-  "duration_seconds": 15
-}
-```
-
-该路径使用 Gemini Developer API 的计费额度。可传 3–15 秒的整数 `duration_seconds`，省略时默认 10 秒。可传一张本地参考图 `image_path`。使用默认思考参数和后台模式。需要保留 API 交互时传 `retain_chat=true`，定时删除参数只用于网页路径（API 路径可省略或传 0）。[Gemini Omni API 用法](https://ai.google.dev/gemini-api/docs/omni)
-
-使用 `gemini_get_operation_status` 和 `gemini_get_operation_result` 查询原 `operation_id`。后台任务校验并保存 MP4 后默认清理自己创建的 API 交互。兼容入口也支持同一模型与时长参数：`gemini_generate_media(media_type="video", ...)` 和 compact 的 `create(type="video", ...)`。compact 用 `session(action="operation_status"|"operation_result", session_id=<operation_id>)` 查询。
+使用 `gemini_get_operation_status` 和 `gemini_get_operation_result` 查询原 `operation_id`。兼容入口也支持网页视频参数：`gemini_generate_media(media_type="video", ...)` 和 compact 的 `create(type="video", ...)`。compact 用 `session(action="operation_status"|"operation_result", session_id=<operation_id>)` 查询。
 
 ### gemini_generate_media
 
@@ -407,11 +396,11 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 **参数：**
 - `prompt`: str - 生成描述
 - `media_type`: "image" | "video" | "music"
-- `model`: str - MCP 别名或运行时模型名（默认 `flash`）。视频还可显式选择 `gemini-omni-1.2-flash`
+- `model`: str - MCP 别名或运行时模型名（默认 `flash`，优先 Helium，兼容旧 `hydrogen` 别名）
 - `thinking_level`: str - `standard` / `extended` (默认: `standard`)
 - `image_path`: str - 可选参考图片
-- `duration_seconds`: int - 网页视频支持 10／15 秒，显式 Omni API 视频支持 3–15 秒
-- `aspect_ratio`: "16:9" | "9:16" - 网页视频画幅选项；API 兼容路径不接受此参数
+- `duration_seconds`: int - 网页视频支持 10／15 秒（带参考图时仅 10 秒）
+- `aspect_ratio`: "16:9" | "9:16" - 网页视频画幅选项
 - `music_duration`: "short" | "standard" | None - 原生网页音乐时长选项，默认保留网页默认
 - `music_vocals`: "instrumental" | "vocals" | "auto" | None - 原生网页音乐人声选项，显式 SDK 路线不接受
 - `background`: bool - 默认 `true`；网页路径可传 `false` 等待本次结果

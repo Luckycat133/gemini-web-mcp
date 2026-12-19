@@ -244,7 +244,7 @@ runtime request names and the signed-in Web model picker when updating aliases.
 
 ## Historical Media Routing Notes (2026-09-26)
 
-The mappings below describe that observation, not the current runtime. Current media defaults to discovered Hydrogen, preserves explicit selectors and exposes Web video options. See [current model routing](models.md).
+The mappings below describe that observation, not the current runtime. Current media defaults to discovered Helium (keeping legacy `hydrogen` alias compatibility), preserves explicit selectors and exposes Web video options. See [current model routing](models.md).
 
 - Flash-Lite image generation is routed to `Flash-Lite` and labeled
   `Nano Banana 2 Lite`; Flash/Pro first pass routes to `gemini-3-flash` and is

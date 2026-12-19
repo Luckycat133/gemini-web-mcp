@@ -9,6 +9,12 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.37] - 2026-12-19
+
+### Changed
+- Adapt MCP surfaces, default model routing, v2 tool contract, runtime Skills, and documentation to **Gemini 4 Helium** (`56fdd199312815e2`, replacing Hydrogen on 2026-12-19) while preserving legacy `hydrogen` / `gemini-4-hydrogen` / `氢` alias compatibility and Web-only media documentation.
+- Align `gemini-web-core>=0.1.22,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.22"`).
+
 ## [0.25.36] - 2026-12-18
 
 ### Added

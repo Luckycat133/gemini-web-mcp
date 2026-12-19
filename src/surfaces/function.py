@@ -45,7 +45,7 @@ Tools: `ask-gemini` (chat, multi-turn sessions, Notebooks, and `inputs` up to 16
 `generate-video` (10s/15s, 16:9/9:16, video/GIF, up to 5 reference photos or video edit),
 `generate-music` (duration/vocals/18 genres + photo-to-music), `run-research`, `run-task`,
 `get-operation`, `check-quota`.
-Models: `hydrogen` (default), `neon`, `carbon`, `auto`; thinking_level: `low`/`medium` (default)/`high`.
+Models: `helium` (default), `neon`, `carbon`, `auto`; thinking_level: `low`/`medium` (default)/`high`.
 On RATE_LIMITED, follow the reported cooldown and use `check-quota` to check account balance.
 For unconfirmed limits, wait before one retry or try off-peak. Resume pending or unverified work with the original
 `get-operation` handle or the original chat session's recovery path.
@@ -178,7 +178,7 @@ async def generate_image(
     """
     is_op_edit = source_operation_id is not None
     return await _submit(
-        prompt=prompt, media_type="image", model="hydrogen", thinking_level="standard",
+        prompt=prompt, media_type="image", model="helium", thinking_level="standard",
         image_path=None, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None,
@@ -214,7 +214,7 @@ async def generate_video(
     observe progress in this call.
     """
     return await _submit(
-        prompt=prompt, media_type="video", model="hydrogen", thinking_level="standard",
+        prompt=prompt, media_type="video", model="helium", thinking_level="standard",
         image_path=image_path, image_paths=image_paths, video_path=video_path,
         output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
@@ -244,7 +244,7 @@ async def generate_music(
     pass `wait_seconds` to observe progress in this call.
     """
     return await _submit(
-        prompt=prompt, media_type="music", model="hydrogen", thinking_level="standard",
+        prompt=prompt, media_type="music", model="helium", thinking_level="standard",
         image_path=image_path, output_dir=output_dir, filename=filename,
         retain_chat=retain_chat, delete_after_seconds=None,
         operation_id=None, operation="gemini_generate_music", edit=False,
@@ -285,7 +285,7 @@ async def gemini_generate_image(
 
     Accepts optional ordered reference image_paths, aspect_ratio (16:9, 9:16,
     1:1, 4:3, 3:4), resolution ("1K" or "2K" for static images), and
-    output_format ("image" or "gif"). Defaults to 4 Hydrogen and returns an
+    output_format ("image" or "gif"). Defaults to 4 Helium and returns an
     operation handle. Set wait_seconds to observe that operation for this call.
     """
     return await _submit(
@@ -359,7 +359,7 @@ async def gemini_generate_video(
     Accepts duration_seconds 10 or 15 (10s only when reference photos are
     attached), aspect_ratio 16:9 or 9:16, output_format "video" or "gif",
     single image_path or up to 5 reference photos via image_paths, or
-    video_path to edit/remix an uploaded local video. Defaults to 4 Hydrogen
+    video_path to edit/remix an uploaded local video. Defaults to 4 Helium
     and returns an operation handle. Set wait_seconds to observe that operation.
     """
     return await _submit(
@@ -393,7 +393,7 @@ async def gemini_generate_music(
 
     Supports music_duration (short, standard), music_vocals (instrumental, vocals,
     auto), music_genre (18 genres), and optional image_path photo-to-music scoring.
-    Defaults to 4 Hydrogen and returns an operation handle.
+    Defaults to 4 Helium and returns an operation handle.
     """
     return await _submit(
         prompt=prompt, media_type="music", model=model, thinking_level=thinking_level,

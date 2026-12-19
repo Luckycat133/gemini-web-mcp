@@ -69,7 +69,7 @@ def test_function_catalog_and_safety_annotations(full):
     else:
         assert tools["get-operation"].annotations.destructive_hint is True
         assert tools["run-task"].annotations.destructive_hint is True
-        assert tools["run-task"].input_schema["properties"]["model"]["default"] == "hydrogen"
+        assert tools["run-task"].input_schema["properties"]["model"]["default"] == "helium"
         assert tools["run-task"].input_schema["properties"]["thinking_level"]["default"] == "medium"
         assert tools["run-task"].input_schema["properties"]["wait_seconds"]["default"] == 0
         assert "timeout_seconds" not in tools["run-task"].input_schema["properties"]
@@ -114,7 +114,7 @@ def test_creation_wrappers_submit_only_background_jobs(monkeypatch, tmp_path):
     assert [call.kwargs["operation"] for call in submit.await_args_list] == [
         "gemini_generate_image", "gemini_edit_image", "gemini_generate_video", "gemini_generate_music",
     ]
-    assert [call.args[0]["model"] for call in submit.await_args_list] == ["hydrogen"] * 4
+    assert [call.args[0]["model"] for call in submit.await_args_list] == ["helium"] * 4
     assert submit.await_args_list[3].args[0]["thinking_level"] == "standard"
     assert submit.await_args_list[3].args[0]["music_genre"] == "acoustic"
     assert all(handle in result.content[0].text for result in responses)
@@ -271,7 +271,7 @@ def test_function_ask_keeps_plain_hydrogen_medium_and_observed_grounding(monkeyp
     assert result["data"]["sources"][0]["url"] == "https://source.example/"
     assert "session_id" not in result["data"]
     request = generate.await_args.args[0]
-    assert (request.model, request.thinking_level, request.retain_chat) == ("hydrogen", "medium", False)
+    assert (request.model, request.thinking_level, request.retain_chat) == ("helium", "medium", False)
 
 
 def test_function_understand_routes_mixed_inputs_and_retention_to_shared_understanding(monkeypatch, tmp_path):

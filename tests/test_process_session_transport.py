@@ -502,16 +502,16 @@ def test_sapisidhash_and_api_key_extraction():
 
 def test_process_session_models_default_and_override(monkeypatch):
     monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
-    assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon", "auto"})
+    assert ps.process_session_models() == frozenset({"helium", "neon", "carbon", "auto"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon,carbon,unknown")
-    assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon"})
+    assert ps.process_session_models() == frozenset({"helium", "neon", "carbon"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
-    assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
+    assert ps.process_session_models() == frozenset({"helium", "neon"})
 
     monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
-    assert ps.process_session_models() == frozenset({"hydrogen"})
+    assert ps.process_session_models() == frozenset({"helium"})
 
 
 def test_init_frame_temporary_and_continuation_encoding():

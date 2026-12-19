@@ -205,7 +205,7 @@
     "function": [
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6c27a9d88cc075f43b899884d7a5c997b944cc592f10212c351d30461dc9f6db",
+        "input_schema_sha256": "94ae6228d1cbd0ceaff3280b5f1479957ac20625f082f760c2d0ffa04d26e446",
         "name": "ask-gemini",
         "output_schema_sha256": null
       },
@@ -241,13 +241,13 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "37ee9b11ca8192425cde5eeba113a873faa79a6f1e8160c3be9ea62c210b15f9",
+        "input_schema_sha256": "fed06db9beff048c26e353a2f862e5e7d4cb5cdcdcee9ee5f882a26a6a8fef4a",
         "name": "run-research",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "6a58ba5132fee2d985d74d3dee5352b066fed3a415f6bc89064d7a0608e5eca3",
+        "input_schema_sha256": "e2197997d7ccbe86fc38cb89ddf32af25b0dacbe3ed0ef3c9cd14e1ed5b77f6a",
         "name": "run-task",
         "output_schema_sha256": null
       }

@@ -8,7 +8,7 @@
 
 浏览器自动读取需要安装 `browser` extra；完整桌面功能使用 `[all]`，包含 Cookie、图片校验和 Task 浏览器依赖。采用自动读取时省略 Cookie 占位值；显式 PSID 会绑定账号并限制刷新范围。完整配置见[客户端示例](client-examples.md)。
 
-模型由当前登录账号的 Web 注册表发现，不通过环境变量把旧模型标签当作最新版本。Chat 的 `flash` 兼容默认优先选择 Hydrogen；媒体省略 `model` 也选择发现的 Hydrogen。Neon／Carbon 显式选择按当前注册表和套餐校验。普通媒体调用不使用 API Key；只有明确的 `gemini-omni-1.2-flash` API 兼容路线读取 `GEMINI_API_KEY` 并使用单独计费额度。见[模型与媒体路由](models.md)。
+模型由当前登录账号的 Web 注册表发现，不通过环境变量把旧模型标签当作最新版本。Chat 的 `flash` 兼容默认优先选择 Helium（`氦`，兼容旧 `hydrogen` 别名）；媒体省略 `model` 也选择发现的 Helium。Neon／Carbon 显式选择按当前注册表和套餐校验。本项目严格走逆向 Gemini Web 路由，不使用官方 `GEMINI_API_KEY`。见[模型与媒体路由](models.md)。
 
 ## 📋 环境变量列表
 
@@ -17,8 +17,7 @@
 | GEMINI_PSID | 条件 | Cookie __Secure-1PSID；可由浏览器自动发现提供 | - |
 | GEMINI_PSIDTS | ❌ | Cookie __Secure-1PSIDTS | - |
 | GEMINI_PSIDCC | ❌ | Cookie __Secure-1PSIDCC，附加到客户端的 extra cookies | - |
-| GEMINI_API_KEY | ❌ | 仅用于显式选择 `gemini-omni-1.2-flash` 的付费 API 视频。通过 MCP 服务环境提供 | - |
-| GEMINI_WEB_MEDIA_TRANSPORT | ❌ | 网页音乐和视频使用原生浏览器 ProcessSession；显式 `sdk` 使用兼容路线。图片与付费 API 视频不受影响 | native |
+| GEMINI_WEB_MEDIA_TRANSPORT | ❌ | 网页音乐和视频使用原生浏览器 ProcessSession；显式 `sdk` 使用兼容路线。图片不受影响 | native |
 | GEMINI_PROXY | ❌ | 代理地址 | - |
 | GEMINI_AUTO_REFRESH | ❌ | 自动刷新 Cookie | true |
 | GEMINI_BROWSER_AUTO_LOAD | ❌ | 启动时无 Cookie 则尝试读取浏览器；设为 false 可禁用 | true |
