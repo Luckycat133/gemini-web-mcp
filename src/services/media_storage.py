@@ -36,8 +36,15 @@ async def _fallback_save_media_on_403(
     save_name: str,
     error: Exception,
 ) -> Optional[str]:
-    """Retry media download with in-memory cookies or Chrome's CookieJar on HTTP errors."""
-    if media_type not in {"image", "video"} or not any(tok in str(error) for tok in ("403", "401", "400")):
+    """Retry media download with in-memory cookies or Chrome's CookieJar on 401/403 HTTP errors."""
+    if media_type not in {"image", "video"}:
+        return None
+    error_text = str(error)
+    status_code = getattr(error, "status_code", None) or getattr(error, "status", None)
+    is_auth_error = status_code in {401, 403} or bool(
+        re.search(r"\b(?:401|403)\b|unauthorized|forbidden", error_text, re.IGNORECASE)
+    )
+    if not is_auth_error:
         return None
     url = getattr(media, "url", None)
     if not isinstance(url, str) or not url.startswith("https://"):
@@ -50,7 +57,8 @@ async def _fallback_save_media_on_403(
     try:
         from curl_cffi.requests import AsyncSession
         from gemini_web_core.client_manager import browser_cookie_auto_load_enabled, get_configured_proxy, get_extra_cookies
-        from gemini_web_core.cookie_manager import CookieManager, _bounded_macos_keychain_reader, gemini_cookie_jar
+        from gemini_web_core.cookie_manager import CookieManager, gemini_cookie_jar
+        from gemini_web_core.cookie_types import _bounded_macos_keychain_reader
     except Exception:
         return None
     target_path = destination / save_name
@@ -78,6 +86,9 @@ async def _fallback_save_media_on_403(
                 continue
 
     if not browser_cookie_auto_load_enabled():
+        return None
+    # Explicit opt-in gate for reading Chrome/Keychain cookies during media fallback.
+    if os.environ.get("GEMINI_MEDIA_FALLBACK_BROWSER_COOKIES", "").strip().lower() not in {"1", "true", "yes"}:
         return None
     try:
         import browser_cookie3

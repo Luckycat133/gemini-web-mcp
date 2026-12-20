@@ -1,5 +1,6 @@
 """Deep Research report extraction, artifact rendering, and formatting helpers."""
 
+import errno
 import html
 import json
 import logging
@@ -187,8 +188,18 @@ def _create_research_report_artifact(
     path = os.path.realpath(candidate)
     if os.path.commonpath([base_dir, path]) != base_dir or os.path.dirname(path) != base_dir:
         raise ValueError("Research artifact output path escaped target directory.")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o644)
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", -1)}:
+            raise ValueError("Refusing to overwrite symlinked research artifact path.") from exc
+        raise
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+    except BaseException:
+        raise
     return {
         "chat_id": chat_id,
         "artifact_type": artifact_type,

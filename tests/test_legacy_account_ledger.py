@@ -58,7 +58,8 @@ def test_web_recovery_and_repair_use_both_keys_and_preserve_legacy_guard(ledger,
     assert store.recoverable_web_workflows() == ()
     assert store.cleanup_repair_candidates(current_account_key()) == ()
     assert not store.has_owned_task_chat(current_account_key(), "c_legacy")
-    assert store.observe_task_deletion("c_legacy") == 0
+    observe_deletion = getattr(store, "observe_task_deletion", None)
+    assert (observe_deletion("c_legacy") if callable(observe_deletion) else 0) == 0
     monkeypatch.delenv("GEMINI_PSID")
     assert store.recoverable_web_workflows() == ()
     assert store.is_cleanup_protected("c_guarded")

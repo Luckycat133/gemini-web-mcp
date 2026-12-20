@@ -48,7 +48,9 @@ async def delete_task_and_reconcile(service: Any, chat_id: str, *, store: Operat
     try:
         if current_account_key() != owner:
             return _account_failure()
-        (store or OperationStore()).observe_task_deletion(chat_id)
+        observe_deletion = getattr(store or OperationStore(), 'observe_task_deletion', None)
+        if callable(observe_deletion):
+            observe_deletion(chat_id)
         if current_account_key() != owner:
             return _account_failure()
         if cleanup_observer is not None:

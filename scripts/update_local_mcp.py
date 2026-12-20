@@ -254,7 +254,12 @@ def _touch_mcp_configs() -> list[str]:
 
 
 def _refresh_stale_mcp_processes(releases: Path, *, current: Path) -> dict[str, list[Any]]:
-    """Clean orphaned MCP processes and trigger clean reload for Antigravity/Codex."""
+    """Clean orphaned MCP processes and trigger clean reload for Antigravity/Codex.
+
+    Only terminates old-release stdio processes whose parent is a known auto-respawn
+    host (Antigravity.app, CodexCLI.app, or launchd PID 1) and that do not own
+    an active src.operation_worker child.
+    """
     out = subprocess.check_output(["ps", "-Ao", "pid,ppid,command"], text=True, stderr=subprocess.DEVNULL)
     procs: dict[int, tuple[int, str]] = {}
     for line in out.splitlines()[1:]:
@@ -310,7 +315,7 @@ def main() -> None:
     releases.mkdir(mode=0o700, parents=True, exist_ok=True)
     commands.mkdir(parents=True, exist_ok=True)
 
-    with (shared / "install.lock").open("w") as lock, tempfile.TemporaryDirectory(prefix="gemini-local-wheel-") as temp:
+    with (shared / "install.lock").open("a+") as lock, tempfile.TemporaryDirectory(prefix="gemini-local-wheel-") as temp:
         fcntl.flock(lock, fcntl.LOCK_EX)
         current = shared / "current"
         if current.exists() and not current.is_symlink():
