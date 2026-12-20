@@ -5,19 +5,54 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import redirect_stdout, suppress
+import importlib
 import json
 import os
 from pathlib import Path
 import sys
-from typing import Any
-
-from .adapters.mcp_sdk import CallToolResult, Client
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
-from gemini_web_core.client_wrapper import init_startup_infrastructure, reset_client_async
-from .onboarding import domain_result_from_call
-from .services.doctor import doctor_payload
-from .surfaces.account import build_server
+from .adapters.mcp_sdk import CallToolResult, Client
+
+if TYPE_CHECKING:
+    from gemini_web_core.client_wrapper import init_startup_infrastructure as _type_init_startup_infrastructure
+    from gemini_web_core.client_wrapper import reset_client_async as _type_reset_client_async
+    from .onboarding import domain_result_from_call as _type_domain_result_from_call
+    from .services.doctor import doctor_payload as _type_doctor_payload
+    from .surfaces.account import build_server as _type_build_server
+
+    _ = (
+        _type_init_startup_infrastructure,
+        _type_reset_client_async,
+        _type_domain_result_from_call,
+        _type_doctor_payload,
+        _type_build_server,
+    )
+
+_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "init_startup_infrastructure": ("gemini_web_core.client_wrapper", "init_startup_infrastructure"),
+    "reset_client_async": ("gemini_web_core.client_wrapper", "reset_client_async"),
+    "domain_result_from_call": (".onboarding", "domain_result_from_call"),
+    "doctor_payload": (".services.doctor", "doctor_payload"),
+    "build_server": (".surfaces.account", "build_server"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_path, attr_name = target
+    try:
+        module = importlib.import_module(module_path, __package__ or "src")
+    except KeyError as exc:
+        if "__name__" not in str(exc):
+            raise
+        module = importlib.import_module(module_path.lstrip("."), "src")
+    value = getattr(module, attr_name)
+    globals()[name] = value
+    return value
 
 
 def load_mcp_env_defaults(config_path: Path | None = None) -> None:
@@ -154,7 +189,7 @@ def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str
     ]
     structured: dict[str, Any] | None = None
     try:
-        parsed = domain_result_from_call(result)
+        parsed = __getattr__("domain_result_from_call")(result)
         if isinstance(parsed, dict):
             structured = parsed
     except Exception:
@@ -199,6 +234,9 @@ def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str
 
 async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, command_label: str) -> dict[str, Any]:
     restored = _restore_cli_browser_session()
+    init_startup_infrastructure = __getattr__("init_startup_infrastructure") if "init_startup_infrastructure" not in globals() else globals()["init_startup_infrastructure"]
+    reset_client_async = __getattr__("reset_client_async") if "reset_client_async" not in globals() else globals()["reset_client_async"]
+    build_server = __getattr__("build_server") if "build_server" not in globals() else globals()["build_server"]
     init_startup_infrastructure()
     _apply_restored_cookie_manager(restored)
     server = build_server(full=True)
@@ -711,12 +749,14 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
         raise SystemExit(2)
     with redirect_stdout(sys.stderr):
         if args.command == "approve-tasks":
+            init_startup_infrastructure = globals().get("init_startup_infrastructure") or __getattr__("init_startup_infrastructure")
             init_startup_infrastructure()
             return asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
         if args.command == "refresh-cookies":
             cookie_values = _read_cookie_refresh_input() if args.stdin else None
             return asyncio.run(_run_refresh_cookies(cookie_values))
         if args.command == "doctor":
+            doctor_payload = globals().get("doctor_payload") or __getattr__("doctor_payload")
             payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
             return {
                 "ok": payload.get("overall_status") != "error",
