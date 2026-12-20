@@ -112,9 +112,7 @@ CONVERSATION_HISTORY_FILTERS: tuple[dict[str, Any], ...] = (
     },
 )
 
-def _m():
-    from . import manage as _manage
-    return _manage
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
 
 async def _fetch_conversation_metadata_source(
     client,
@@ -494,7 +492,7 @@ def _conversation_metadata_payload(
     page_size: int,
     next_page_token: str | None = None,
 ) -> str:
-    return _m()._conversation_history_payload([pinned, None, True], page_size, next_page_token)
+    return str(_m()._conversation_history_payload([pinned, None, True], page_size, next_page_token))
 
 
 async def _fetch_recent_conversation_metadata(
@@ -536,7 +534,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini 历史对话记录元数据，支持分页。"""
-        if (init_err := await _m()._ensure_manage_client("gemini_list_chats")) is not None:
+        if (init_err := await _ensure_client("gemini_list_chats")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
 
@@ -558,7 +556,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, "暂无历史对话。", use_result_data=True)
 
             if response_format == "json":
-                return attach_domain_result(_m()._json_response(payload), result, use_result_data=True)
+                return attach_domain_result(_json_reply(payload), result, use_result_data=True)
 
             chat_list = [
                 "## 📜 历史对话",
@@ -598,7 +596,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         只读：合并前端已观测的 ListConversations 过滤器、原生 notebook 对话列表，
         以及 Remy goals 中携带的 conversationId 引用。不读取 turn 正文，不删除或移动聊天。
         """
-        if (init_err := await _m()._ensure_manage_client("gemini_scan_chat_history_sources")) is not None:
+        if (init_err := await _ensure_client("gemini_scan_chat_history_sources")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
         if not hasattr(client, "_batch_execute"):
@@ -663,7 +661,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 "note": "This is metadata-only and does not read chat turns. Use read/export tools only for selected chat IDs.",
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             return [TextContent(type="text", text=_format_scan_history_markdown(payload, page))]
         except Exception as e:
@@ -685,7 +683,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         max_chars_per_turn: int = 4000,
     ) -> list[TextContent]:
         """读取指定 Gemini 历史对话内容。会返回私人聊天文本，请只在用户需要时调用。"""
-        if (init_err := await _m()._ensure_manage_client("gemini_read_chat")) is not None:
+        if (init_err := await _ensure_client("gemini_read_chat")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
 
@@ -702,7 +700,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
 
             if response_format == "json":
-                return attach_domain_result(_m()._json_response(payload), result, use_result_data=True)
+                return attach_domain_result(_json_reply(payload), result, use_result_data=True)
 
             lines = [f"## 💬 聊天记录: {payload['chat_id']}", f"返回 {payload['count']} 条 turn"]
             for idx, turn in enumerate(payload["turns"], 1):
@@ -732,7 +730,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
 
         默认只搜索标题/ID；只有 scan_turns=true 时才读取聊天正文进行内容匹配。
         """
-        if (init_err := await _m()._ensure_manage_client("gemini_search_chats")) is not None:
+        if (init_err := await _ensure_client("gemini_search_chats")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
 
@@ -782,7 +780,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             matches = payload["matches"]
 
             if response_format == "json":
-                return attach_domain_result(_m()._json_response(payload), result, use_result_data=True)
+                return attach_domain_result(_json_reply(payload), result, use_result_data=True)
 
             lines = [
                 "## Gemini 历史搜索",
@@ -819,7 +817,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         include_metadata: bool = True,
     ) -> list[TextContent]:
         """导出指定 Gemini Web 历史对话为 Markdown 或 JSON。会返回私人聊天文本。"""
-        if (init_err := await _m()._ensure_manage_client("gemini_export_chat")) is not None:
+        if (init_err := await _ensure_client("gemini_export_chat")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
 
@@ -853,7 +851,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
             payload = result.data
             if response_format == "json":
-                return attach_domain_result(_m()._json_response(payload), result, use_result_data=True)
+                return attach_domain_result(_json_reply(payload), result, use_result_data=True)
             return domain_text(result, format_chat_export_markdown(payload), use_result_data=True)
         except Exception as e:
             logger.error(f"导出聊天失败: {e}")
@@ -946,7 +944,7 @@ def _register_history_facade_tools(
         """删除指定 Gemini 历史对话。该操作会修改远端聊天记录。"""
         owner = _m().current_account_key()
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_delete_chat")) is not None:
+        if (init_err := await _ensure_client("gemini_delete_chat")) is not None:
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):

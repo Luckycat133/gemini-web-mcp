@@ -77,9 +77,7 @@ AccountInventorySurface = Literal[
 ScheduledScope = Literal["active", "inactive", "all"]
 UsageScope = Literal["quota", "model_state", "all"]
 
-def _m():
-    from . import manage as _manage
-    return _manage
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
 
 def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
     _tool = _m()._conditional_tool_decorator(mcp, enabled_tool_names)
@@ -90,7 +88,7 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
     ) -> list[TextContent]:
         """检查当前 Gemini 账号可用能力和 Web RPC 状态。"""
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_inspect_account")) is not None:
+        if (init_err := await _ensure_client("gemini_inspect_account")) is not None:
             return init_err
 
         try:
@@ -98,7 +96,7 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
             if sanitized is None:
                 return [TextContent(type="text", text="❌ 当前 gemini-webapi 不支持 inspect_account_status。")]
             if response_format == "json":
-                return _m()._json_response(sanitized)
+                return _json_reply(sanitized)
 
             summary = sanitized.get("summary", {})
             lines = ["## Gemini 账号能力状态"]
@@ -132,7 +130,7 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
         这个工具只返回 HTTP/RPC 状态和 reject code，不返回响应正文或账号内容。
         """
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_probe_web_features")) is not None:
+        if (init_err := await _ensure_client("gemini_probe_web_features")) is not None:
             return init_err
 
         if not hasattr(client, "_batch_execute"):
@@ -189,7 +187,7 @@ def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], 
         }
 
         if response_format == "json":
-            return _m()._json_response(payload)
+            return _json_reply(payload)
 
         lines = [
             "## Gemini Web 功能探测",
@@ -229,7 +227,7 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         """
         payload = _m()._web_capabilities_payload()
         if response_format == "json":
-            return _m()._json_response(payload)
+            return _json_reply(payload)
         return [TextContent(type="text", text=_m()._format_web_capabilities_markdown(payload))]
 
     @_tool("gemini_get_tool_manifest", READ_ONLY_LOCAL)
@@ -244,7 +242,7 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         """
         payload = _m()._tool_manifest_payload(scope)
         if response_format == "json":
-            return _m()._json_response(payload)
+            return _json_reply(payload)
         return [TextContent(type="text", text=_m()._format_tool_manifest_markdown(payload))]
     tool_functions.update(
         gemini_get_web_capabilities=gemini_get_web_capabilities,
@@ -329,7 +327,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
     ) -> list[TextContent]:
         """列出 Gemini Web “你的公开链接”页面返回的公开链接条目。"""
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_list_public_links")) is not None:
+        if (init_err := await _ensure_client("gemini_list_public_links")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持公开链接 RPC。")]
@@ -348,7 +346,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 "observed": probe["observed"],
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if not links:
                 return [TextContent(type="text", text="暂无公开链接。")]
@@ -375,7 +373,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
     ) -> list[TextContent]:
         """读取 Gemini Web 用量限额页面返回的限额/模型状态结构。"""
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_get_usage_limits")) is not None:
+        if (init_err := await _ensure_client("gemini_get_usage_limits")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持用量限额 RPC。")]
@@ -425,7 +423,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
             if usage_info is not None:
                 payload["usage_info"] = usage_info
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             lines = ["## Gemini 用量限额", f"范围: {scope}"]
             if usage_info is not None:
@@ -460,7 +458,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
     ) -> list[TextContent]:
         """列出 Gemini Web Library 页面暴露的本地化能力/模板条目。"""
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_list_library_capabilities")) is not None:
+        if (init_err := await _ensure_client("gemini_list_library_capabilities")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持 Library RPC。")]
@@ -482,7 +480,7 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 "observed": probe["observed"],
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if not page:
                 return [TextContent(type="text", text="暂无 Library 能力条目。")]

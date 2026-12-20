@@ -67,9 +67,7 @@ CleanupTarget = Literal["all", "chats", "scheduled"]
 
 NotebookSource = Literal["gemini", "notebooklm"]
 
-def _m():
-    from . import manage as _manage
-    return _manage
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
 
 def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]], *, default_source: NotebookSource = "gemini") -> None:
     _tool = _m()._conditional_tool_decorator(mcp, enabled_tool_names)
@@ -82,7 +80,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini Notebook 项目视图中的笔记本元数据。只读。"""
-        if (init_err := await _m()._ensure_manage_client("gemini_list_notebooks")) is not None:
+        if (init_err := await _ensure_client("gemini_list_notebooks")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
         if not hasattr(client, "_batch_execute"):
@@ -101,7 +99,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 "note": "This is the Gemini Notebook project metadata view; source-picker metadata is available with source=notebooklm.",
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if not page:
                 return [TextContent(type="text", text="暂无 Gemini 原生笔记本。")]
@@ -130,7 +128,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出某个 Gemini 原生笔记本内的最近对话元数据。"""
-        if (init_err := await _m()._ensure_manage_client("gemini_list_notebook_chats")) is not None:
+        if (init_err := await _ensure_client("gemini_list_notebook_chats")) is not None:
             return init_err
         client = bind_account_read_client(_m().get_gemini_client())
         if not hasattr(client, "_batch_execute"):
@@ -149,7 +147,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                     "diagnostic": diagnostic,
                 }
                 if response_format == "json":
-                    return _m()._json_response(payload)
+                    return _json_reply(payload)
                 return [TextContent(type="text", text=f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}")]
 
             items, page_payload = await _m()._fetch_notebook_chats(client, notebook["id"], limit, offset)
@@ -162,7 +160,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 "observed": get_contract("notebooks.chats").observed,
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             lines = [
                 f"## Notebook Chats: {notebook.get('title') or notebook['id']}",
@@ -178,7 +176,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
             return [TextContent(type="text", text="\n".join(lines))]
         except NotebookChatReadError as e:
             if response_format == "json":
-                return _m()._json_response({
+                return _json_reply({
                     "ok": False,
                     "verification_status": "read_back_unverified",
                     "diagnostic": {"parser_status": e.status},
@@ -187,7 +185,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         except Exception as e:
             logger.error(f"Gemini Notebook 对话读取失败: {e}")
             if response_format == "json":
-                return _m()._json_response({
+                return _json_reply({
                     "ok": False,
                     "verification_status": "read_back_unverified",
                     "diagnostic": {"parser_status": "read_error"},
@@ -262,7 +260,7 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
 
         owner = _m().current_account_key()
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_move_chat_to_notebook")) is not None:
+        if (init_err := await _ensure_client("gemini_move_chat_to_notebook")) is not None:
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):
@@ -288,10 +286,10 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
             if not notebook:
                 available = payload.get("available_titles", [])
                 if response_format == "json":
-                    return _m()._json_response(payload)
+                    return _json_reply(payload)
                 return [TextContent(type="text", text=f"未找到匹配的 Gemini 原生笔记本。可用标题: {', '.join(available)}")]
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if payload["ok"] and payload["verified_in_target_notebook"]:
                 return [

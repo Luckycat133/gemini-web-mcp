@@ -7,7 +7,7 @@ import tempfile
 import threading
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from .adapters.mcp_sdk import TextContent
 from .domain import CleanupObservation, ConversationLifecycleMetadata, DomainErrorCode, DomainResult, SessionLifecycleState
@@ -64,12 +64,14 @@ def _tool_if(tool_name: str, annotations=None):
 
 def _normalize_model(model: str) -> str:
     """Normalize model alias to standard name."""
-    return _s().MODEL_ALIASES.get(model.lower(), model)
+    aliases = _s().MODEL_ALIASES
+    return str(aliases.get(model.lower(), model))
 
 
 def _normalize_media_type(media_type: str) -> str:
     """Normalize media type alias."""
-    return _s().MEDIA_TYPES.get(media_type.lower(), media_type)
+    media_types = _s().MEDIA_TYPES
+    return str(media_types.get(media_type.lower(), media_type))
 
 
 def _ensure_config_dir() -> None:
@@ -88,8 +90,11 @@ def _init_default_prompts() -> None:
 class PromptManager:
     """Simple prompt storage manager."""
 
-    def __init__(self, file_path: Path):
+    _default_owner: Any = None
+
+    def __init__(self, file_path: Path, *, owner_mod: Any = None):
         self.file_path = file_path
+        self._owner = owner_mod if owner_mod is not None else self._default_owner
         self._write_lock = threading.Lock()
         self._data: dict[str, dict] = {}
         self._load()
@@ -110,7 +115,8 @@ class PromptManager:
 
     def _save(self, data: dict[str, dict]) -> None:
         """Publish a complete catalog before making the mutation visible in memory."""
-        _s()._ensure_config_dir()
+        owner = self._owner if self._owner is not None else _s()
+        owner._ensure_config_dir()
         # Preserve a user-selected catalog path and its ordinary access permissions.
         target = self.file_path.resolve()
         try:
@@ -193,17 +199,13 @@ class PromptManager:
         return False
 
 
-_prompt_manager: Optional[PromptManager] = None
-_prompt_manager_lock = threading.Lock()
-
-
 def get_prompts() -> PromptManager:
     """Get singleton prompt manager."""
     s = _s()
     with _prompt_manager_lock:
         if s._prompt_manager is None:
-            s._prompt_manager = PromptManager(s.PROMPTS_FILE)
-        return s._prompt_manager
+            s._prompt_manager = PromptManager(s.PROMPTS_FILE, owner_mod=s)
+        return cast(PromptManager, s._prompt_manager)
 
 
 def _truncate_text(text: Any, max_chars: int = 2000) -> str:
@@ -257,12 +259,13 @@ def _schedule_compact_response_cleanup(
     source: str,
 ) -> str | None:
     """Apply the same retention policy as the primary adapter."""
-    return _s().schedule_remote_chat_cleanup_from_response(
+    result = _s().schedule_remote_chat_cleanup_from_response(
         response,
         retain_chat=retain_chat,
         delete_after_seconds=delete_after_seconds,
         source=source,
     )
+    return cast(str | None, result)
 
 
 def _schedule_compact_chat_cleanup(
@@ -275,7 +278,7 @@ def _schedule_compact_chat_cleanup(
     _owner_account: str | None = None,
 ) -> CleanupObservation | None:
     """Apply the same retention policy as the primary adapter."""
-    return _s().schedule_remote_chat_cleanup(
+    result = _s().schedule_remote_chat_cleanup(
         chat_id,
         retain_chat=retain_chat,
         delete_after_seconds=delete_after_seconds,
@@ -283,32 +286,76 @@ def _schedule_compact_chat_cleanup(
         reschedule_pending=reschedule_pending,
         _owner_account=_owner_account,
     )
+    return cast(CleanupObservation | None, result)
 
 
-def _build_chat_service() -> ChatService:
+def _build_chat_service(owner_mod: Any = None) -> ChatService:
     """Bind compact presentation behavior to the shared chat service."""
+    def _owner() -> Any:
+        return owner_mod if owner_mod is not None else _s()
+
+    def _cleanup_resp(
+        response: Any,
+        *,
+        retain_chat: bool,
+        delete_after_seconds: int | None,
+        source: str,
+    ) -> str | None:
+        token = _active_skill_server.set(_owner())
+        try:
+            return _schedule_compact_response_cleanup(
+                response,
+                retain_chat=retain_chat,
+                delete_after_seconds=delete_after_seconds,
+                source=source,
+            )
+        finally:
+            _active_skill_server.reset(token)
+
+    def _cleanup_chat(
+        chat_id: str | None,
+        *,
+        retain_chat: bool,
+        delete_after_seconds: int | None,
+        source: str,
+        reschedule_pending: bool = False,
+        _owner_account: str | None = None,
+    ) -> CleanupObservation | None:
+        token = _active_skill_server.set(_owner())
+        try:
+            return _schedule_compact_chat_cleanup(
+                chat_id,
+                retain_chat=retain_chat,
+                delete_after_seconds=delete_after_seconds,
+                source=source,
+                reschedule_pending=reschedule_pending,
+                _owner_account=_owner_account,
+            )
+        finally:
+            _active_skill_server.reset(token)
+
     return ChatService(
         ChatServiceDependencies(
-            client_provider=lambda: _s().get_gemini_client(),
-            client_initializer=lambda: _s().initialize_client(),
-            cleanup_due_remote_chats=lambda client: _s().cleanup_due_remote_chats(client),
-            create_session=lambda *args, **kwargs: _s().create_session(*args, **kwargs),
-            lookup_session=lambda session_id: _s().lookup_session(session_id),
-            send_session_message=lambda *args, **kwargs: _s().send_session_message(
+            client_provider=lambda: _owner().get_gemini_client(),
+            client_initializer=lambda: _owner().initialize_client(),
+            cleanup_due_remote_chats=lambda client: _owner().cleanup_due_remote_chats(client),
+            create_session=lambda *args, **kwargs: _owner().create_session(*args, **kwargs),
+            lookup_session=lambda session_id: _owner().lookup_session(session_id),
+            send_session_message=lambda *args, **kwargs: _owner().send_session_message(
                 *args,
                 **kwargs,
             ),
-            send_session_message_stream=lambda *args, **kwargs: _s().send_session_message_stream(
+            send_session_message_stream=lambda *args, **kwargs: _owner().send_session_message_stream(
                 *args,
                 **kwargs,
             ),
-            schedule_response_cleanup=_schedule_compact_response_cleanup,
-            schedule_chat_cleanup=_schedule_compact_chat_cleanup,
-            finalize_response_cleanup=lambda *args, **kwargs: _s().finalize_remote_chat_cleanup_from_response(
+            schedule_response_cleanup=_cleanup_resp,
+            schedule_chat_cleanup=_cleanup_chat,
+            finalize_response_cleanup=lambda *args, **kwargs: _owner().finalize_remote_chat_cleanup_from_response(
                 *args, **kwargs
             ),
-            normalize_model=lambda model: _normalize_model(model),
-            resolve_model=lambda model: _s().resolve_model_name(model),
+            normalize_model=lambda model: str(_owner().MODEL_ALIASES.get(model.lower(), model)),
+            resolve_model=lambda model: _owner().resolve_model_name(model),
         )
     )
 

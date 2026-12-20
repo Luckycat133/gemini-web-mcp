@@ -6,6 +6,15 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.38] - 2026-12-20
+
+### Fixed
+- **MCP SDK 2.4.0 Compatibility**: Updated `_compact_content_output` title-insensitive `$defs` matching and regenerated `tests/fixtures/mcp_v2_tool_contract.json` for `mcp>=2.4.0`.
+- **Compact `skill_server` Reload Isolation & Mypy Cleanliness**: Bound `owner_mod` across all exported handlers/helpers/`PromptManager`/`_chat_service`, fixed all 49 `mypy src scripts` errors, and removed stale pre-split `uv.lock` (clearing 43 Dependabot alerts on `pillow==12.3.0`).
+
+### Changed
+- **Modular Splitting**: Split `src/skill_server_handlers.py` into `skill_server_account.py`, `skill_server_media.py`, and `skill_server_handlers.py`, and extracted `src/tools/research_artifacts.py` from `src/tools/research.py`.
+
 ## [0.25.37] - 2026-12-19
 
 ### Changed

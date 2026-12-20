@@ -144,7 +144,12 @@ def test_compact_tool_reference_lists_exactly_the_registered_tools() -> None:
     )[0]
     documented = set(re.findall(r"^\| `(\w+)` \|", compact_section, re.MULTILINE))
     registered: set[str] = set()
-    for rel_path in ("skill_server.py", "skill_server_handlers.py"):
+    for rel_path in (
+        "skill_server.py",
+        "skill_server_handlers.py",
+        "skill_server_account.py",
+        "skill_server_media.py",
+    ):
         candidate = PROJECT_ROOT / "src" / rel_path
         if not candidate.exists():
             continue

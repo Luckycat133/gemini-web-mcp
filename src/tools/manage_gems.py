@@ -66,9 +66,7 @@ ManifestScope = Literal[
 ]
 CleanupTarget = Literal["all", "chats", "scheduled"]
 
-def _m():
-    from . import manage as _manage
-    return _manage
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
 
 def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
     _tool = _m()._conditional_tool_decorator(mcp, enabled_tool_names)
@@ -86,7 +84,7 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         部分语义尚未稳定命名，因此不会伪装成完整模式 CRUD。
         """
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_get_tool_mode_status")) is not None:
+        if (init_err := await _ensure_client("gemini_get_tool_mode_status")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持工具模式状态 RPC。")]
@@ -113,7 +111,7 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "note": "mode_id semantics are Web-internal and may drift; use this as a read-only availability/status surface.",
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if not page:
                 return [TextContent(type="text", text="暂无工具模式状态条目。")]
@@ -223,7 +221,7 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
         """
         owner = _m().current_account_key()
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_manage_gems")) is not None:
+        if (init_err := await _ensure_client("gemini_manage_gems")) is not None:
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):

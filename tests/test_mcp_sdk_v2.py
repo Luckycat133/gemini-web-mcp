@@ -46,7 +46,13 @@ def test_catalog_trims_sdk_content_labels_and_preserves_business_schema():
     before = sdk["capture"].output_schema
     after = compact["capture"].output_schema
     assert before is not None and after is not None
-    assert "title" in before and "title" not in after
+    # SDK 2.4+ generates output schemas with UntitledJsonSchema (no top-level
+    # wrapper title); the project adapter must keep it absent and preserve the
+    # business model's schema title while still trimming SDK content descriptions.
+    assert "title" not in after
+    assert sdk["report"].output_schema is not None
+    assert compact["report"].output_schema is not None
+    assert compact["report"].output_schema.get("title") == sdk["report"].output_schema.get("title")
     assert after["required"] == before["required"]
     assert after["properties"]["result"]["items"] == before["properties"]["result"]["items"]
     assert "description" in before["$defs"]["TextContent"]

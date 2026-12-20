@@ -64,9 +64,7 @@ CleanupTarget = Literal["all", "chats", "scheduled"]
 
 ScheduledScope = Literal["active", "inactive", "all"]
 
-def _m():
-    from . import manage as _manage
-    return _manage
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
 
 def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
     _tool = _m()._conditional_tool_decorator(mcp, enabled_tool_names)
@@ -81,7 +79,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
     ) -> list[TextContent]:
         """列出 Gemini Web 定时操作页面返回的定时任务条目。只读，不创建/修改/删除任务。"""
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_list_scheduled_actions")) is not None:
+        if (init_err := await _ensure_client("gemini_list_scheduled_actions")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
@@ -105,7 +103,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
             }
             payload = {"scope": scope, "count": 1, "results": [result]}
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             lines = ["## Gemini 定时操作", f"范围: {scope}"]
             lines.extend(["", f"### {result['name']}"])
@@ -141,7 +139,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
             return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "action_id 不能为空。"), "❌ action_id 不能为空。")
 
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_get_scheduled_action")) is not None:
+        if (init_err := await _ensure_client("gemini_get_scheduled_action")) is not None:
             return init_err
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
@@ -158,7 +156,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "item": item,
             }
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if not item:
                 hint = f" {diagnostic['empty_hint']}" if diagnostic.get("empty_hint") else ""
@@ -213,7 +211,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
 
         owner = _m().current_account_key()
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_create_scheduled_action")) is not None:
+        if (init_err := await _ensure_client("gemini_create_scheduled_action")) is not None:
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):
@@ -240,7 +238,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 expected_account=owner,
             )
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if payload["ok"]:
                 label = f" ({payload['schedule_label']})" if payload.get("schedule_label") else ""
@@ -291,7 +289,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
 
         owner = _m().current_account_key()
         client = _m().get_gemini_client()
-        if (init_err := await _m()._ensure_manage_client("gemini_delete_scheduled_action")) is not None:
+        if (init_err := await _ensure_client("gemini_delete_scheduled_action")) is not None:
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):
@@ -312,7 +310,7 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 expected_account=owner,
             )
             if response_format == "json":
-                return _m()._json_response(payload)
+                return _json_reply(payload)
 
             if payload["ok"]:
                 if payload["deleted_by_id_after_delete"] is True:
