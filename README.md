@@ -66,19 +66,24 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.38`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.38`. Install via **Claude Code Plugin Marketplace** (MCP server + Skills in one step):
+
+```bash
+/plugin install gemini-web-mcp --marketplace Luckycat133/gemini-web-mcp
+```
+
+Or install the public Skills from **ClawHub**:
 
 ```bash
 clawhub install gemini-web-mcp
+# Focused assistance-only Skill (ask, search, vision, Deep Research):
+clawhub install gemini-assist
 ```
 
-Or install directly from GitHub `main` with the cross-agent `skills` CLI:
+Or install directly from GitHub `main` with the cross-agent **`skills.sh` (`skills`)** CLI:
 
 ```bash
-npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#main" \
-  --skill gemini-web-mcp \
-  --agent codex --copy --yes
+npx --yes skills add Luckycat133/gemini-web-mcp --skill gemini-web-mcp
 ```
 
 This runtime skill teaches an agent how to operate the installed tools safely. Repository contributors should install the separate development skill:

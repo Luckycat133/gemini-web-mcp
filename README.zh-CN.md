@@ -101,11 +101,14 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 - Cookie 浏览器自动获取；macOS Keychain 等待有超时上限，不会无限挂起
 - 智能错误处理
 
-### 📦 Skill 分发
-- 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
-- 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
-- 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库源码运行时 Skill 版本为 `0.25.38`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+### 📦 Skill 与插件分发
+- **Claude Code 插件市场**（一键同时装好 MCP 服务 + 运行时 Skill）：
+  ```bash
+  /plugin install gemini-web-mcp --marketplace Luckycat133/gemini-web-mcp
+  ```
+- **ClawHub**：`clawhub install gemini-web-mcp`（完整兼容路由）与 `clawhub install gemini-assist`（轻量问答/搜索/看图/深度研究）
+- **`skills.sh` 跨端安装**：`npx --yes skills add Luckycat133/gemini-web-mcp --skill gemini-web-mcp`
+- 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）；专注 assistance skill：`.agents/skills/gemini-assist`；仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
