@@ -200,3 +200,46 @@ def test_non_task_owned_chat_does_not_probe_the_goal_endpoint(owned, monkeypatch
     result = asyncio.run(owned.delete_chat_result(CID, client=client))
     assert result.state is CleanupState.COMPLETED
     assert not client.goal_reads and client.mutations == ["conversation"]
+
+
+def test_repair_operation_cleanup_releases_uncollected_expired_one_shot_task_only(tmp_path, monkeypatch):
+    from src.services.background import TASK_UNCOLLECTED_RELEASE_SECONDS, repair_operation_cleanup
+
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-task-cleanup-owner")
+    now = [1_700_000_000.0]
+    store = OperationStore(tmp_path / "operations.sqlite3", clock=lambda: now[0])
+
+    # 1. Completed one-shot Task (retain_chat=False)
+    store.create("op_one_shot", "gemini_run_task", retain_chat=False)
+    store.update("op_one_shot", state="completed", phase="task_completed", upstream_chat_id="c_one_shot")
+
+    # 2. Completed retained Task (retain_chat=True) must NEVER be released
+    store.create("op_retained", "gemini_run_task", retain_chat=True)
+    store.update("op_retained", state="completed", phase="task_completed", upstream_chat_id="c_retained")
+
+    scheduled = []
+
+    def fake_schedule(cid, **kwargs):
+        scheduled.append((cid, kwargs))
+
+    # Within 24h: one-shot Task remains protected so caller can still read its answer.
+    now[0] += TASK_UNCOLLECTED_RELEASE_SECONDS - 60
+    repair_operation_cleanup(store, lambda _cid: None, fake_schedule)
+    assert store.get("op_one_shot").cleanup_protected is True
+    assert store.get("op_retained").cleanup_protected is True
+    assert not any(cid == "c_one_shot" and kwargs.get("source") == "gemini_run_task:uncollected_expired" for cid, kwargs in scheduled)
+
+    # Past 24h: uncollected one-shot Task releases protection and schedules immediate cleanup;
+    # retained Task stays protected.
+    scheduled.clear()
+    now[0] += 120
+    repaired = repair_operation_cleanup(store, lambda _cid: None, fake_schedule)
+    assert repaired >= 1
+    assert store.get("op_one_shot").cleanup_protected is False
+    assert store.get("op_retained").cleanup_protected is True
+    assert ("c_one_shot", {
+        "retain_chat": False,
+        "delete_after_seconds": 0,
+        "reschedule_pending": True,
+        "source": "gemini_run_task:uncollected_expired",
+    }) in scheduled
