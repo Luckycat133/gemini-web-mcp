@@ -391,7 +391,7 @@ async def run_native_research_browser(
                                     submitted=True,
                                     confirmed=True,
                                 )
-                        if not confirm_clicked and status.get("progress") and observed_cid:
+                        if not confirm_clicked and status.get("research_progress") and observed_cid:
                             return NativeResearchObservation(
                                 state="started",
                                 chat_id=observed_cid,

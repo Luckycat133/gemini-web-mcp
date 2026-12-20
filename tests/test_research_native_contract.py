@@ -782,3 +782,298 @@ def test_native_research_browser_late_confirm_gets_bounded_verification_window(m
     assert obs.error_code is None
     assert obs.chat_id == "c_0123456789abcdef"
     assert obs.title == "Late Plan"
+
+
+def test_native_research_browser_js_matches_updated_gemini_web_composer_controls():
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for native_research_browser.js contract")
+    script = Path(__file__).parents[1] / "src/data/native_research_browser.js"
+    program = r"""
+const fs = require('fs');
+const fn = eval('(' + fs.readFileSync(process.argv[1], 'utf8') + ')');
+
+globalThis.NodeFilter = {
+    SHOW_ELEMENT: 1,
+    SHOW_TEXT: 4,
+    FILTER_ACCEPT: 1,
+    FILTER_REJECT: 2,
+    FILTER_SKIP: 3,
+};
+globalThis.HTMLTextAreaElement = class HTMLTextAreaElement {};
+
+function mkEl({
+    tag = 'BUTTON',
+    attrs = {},
+    innerText = '',
+    textNodes = null,
+    rect = {left: 100, top: 200, width: 80, height: 32},
+    classes = [],
+}) {
+    const el = {
+        nodeType: 1,
+        tagName: tag,
+        innerText,
+        classList: {contains: c => classes.includes(c)},
+        getAttribute: k => (k in attrs ? attrs[k] : null),
+        closest: () => null,
+        matches: sel => sel.split(',').some(s => {
+            s = s.trim();
+            if (s === '[aria-hidden="true"]') return attrs['aria-hidden'] === 'true';
+            if (s === ':disabled' || s === '[aria-disabled="true"]') return attrs['aria-disabled'] === 'true';
+            return false;
+        }),
+        getClientRects: () => [rect],
+        getBoundingClientRect: () => rect,
+        scrollIntoView: () => {},
+        contains: node => node === el,
+        querySelectorAll: () => [],
+        _textNodes: textNodes,
+    };
+    return el;
+}
+
+const toolsBtn = mkEl({attrs: {'aria-label': '打开输入菜单，以选择工具和上传内容类型'}, innerText: 'plus', rect: {left: 100, top: 100, width: 80, height: 32}});
+const moreItem = mkEl({
+    tag: 'DIV',
+    attrs: {role: 'menuitem'},
+    innerText: 'more_horiz 更多工具 keyboard_arrow_right',
+    rect: {left: 100, top: 160, width: 80, height: 32},
+    textNodes: [
+        {text: 'more_horiz', hidden: true},
+        {text: '更多工具', hidden: false},
+        {text: 'keyboard_arrow_right', hidden: true},
+    ],
+});
+const drItem = mkEl({
+    tag: 'DIV',
+    attrs: {role: 'menuitemcheckbox'},
+    innerText: 'deep_research Deep Research',
+    rect: {left: 100, top: 220, width: 80, height: 32},
+    textNodes: [
+        {text: 'deep_research', hidden: true},
+        {text: 'Deep Research', hidden: false},
+    ],
+});
+const drChip = mkEl({attrs: {'aria-label': '取消选择 Deep Research'}, innerText: 'deep_research Deep Research', rect: {left: 100, top: 280, width: 80, height: 32}});
+const modeBtn = mkEl({
+    attrs: {'aria-label': '已选模型：氦', 'data-test-id': 'bard-mode-menu-button', 'aria-expanded': 'true'},
+    innerText: '氦 keyboard_arrow_down',
+    rect: {left: 100, top: 340, width: 80, height: 32},
+    textNodes: [
+        {text: '氦', hidden: false},
+        {text: 'keyboard_arrow_down', hidden: true},
+    ],
+});
+const heliumRadio = mkEl({
+    tag: 'DIV',
+    attrs: {role: 'menuitemradio', 'aria-checked': 'true', 'data-test-id': 'bard-mode-option-56fdd199312815e2'},
+    innerText: 'check_small 日常帮助 氦',
+    rect: {left: 100, top: 400, width: 80, height: 32},
+    textNodes: [
+        {text: 'check_small', hidden: true},
+        {text: '日常帮助 氦', hidden: false},
+    ],
+});
+const thinkingItem = mkEl({
+    tag: 'DIV',
+    attrs: {role: 'menuitem'},
+    innerText: '思考等级 低 keyboard_arrow_right',
+    rect: {left: 100, top: 460, width: 80, height: 32},
+    textNodes: [
+        {text: '思考等级 低', hidden: false},
+        {text: 'keyboard_arrow_right', hidden: true},
+    ],
+});
+const editor = mkEl({
+    tag: 'DIV',
+    attrs: {role: 'textbox', 'aria-label': '你想研究什么？', 'data-test-id': 'prompt-input'},
+    innerText: '',
+    rect: {left: 100, top: 520, width: 80, height: 32},
+});
+
+const allButtons = [toolsBtn, moreItem, drItem, drChip, modeBtn, thinkingItem];
+globalThis.location = {origin: 'https://gemini.google.com', pathname: '/app'};
+globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible', opacity: '1'});
+globalThis.window = {};
+globalThis.window.top = globalThis.window;
+globalThis.document = {
+    activeElement: editor,
+    elementFromPoint: (x, y) => {
+        for (const el of [...allButtons, heliumRadio, editor]) {
+            const r = el.getBoundingClientRect();
+            if (x === r.left + r.width / 2 && y === r.top + r.height / 2) return el;
+        }
+        return null;
+    },
+    createTreeWalker: (el) => {
+        const nodes = (el._textNodes || [{text: el.innerText, hidden: false}]).map(entry => ({
+            nodeType: 3,
+            nodeValue: entry.text,
+            parentElement: {closest: () => (entry.hidden ? {} : null)},
+        }));
+        let i = 0;
+        return {
+            nextNode: () => {
+                while (i < nodes.length) {
+                    const n = nodes[i++];
+                    if (!n.parentElement.closest('[aria-hidden="true"]')) return n;
+                }
+                return null;
+            },
+        };
+    },
+    querySelectorAll: sel => {
+        if (sel.includes('menuitemradio')) return [heliumRadio];
+        if (sel.includes('textbox')) return [editor];
+        if (sel.includes('dialog')) return [];
+        if (sel.includes('menuitem')) return allButtons;
+        if (sel.includes('button')) return [toolsBtn, drChip, modeBtn];
+        return [];
+    },
+    querySelector: () => null,
+};
+
+(async () => {
+    const out = {
+        tools: await fn({action: 'tools', model: '4 Helium', thinking_level: 'low'}),
+        more: await fn({action: 'more', model: '4 Helium', thinking_level: 'low'}),
+        research_tool: await fn({action: 'research_tool', model: '4 Helium', thinking_level: 'low'}),
+        tool_selected: await fn({action: 'tool_selected', model: '4 Helium', thinking_level: 'low'}),
+        mode: await fn({action: 'mode', model: '4 Helium', thinking_level: 'low'}),
+        model_menu_open: await fn({action: 'model_menu_open', model: '4 Helium', thinking_level: 'low'}),
+        model_checked: await fn({action: 'model_checked', model: '4 Helium', thinking_level: 'low'}),
+        thinking_menu: await fn({action: 'thinking_menu', model: '4 Helium', thinking_level: 'low'}),
+        editor: await fn({action: 'editor', model: '4 Helium', thinking_level: 'low'}),
+    };
+    console.log(JSON.stringify(out));
+})();
+"""
+    completed = subprocess.run([node, "-e", program, str(script)], check=True, capture_output=True, text=True, timeout=5)
+    parsed = json.loads(completed.stdout)
+    assert parsed["tools"] == {"x": 140, "y": 116}
+    assert parsed["more"] == {"x": 140, "y": 176}
+    assert parsed["research_tool"] == {"x": 140, "y": 236}
+    assert parsed["tool_selected"] is True
+    assert parsed["mode"] == {"x": 140, "y": 356}
+    assert parsed["model_menu_open"] == {"x": 140, "y": 416}
+    assert parsed["model_checked"] == "已选模型：氦"
+    assert parsed["thinking_menu"] == {"x": 140, "y": 476}
+    assert parsed["editor"] == {"x": 140, "y": 536}
+
+
+def test_operation_read_surfaces_timed_out_without_chat_instead_of_partial(monkeypatch, tmp_path):
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+    from src.services.operations import OperationService
+
+    monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite"))
+    store = OperationStore()
+    handle = "op_" + "a" * 32
+    store.create_or_get(handle, "gemini_research")
+    store.update(
+        handle,
+        state="timed_out",
+        phase="plan_outcome_unverified",
+        verification_status="completion_not_observed",
+    )
+    service = OperationService(store, lambda: _NativeContractClient(), AsyncMock())
+    status = asyncio.run(service.get_status(handle))
+    assert not status.ok
+    assert status.error is not None and status.error.code.value == "TIMED_OUT"
+    assert status.data is not None and status.data.state.value == "timed_out"
+    assert status.meta.operation_state is not None and status.meta.operation_state.value == "timed_out"
+    result = asyncio.run(service.get_result(handle, wait_seconds=1))
+    assert not result.ok
+    assert result.error is not None and result.error.code.value == "TIMED_OUT"
+    assert result.data is not None and result.data.state.value == "timed_out"
+
+
+def test_native_research_browser_waits_for_confirm_during_plan_stop_button(monkeypatch):
+    from contextlib import asynccontextmanager
+    from src.infrastructure import native_research_browser as nrb
+
+    @asynccontextmanager
+    async def fake_open_browser(_exe, *, stealth=True):
+        yield SimpleNamespace()
+
+    class PlanThenConfirmComposer:
+        def __init__(self, *_args, **_kwargs):
+            self.status_calls = 0
+            self.confirm_clicked = False
+
+        def require_account(self):
+            return None
+
+        async def navigate(self, _cookies):
+            return None
+
+        async def select_deep_research_tool(self):
+            return None
+
+        async def configure_model_and_thinking(self):
+            return "tok"
+
+        async def wait(self, _action, **_kwargs):
+            return {"x": 10, "y": 10}
+
+        async def click(self, point):
+            if point == {"x": 40, "y": 40}:
+                self.confirm_clicked = True
+
+        async def call(self, _method, _params=None, **_kwargs):
+            return {}
+
+        async def url(self):
+            return "https://gemini.google.com/app/0123456789abcdef"
+
+        async def evaluate(self, action, **_kwargs):
+            if action != "status":
+                return None
+            self.status_calls += 1
+            # Plan is still streaming: generic stop-button sets progress=True,
+            # but research_progress is False and confirm_button has not appeared yet.
+            if self.status_calls <= 3:
+                return {"confirm_present": False, "progress": True, "research_progress": False}
+            if not self.confirm_clicked:
+                return {
+                    "plan_title": "SQLite WAL Plan",
+                    "confirm_button": {"x": 40, "y": 40},
+                    "confirm_present": True,
+                    "progress": False,
+                    "research_progress": False,
+                }
+            return {
+                "plan_title": "SQLite WAL Plan",
+                "confirm_present": False,
+                "progress": True,
+                "research_progress": False,
+            }
+
+    monkeypatch.setattr(nrb, "_chrome_executable", lambda: "/usr/bin/true")
+    monkeypatch.setattr(nrb, "_open_browser", fake_open_browser)
+    monkeypatch.setattr(nrb, "_ResearchComposer", PlanThenConfirmComposer)
+    monkeypatch.setattr(nrb, "_POLL_INTERVAL", 0.005)
+    monkeypatch.setattr(nrb, "_CONFIRM_PROGRESS_SETTLE_SECONDS", 0.02)
+
+    claimed = []
+    obs = asyncio.run(
+        nrb.run_native_research_browser(
+            "Compare SQLite WAL",
+            "4 Helium",
+            {"__Secure-1PSID": "synthetic"},
+            account_matches=lambda: True,
+            claim_confirmation=lambda cid: claimed.append(cid) or True,
+            post_send_timeout=1.0,
+        )
+    )
+    assert claimed == ["c_0123456789abcdef"]
+    assert obs.state == "started"
+    assert obs.submitted is True
+    assert obs.confirmed is True
+    assert obs.chat_id == "c_0123456789abcdef"
+    assert obs.title == "SQLite WAL Plan"
