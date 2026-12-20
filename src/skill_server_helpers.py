@@ -117,46 +117,58 @@ class PromptManager:
         """Publish a complete catalog before making the mutation visible in memory."""
         owner = self._owner if self._owner is not None else _s()
         owner._ensure_config_dir()
-        # Preserve a user-selected catalog path and its ordinary access permissions.
-        target = self.file_path.resolve()
+        # Preserve a user-selected catalog path without following a symlink on the file itself.
+        raw_target = Path(self.file_path)
+        parent = raw_target.parent.resolve()
+        target = parent / raw_target.name
         try:
-            mode = target.stat().st_mode & 0o777
+            st = os.lstat(target)
+            if os.path.islink(target):
+                raise ValueError(f"Refusing to write through symlink prompt catalog: {target}")
+            mode = st.st_mode & 0o777
         except FileNotFoundError:
             mode = None
         temp_path = None
+        fd = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=target.parent,
-                prefix=f".{target.name}.", suffix=".tmp", delete=False,
-            ) as f:
-                temp_path = Path(f.name)
+            fd, temp_name = tempfile.mkstemp(
+                dir=parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+            )
+            temp_path = Path(temp_name)
+            os.fchmod(fd, mode if mode is not None else 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                fd = None
                 json.dump({"version": "1.0", "prompts": data}, f, ensure_ascii=False, indent=2)
                 f.flush()
-                if mode is not None:
-                    os.chmod(temp_path, mode)
                 os.fsync(f.fileno())
             os.replace(temp_path, target)
             temp_path = None
         finally:
+            if fd is not None:
+                os.close(fd)
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
         self._data = data
 
     def list_all(self) -> list[dict]:
         """List all prompts."""
-        return sorted(self._data.values(), key=lambda x: x.get("name", "").lower())
+        return sorted(self._data.values(), key=lambda x: str(x.get("name", "")).casefold())
 
     def get_by_name(self, name: str) -> Optional[dict]:
         """Get prompt by name."""
+        folded = name.casefold()
         for p in self._data.values():
-            if p.get("name", "").lower() == name.lower():
+            if str(p.get("name", "")).casefold() == folded:
                 return p
         return None
 
     def _mutation_key(self, name_key: str) -> Optional[str]:
         """Resolve a single actual storage key; never guess between imported records."""
+        folded = name_key.casefold()
         keys = (key for key, entry in self._data.items()
-                if entry.get("name", "").lower() == name_key)
+                if str(entry.get("name", "")).casefold() == folded)
         first = next(keys, None)
         if next(keys, None) is not None:
             raise ValueError("Ambiguous prompt name; use a catalog with distinct names before changing it.")
@@ -164,7 +176,7 @@ class PromptManager:
 
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
-        name_key = name.lower()
+        name_key = name.casefold()
         with self._write_lock:
             data = self._data.copy()
             # Display names are case-insensitive, but spaces and underscores are distinct.
@@ -190,7 +202,7 @@ class PromptManager:
     def delete(self, name: str) -> bool:
         """Delete prompt by name."""
         with self._write_lock:
-            key = self._mutation_key(name.lower())
+            key = self._mutation_key(name.casefold())
             if key is not None:
                 data = self._data.copy()
                 del data[key]
@@ -217,8 +229,9 @@ def _truncate_text(text: Any, max_chars: int = 2000) -> str:
 
 def _error_text(e: Exception, tool_name: str) -> list[TextContent]:
     """统一的工具错误返回：记录日志并返回给 agent 简短错误文本。"""
-    logger.error(f"{tool_name} error: {e}")
-    return [TextContent(type="text", text=f"Error: {e}")]
+    err_type = type(e).__name__
+    logger.error("%s error (%s): %s", tool_name, err_type, e)
+    return [TextContent(type="text", text=f"Error [{err_type}]: {e}")]
 
 
 def _invalid_argument_result(message: str) -> DomainResult[None]:

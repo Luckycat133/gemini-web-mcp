@@ -89,3 +89,32 @@ def test_metadata_only_and_no_schema_version_change(store):
     with pytest.raises(TypeError):
         claim(store, text='SECRET', x=100)
     assert b'SECRET' not in store.path.read_bytes()
+
+
+def test_empty_account_scope_raises_value_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    monkeypatch.setattr(module, 'account_key_scope', lambda _: ())
+    BrowserActionStore(tmp_path / 'private' / 'operations.sqlite3')
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        'CREATE TABLE browser_actions ('
+        'account_key TEXT, action_id TEXT, chat_id TEXT, response_id TEXT, '
+        'action TEXT, expected_frame_sha256 TEXT, state TEXT, artifact_id TEXT, '
+        'created_at REAL, updated_at REAL, candidate_id TEXT)'
+    )
+    with pytest.raises(ValueError, match='Account identity could not be verified'):
+        module._find_action(conn, 'account-a', 'action_' + 'a' * 25)
+    conn.close()
+
+
+def test_connect_rejects_symlink_db_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    real_db = tmp_path / 'real.sqlite3'
+    real_db.write_bytes(b'')
+    link_db = tmp_path / 'private' / 'operations.sqlite3'
+    link_db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    link_db.symlink_to(real_db)
+    store = BrowserActionStore(link_db)
+    with pytest.raises(OSError):
+        claim(store)

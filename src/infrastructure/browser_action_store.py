@@ -25,7 +25,9 @@ def _account(account_key: str) -> None:
 
 
 def _find_action(db: sqlite3.Connection, account_key: str, action_id: str) -> sqlite3.Row | None:
-    scope = account_key_scope(account_key)
+    scope = tuple(account_key_scope(account_key))
+    if not scope:
+        raise ValueError('Account identity could not be verified')
     placeholders = ','.join('?' for _ in scope)
     rows = db.execute(f'SELECT * FROM browser_actions WHERE account_key IN ({placeholders}) AND action_id=?',
                       (*scope, action_id)).fetchall()
@@ -52,7 +54,8 @@ class BrowserActionStore:
     def _connect(self, account_key: str) -> sqlite3.Connection:
         _account(account_key)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(self.path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
         finally:
