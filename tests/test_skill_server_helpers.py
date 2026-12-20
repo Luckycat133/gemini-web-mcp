@@ -1504,7 +1504,7 @@ def test_create_top_level_exception(monkeypatch):
                         lambda *a: (_ for _ in ()).throw(ValueError("bad media")))
     _patch_client_seams(monkeypatch, SimpleNamespace())
     result = _run(skill_server.create(background=False, prompt="x"))
-    assert result[0].text == "Error: bad media"
+    assert result[0].text == "Error [ValueError]: bad media"
 
 
 def test_edit_returns_error_when_image_invalid(monkeypatch):
@@ -1522,7 +1522,7 @@ def test_edit_top_level_exception(monkeypatch):
                         lambda *a: (_ for _ in ()).throw(ValueError("bad model")))
     _patch_client_seams(monkeypatch, SimpleNamespace())
     result = _run(skill_server.edit(background=False, image_path="x", prompt="y"))
-    assert result[0].text == "Error: bad model" or result[0].text == "Error [ValueError]: bad model"
+    assert result[0].text == "Error [ValueError]: bad model"
 
 
 # ---------------------------------------------------------------------------

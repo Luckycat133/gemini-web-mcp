@@ -113,14 +113,26 @@ class PromptManager:
             raise ValueError("Cannot read the prompt catalog; restore or repair it and retry.") from e
         self._data = data["prompts"]
 
+    @staticmethod
+    def _normalize_name(name: str) -> str:
+        return str(name or "").casefold()
+
+    def _entry_folded_name(self, entry: dict[str, Any]) -> str:
+        return self._normalize_name(entry.get("name", ""))
+
     def _save(self, data: dict[str, dict]) -> None:
         """Publish a complete catalog before making the mutation visible in memory."""
         owner = self._owner if self._owner is not None else _s()
         owner._ensure_config_dir()
         # Preserve a user-selected catalog path without following a symlink on the file itself.
         raw_target = Path(self.file_path)
-        parent = raw_target.parent.resolve()
+        raw_parent = raw_target.parent
+        if os.path.islink(raw_parent):
+            raise ValueError(f"Refusing to write through symlink prompt catalog directory: {raw_parent}")
+        parent = raw_parent.resolve()
         target = parent / raw_target.name
+        if os.path.islink(parent):
+            raise ValueError(f"Refusing to write through symlink prompt catalog directory: {parent}")
         try:
             st = os.lstat(target)
             if os.path.islink(target):
@@ -145,6 +157,11 @@ class PromptManager:
                 os.fsync(f.fileno())
             os.replace(temp_path, target)
             temp_path = None
+            dir_fd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         finally:
             if fd is not None:
                 os.close(fd)
@@ -154,21 +171,21 @@ class PromptManager:
 
     def list_all(self) -> list[dict]:
         """List all prompts."""
-        return sorted(self._data.values(), key=lambda x: str(x.get("name", "")).casefold())
+        return sorted(self._data.values(), key=self._entry_folded_name)
 
     def get_by_name(self, name: str) -> Optional[dict]:
         """Get prompt by name."""
-        folded = name.casefold()
+        folded = self._normalize_name(name)
         for p in self._data.values():
-            if str(p.get("name", "")).casefold() == folded:
+            if self._entry_folded_name(p) == folded:
                 return p
         return None
 
     def _mutation_key(self, name_key: str) -> Optional[str]:
         """Resolve a single actual storage key; never guess between imported records."""
-        folded = name_key.casefold()
+        folded = self._normalize_name(name_key)
         keys = (key for key, entry in self._data.items()
-                if str(entry.get("name", "")).casefold() == folded)
+                if self._entry_folded_name(entry) == folded)
         first = next(keys, None)
         if next(keys, None) is not None:
             raise ValueError("Ambiguous prompt name; use a catalog with distinct names before changing it.")
@@ -176,7 +193,7 @@ class PromptManager:
 
     def create(self, name: str, content: str, category: str = "general") -> str:
         """Create new prompt."""
-        name_key = name.casefold()
+        name_key = self._normalize_name(name)
         with self._write_lock:
             data = self._data.copy()
             # Display names are case-insensitive, but spaces and underscores are distinct.
@@ -202,7 +219,7 @@ class PromptManager:
     def delete(self, name: str) -> bool:
         """Delete prompt by name."""
         with self._write_lock:
-            key = self._mutation_key(name.casefold())
+            key = self._mutation_key(self._normalize_name(name))
             if key is not None:
                 data = self._data.copy()
                 del data[key]
