@@ -351,3 +351,5 @@ Detailed guides are available in [docs/faq.md](docs/faq.md), [docs/quickstart.md
 Cookie recovery: run `gemini-web-cli refresh-cookies`. If browser database access is denied, an authorized browser integration can pipe scoped Gemini Cookie JSON directly into `gemini-web-cli refresh-cookies --stdin`. Credentials are verified against the same account before atomic publication; failures preserve the previous cache. Never put credentials in arguments, logs or ordinary temporary files. `/health` reports `chat_only: true` and `automatic_transport_fallback: false`.
 
 Accepted Chat turns without file attachments can recover one failed WebChannel session after HTTP 400 using the original request UUID and conversation. Account or reply identity changes refuse recovery. Attachment turns retain their uncertain outcome because attachment recovery has not been verified. This does not remove upstream model errors or guarantee short response times.
+
+<!-- mcp-name: io.github.luckycat133/gemini-web-mcp -->
