@@ -45,7 +45,7 @@ Task 时间计划、显式远程浏览器输入和持久偏好通过 `account-fu
 
 公共 [聊天会话模块](https://www.gstatic.com/bg3/boq-bard-web/islands/assets/useChatSession-Bco4Wfpn.js) 中可见 `remyProcessingState`、步骤与工具事件，以及独立的 Notebook 附件构造。此前检查的工具同意和 TaskConfirmation 结构并未建立完整权限提交合同；包含 ScheduledTask 的结构不能直接当作新 Task 模式。
 
-[WebChannel 编解码](../src/infrastructure/webchannel.py) 和 ProcessSession 的授权握手／响应探测属于独立研究。握手成功、看到 CID 或收到控制帧都不足以证明完成生成；不将未完成的实验描述为生产支持。当前已验证的 Notebook／Task 路径不依赖生产 ProcessSession 适配。
+`gemini_web_core.infrastructure.webchannel` in `gemini-web-core` 和 ProcessSession 的授权握手／响应探测属于独立研究。握手成功、看到 CID 或收到控制帧都不足以证明完成生成；不将未完成的实验描述为生产支持。当前已验证的 Notebook／Task 路径不依赖生产 ProcessSession 适配。
 
 ## 尚待适配的控制
 

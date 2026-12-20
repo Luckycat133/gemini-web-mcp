@@ -9,6 +9,10 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+### Changed
+- Centralize all `mcp` client/session/result imports behind the single `src/adapters/mcp_sdk.py` adapter boundary (`src/cli.py`, `src/onboarding.py`) with AST boundary test coverage (`tests/test_mcp_sdk_boundary.py`).
+- Add artifact storage I/O security tests (`tests/test_artifact_io_security.py`), release workflow concurrency guard, `refactor/**` CI branch trigger, and `docs/connected-apps.md` split-repo WebChannel reference update.
+
 ## [0.25.38] - 2026-12-20
 
 ### Fixed
