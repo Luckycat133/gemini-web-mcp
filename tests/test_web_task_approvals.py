@@ -1722,7 +1722,7 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
             return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
 
         async def fake_turns(_client, target_cid, limit=8):
-            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev"}]
+            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev", "candidate": [None, None, None, None, None, None, None, None, [2], None, None, None, [None] * 35]}]
 
         monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
         monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)

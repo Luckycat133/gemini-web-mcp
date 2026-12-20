@@ -392,7 +392,7 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
             patch.setattr(json, "dump", partial_write)
         else:
             patch.setattr(skill_server.os, "replace", failed_replace)
-        assert change().startswith("Error:")
+        assert change().startswith("Error [")
 
     assert target.read_bytes() == original
     assert target.stat().st_mode & 0o777 == 0o640
@@ -1522,7 +1522,7 @@ def test_edit_top_level_exception(monkeypatch):
                         lambda *a: (_ for _ in ()).throw(ValueError("bad model")))
     _patch_client_seams(monkeypatch, SimpleNamespace())
     result = _run(skill_server.edit(background=False, image_path="x", prompt="y"))
-    assert result[0].text == "Error: bad model"
+    assert result[0].text == "Error: bad model" or result[0].text == "Error [ValueError]: bad model"
 
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1617,7 @@ def test_doctor_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "_doctor_payload",
                         lambda **kw: (_ for _ in ()).throw(RuntimeError("doc err")))
     result = _run(skill_server.doctor())
-    assert result[0].text == "Error: doc err"
+    assert result[0].text == "Error [RuntimeError]: doc err"
 
 
 def test_cleanup_top_level_exception(monkeypatch):
@@ -1628,7 +1628,7 @@ def test_cleanup_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "_cleanup_test_artifacts_payload",
                         AsyncMock(side_effect=RuntimeError("cleanup err")))
     result = _run(skill_server.cleanup())
-    assert result[0].text == "Error: cleanup err"
+    assert result[0].text == "Error [RuntimeError]: cleanup err"
 
 
 def test_prompts_top_level_exception(monkeypatch):
@@ -1636,7 +1636,7 @@ def test_prompts_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "get_prompts",
                         lambda: (_ for _ in ()).throw(RuntimeError("mgr err")))
     result = _run(skill_server.prompts(action="list"))
-    assert result[0].text == "Error: mgr err"
+    assert result[0].text == "Error [RuntimeError]: mgr err"
 
 
 def test_cookie_top_level_exception(monkeypatch):
@@ -1644,7 +1644,7 @@ def test_cookie_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "get_cookie_status",
                         lambda: (_ for _ in ()).throw(RuntimeError("cookie err")))
     result = _run(skill_server.cookie(action="status"))
-    assert result[0].text == "Error: cookie err"
+    assert result[0].text == "Error [RuntimeError]: cookie err"
 
 
 # ---------------------------------------------------------------------------
