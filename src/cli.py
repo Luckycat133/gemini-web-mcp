@@ -11,8 +11,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from mcp import Client
-from mcp_types import CallToolResult
+from .adapters.mcp_sdk import CallToolResult, Client
 
 from . import __version__
 from gemini_web_core.client_wrapper import init_startup_infrastructure, reset_client_async
