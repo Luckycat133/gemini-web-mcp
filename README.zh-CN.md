@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.38)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.39)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
@@ -43,7 +43,7 @@
 
 HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Helium Chat（兼容旧 `hydrogen` 别名）仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
 
-当前源码版本为 `0.25.38`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+当前源码版本为 `0.25.39`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
 统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Auto`、`Helium`（兼容旧 `hydrogen` 别名）、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 

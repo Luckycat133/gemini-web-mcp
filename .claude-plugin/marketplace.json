@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "gemini-web-mcp",
-      "version": "0.25.38",
+      "version": "0.25.39",
       "source": "./",
       "description": "Unofficial local MCP server and Agent Skills for Gemini Web (chat, grounded web search, Deep Research, image/video/music generation, and Gemini Tasks)."
     }

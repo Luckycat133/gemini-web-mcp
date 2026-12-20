@@ -7,14 +7,15 @@ Load this reference only when a normal workflow cannot continue.
 The Skill is instructions, not an MCP server installation. First run the credential-free preflight from a trusted source checkout or reviewed Git revision:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+# Pin to a reviewed release tag (recommended) or track @main
+uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@v0.25.39 gemini-mcp-onboarding
 ```
 
 Connect `gemini-mcp-function` for Chat, Task, media and Research or `gemini-mcp-account` for existing conversation and resource management. In Codex, run only the command for the surface the task needs.
 
 ```bash
-codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-function
-codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-account
+codex mcp add gemini-function -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@v0.25.39 gemini-mcp-function
+codex mcp add gemini-account -- uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@v0.25.39 gemini-mcp-account
 ```
 
 Use `codex mcp list` to confirm the entry. To load the prior catalog for an advanced workflow, configure an independent `gemini-mcp-server` entry with `GEMINI_TOOLS=function-full` or `account-full`. Assist, compact and other legacy profiles remain available.
@@ -29,15 +30,18 @@ This setup does not authenticate a Gemini account. Keep Cookie values in the cli
 
 ## Authentication Failure
 
-When any `gemini-web-mcp` tool, `gemini-web-cli` call, or local HTTP gateway (`http://127.0.0.1:18090`) returns `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, `GEMINI_SESSION_REJECTED`, or `BROWSER_COOKIE_ACCESS_DENIED`, **rotate/refresh the browser session yourself before reporting a blocker**:
+When a `gemini-web-mcp` tool, `gemini-web-cli` call, or local HTTP gateway (`http://127.0.0.1:18090`) returns `401`, `AUTH_REQUIRED`, `AUTH_EXPIRED`, `UNAUTHENTICATED`, `GEMINI_SESSION_REJECTED`, or `BROWSER_COOKIE_ACCESS_DENIED`:
+
+1. **Require user authorization or existing opt-in**: Only run local browser cookie refresh when the user has explicitly authorized or configured browser-cookie sync for this profile. Otherwise stop and ask the user to sign in to `gemini.google.com` or run the refresh command themselves.
+2. When authorized, run:
 
 ```bash
 gemini-web-cli refresh-cookies
 ```
 
-This reads the freshly rotated `__Secure-1PSIDTS` / `__Secure-1PSIDCC` from the signed-in browser (Chrome rotates them roughly every 2 hours), verifies authentication against Gemini Web, and updates the shared verified cache (`~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json`) so both interactive MCP/CLI calls and background `launchd` gateways recover automatically within seconds. Confirm `"ok": true` (and `curl -s http://127.0.0.1:18090/health` shows `"auth_status": "ready"` when using the local gateway), then retry the original request once and continue the user's task.
+This reads the rotated `__Secure-1PSIDTS` / `__Secure-1PSIDCC` from the configured signed-in browser profile (Chrome rotates them roughly every 2 hours), verifies the expected account against Gemini Web, and updates the restricted local cache (`~/.local/state/gemini-web-mcp/cookies/.cli_browser_session.json`) so local MCP/CLI and gateway sessions recover cleanly. Confirm `"ok": true`, then retry the original request once.
 
-Do not ask for Cookie values in ordinary prose or copy them into logs. If `gemini-web-cli refresh-cookies` itself fails because Chrome is signed out of Gemini or reports an expired `__Secure-1PSIDTS`, refresh the signed-in Gemini Chrome tab, re-run `gemini-web-cli refresh-cookies` once, and only then report the authentication blocker with its stable error code without exposing Cookie values.
+Do not ask for Cookie values in ordinary prose or copy them into logs. If `gemini-web-cli refresh-cookies` fails because Chrome is signed out of Gemini or access is denied, stop and report the authentication blocker with its stable error code without exposing Cookie values.
 
 Authentication recovery is separate from user-facing task design. Resume the original workflow after the runtime is configured.
 

@@ -9,6 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.39] - 2026-12-20
+
+### Added
+- **Multi-Channel Distribution Manifests**: Added Claude Code Plugin Marketplace (`.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`), Official MCP Registry `server.json`, updated `smithery.yaml`, and automated manifest version checks in `scripts/release_metadata.py`.
+
+### Fixed
+- **Deep Research DOM & Terminal States**: Updated `src/data/native_research_browser.js` and `src/services/operations.py` for Gemini Web's latest Deep Research plan confirmation DOM and accurate terminal states.
+- **One-Shot Task Cleanup & ClawHub Skill Hygiene**: Added 24h uncollected task cleanup release in `src/services/background.py` and updated `.agents/skills/gemini-web-mcp` security/authorization phrasing to pass ClawScan cleanly.
+
 ## [0.25.38] - 2026-12-20
 
 ### Fixed

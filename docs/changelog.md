@@ -6,6 +6,16 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.39] - 2026-12-20
+
+### Added
+- **Multi-Channel Distribution Manifests**: Added Claude Code Plugin Marketplace manifests (`.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`), Official MCP Registry `server.json`, updated `smithery.yaml`, and automated version-consistency checks in `scripts/release_metadata.py`.
+
+### Fixed
+- **Deep Research DOM & Terminal-State Handling**: Synced `src/data/native_research_browser.js` with Gemini Web's updated composer/plan DOM (Chinese/English model aliases and dedicated immersive progress detection so Chrome confirms `"Start research"` cleanly) and preserved `timed_out`/`cancelled` terminal states when `upstream_chat_id` is absent.
+- **Uncollected One-Shot Task Cleanup**: Released `cleanup_protected` after 24h for uncollected expired `retain_chat=False` `gemini_run_task` operations while preserving scheduled and retained chats.
+- **ClawHub Skill Security Hygiene**: Clarified explicit user authorization for browser cookie refresh, manual confirmation controls (`GEMINI_TASK_AUTO_APPROVE=false`), pinned release tag guidance, and safe prompt-clarity wording in `.agents/skills/gemini-web-mcp`.
+
 ## [0.25.38] - 2026-12-20
 
 ### Fixed

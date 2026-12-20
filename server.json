@@ -3,7 +3,7 @@
   "name": "io.github.luckycat133/gemini-web-mcp",
   "title": "Gemini Web MCP",
   "description": "Unofficial local MCP server for Gemini Web: chat, search, Deep Research, image/video/music, tasks.",
-  "version": "0.25.38",
+  "version": "0.25.39",
   "websiteUrl": "https://github.com/Luckycat133/gemini-web-mcp",
   "repository": {
     "url": "https://github.com/Luckycat133/gemini-web-mcp",
@@ -15,7 +15,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "gemini-mcp-server",
-      "version": "0.25.38",
+      "version": "0.25.39",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

@@ -1,6 +1,6 @@
 {
   "name": "gemini-web-mcp",
-  "version": "0.25.38",
+  "version": "0.25.39",
   "description": "Unofficial local MCP server and Agent Skills for Gemini Web: chat, web search, Deep Research, image/video/music generation, and Gemini Tasks.",
   "author": {
     "name": "Luckycat133",
