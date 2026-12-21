@@ -124,15 +124,13 @@ class PromptManager:
         """Publish a complete catalog before making the mutation visible in memory."""
         owner = self._owner if self._owner is not None else _s()
         owner._ensure_config_dir()
-        # Preserve a user-selected catalog path without following a symlink on the file itself.
+        # Preserve a user-selected catalog path without following a symlink on the file or any ancestor.
         raw_target = Path(self.file_path)
-        raw_parent = raw_target.parent
-        if os.path.islink(raw_parent):
-            raise ValueError(f"Refusing to write through symlink prompt catalog directory: {raw_parent}")
-        parent = raw_parent.resolve()
+        for ancestor in reversed((raw_target, *raw_target.parents)):
+            if ancestor != raw_target and os.path.islink(ancestor):
+                raise ValueError(f"Refusing to write through symlink prompt catalog directory: {ancestor}")
+        parent = raw_target.parent
         target = parent / raw_target.name
-        if os.path.islink(parent):
-            raise ValueError(f"Refusing to write through symlink prompt catalog directory: {parent}")
         try:
             st = os.lstat(target)
             if os.path.islink(target):
@@ -231,8 +229,10 @@ class PromptManager:
 def get_prompts() -> PromptManager:
     """Get singleton prompt manager."""
     s = _s()
+    resolved_path = Path(s.PROMPTS_FILE).resolve()
     with _prompt_manager_lock:
-        if s._prompt_manager is None:
+        current = getattr(s, "_prompt_manager", None)
+        if current is None or Path(current.file_path).resolve() != resolved_path:
             s._prompt_manager = PromptManager(s.PROMPTS_FILE, owner_mod=s)
         return cast(PromptManager, s._prompt_manager)
 

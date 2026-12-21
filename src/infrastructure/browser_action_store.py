@@ -53,7 +53,13 @@ class BrowserActionStore:
 
     def _connect(self, account_key: str) -> sqlite3.Connection:
         _account(account_key)
+        for ancestor in reversed((self.path, *self.path.parents)):
+            if ancestor != self.path and os.path.islink(ancestor):
+                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for ancestor in reversed((self.path, *self.path.parents)):
+            if ancestor != self.path and os.path.islink(ancestor):
+                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
         flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
         fd = os.open(self.path, flags, 0o600)
         try:
