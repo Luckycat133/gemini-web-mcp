@@ -70,6 +70,10 @@ class BrowserActionStore:
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
+        # Re-verify no ancestor symlink appeared before SQLite opens by path.
+        for ancestor in reversed((self.path, *self.path.parents)):
+            if ancestor != self.path and os.path.islink(ancestor):
+                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:

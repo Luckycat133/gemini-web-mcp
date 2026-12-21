@@ -118,3 +118,32 @@ def test_connect_rejects_symlink_db_file(tmp_path, monkeypatch):
     store = BrowserActionStore(link_db)
     with pytest.raises(OSError):
         claim(store)
+
+
+def test_connect_rejects_symlink_ancestor_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    real_dir = tmp_path / 'real_private'
+    real_dir.mkdir(mode=0o700)
+    link_dir = tmp_path / 'private'
+    link_dir.symlink_to(real_dir)
+    store = BrowserActionStore(link_dir / 'operations.sqlite3')
+    with pytest.raises(ValueError, match='Refusing to open through symlink directory'):
+        claim(store)
+
+
+def test_claim_migrates_legacy_table_without_candidate_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    db_path = tmp_path / 'private' / 'operations.sqlite3'
+    db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with sqlite3.connect(db_path) as db:
+        db.execute('''CREATE TABLE browser_actions (
+            account_key TEXT NOT NULL, action_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL, response_id TEXT NOT NULL, action TEXT NOT NULL,
+            expected_frame_sha256 TEXT NOT NULL, state TEXT NOT NULL,
+            artifact_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            PRIMARY KEY (account_key, action_id))''')
+        db.commit()
+    store = BrowserActionStore(db_path)
+    claimed = claim(store, candidate_id='rc_migrated')
+    assert claimed['new'] is True
+    assert claimed['candidate_id'] == 'rc_migrated'

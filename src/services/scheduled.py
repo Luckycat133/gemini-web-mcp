@@ -22,9 +22,9 @@ async def fetch_scheduled_registry(
     contract = get_contract("scheduled.registry")
     response = await execute_contract(client, contract.key)
     response_text = getattr(response, "text", "") or ""
-    bodies = extract_rpc_bodies(response_text, contract.rpc_id)
-    body = bodies[0] if bodies else []
     envelope = parse_rpc_envelope(response_text, contract.rpc_id)
+    bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
+    body = bodies[0] if bodies else []
     if (getattr(response, "status_code", None) != 200 or not envelope.parsed
             or envelope.reject_code is not None or len(envelope.bodies) != 1):
         raise ValueError("Scheduled metadata envelope unavailable")
@@ -64,9 +64,9 @@ async def fetch_scheduled_task_by_id(
     contract = get_contract("scheduled.get")
     response = await execute_contract(client, contract.key, action_id=action_id)
     response_text = getattr(response, "text", "") or ""
-    bodies = extract_rpc_bodies(response_text, contract.rpc_id)
-    body = bodies[0] if bodies else []
     envelope = parse_rpc_envelope(response_text, contract.rpc_id)
+    bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
+    body = bodies[0] if bodies else []
     if (getattr(response, "status_code", None) != 200 or not envelope.parsed
             or envelope.reject_code is not None or len(envelope.bodies) != 1):
         raise ValueError("Scheduled metadata envelope unavailable")
