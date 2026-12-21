@@ -165,10 +165,10 @@ async def _execute_observed_rpc(client, probe: dict[str, str]):
 async def _fetch_scheduled_registry(client, max_chars: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     probe = _get_probe("scheduled", "scheduled_actions_registry")
     response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
+    bodies = extract_registered_rpc_bodies(response.text, probe["rpcid"])
     body = bodies[0] if bodies else []
     raw_entries = body[0] if isinstance(body, list) and body and isinstance(body[0], list) else []
-    entries = [_parse_scheduled_action_task_entry(item, max_chars) for item in raw_entries]
+    entries = [parse_registered_scheduled_task(item, max_chars) for item in raw_entries]
     diagnostic = {
         "source_rpc": probe["rpcid"],
         "observed": probe["observed"],
@@ -212,10 +212,10 @@ async def _fetch_scheduled_task_by_id(
         source_path=contract.source_path,
         close_on_error=False,
     )
-    bodies = _extract_rpc_bodies(response.text, contract.rpc_id)
+    bodies = extract_registered_rpc_bodies(response.text, contract.rpc_id)
     body = bodies[0] if bodies else []
     raw_entry = _get_scheduled_task_entry_from_body(body)
-    entry = _parse_scheduled_action_task_entry(raw_entry, max_chars) if raw_entry is not None else None
+    entry = parse_registered_scheduled_task(raw_entry, max_chars) if raw_entry is not None else None
     matched_task = bool(entry and entry.get("id") == action_id)
     diagnostic = {
         "source_rpc": contract.rpc_id,

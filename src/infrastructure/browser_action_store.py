@@ -89,7 +89,7 @@ class BrowserActionStore:
             if 'candidate_id' not in columns:
                 db.execute('ALTER TABLE browser_actions ADD COLUMN candidate_id TEXT')
             return db
-        except BaseException:
+        except Exception:
             db.close()
             raise
 
@@ -128,7 +128,7 @@ class BrowserActionStore:
             db.commit()
             assert row is not None
             return {**dict(row), 'new': True}
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:
@@ -170,7 +170,7 @@ class BrowserActionStore:
             _account(account_key)
             db.commit()
             return True
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:
@@ -186,7 +186,7 @@ class BrowserActionStore:
             _account(account_key)
             db.commit()
             return dict(row) if row is not None else None
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:

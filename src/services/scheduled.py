@@ -21,7 +21,12 @@ def _extract_single_rpc_body(response: Any, contract: Any) -> tuple[str, list[An
     bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
     if (getattr(response, "status_code", None) != 200 or not envelope.parsed
             or envelope.reject_code is not None or len(bodies) != 1):
-        raise ValueError("Scheduled metadata envelope unavailable")
+        status_code = getattr(response, "status_code", None)
+        reject_code = getattr(envelope, "reject_code", None)
+        raise ValueError(
+            f"Scheduled metadata envelope unavailable "
+            f"(status_code={status_code}, reject_code={reject_code}, bodies={len(bodies)})"
+        )
     body_list = list(bodies)
     return response_text, body_list, body_list[0]
 
