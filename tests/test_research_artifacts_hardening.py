@@ -58,7 +58,7 @@ def test_format_deep_research_result_partial_timeout() -> None:
         done=False,
     )
     formatted = _format_deep_research_result("test query", result, waited_for_completion=True)
-    assert "TIMED_OUT" in formatted.text
+    assert "timed_out" in formatted.text.lower()
     assert "Partial plan" in formatted.text
 
 

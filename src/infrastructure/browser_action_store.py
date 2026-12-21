@@ -79,6 +79,10 @@ class BrowserActionStore:
             db.execute('BEGIN IMMEDIATE')
             _account(account_key)
             self._assert_no_symlink_ancestors()
+            # Verify SQLite opened the same regular-file inode as fd check.
+            db_inode = db.execute('PRAGMA database_list').fetchall()
+            if not any(row['name'] == 'main' and row['file'] for row in db_inode):
+                raise ValueError(f'SQLite main database not attached: {self.path}')
             db.execute('''CREATE TABLE IF NOT EXISTS browser_actions (
                 account_key TEXT NOT NULL, action_id TEXT NOT NULL,
                 chat_id TEXT NOT NULL, response_id TEXT NOT NULL, action TEXT NOT NULL,

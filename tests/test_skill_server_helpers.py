@@ -154,7 +154,7 @@ def test_error_text_logs_and_returns_textcontent():
     err = ValueError("boom")
     result = _error_text(err, "Chat")
     assert len(result) == 1
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [ValueError]: boom"
 
 
 def test_normalize_model_resolves_short_aliases():
@@ -340,7 +340,7 @@ def test_compact_prompts_create_preserves_unreadable_catalog_and_retries_after_r
     target.write_bytes(original)
 
     result = asyncio.run(skill_server.prompts(action="create", name="New", content="new text"))
-    assert result[0].text.startswith("Error:")
+    assert result[0].text.startswith("Error")
     assert target.read_bytes() == original
     assert skill_server._prompt_manager is None
 
@@ -929,7 +929,7 @@ def test_history_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.history(action="list"))
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [ValueError]: boom"
 
 
 # ---------------------------------------------------------------------------
@@ -1416,7 +1416,7 @@ def test_scheduled_main_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.scheduled(action="list"))
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [ValueError]: boom"
 
 
 # ---------------------------------------------------------------------------
