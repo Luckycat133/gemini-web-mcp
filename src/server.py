@@ -32,7 +32,6 @@ from .tools.annotations import READ_ONLY_LOCAL
 
 ResponseFormat = Literal["markdown", "json"]
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # 根据环境变量选择加载的工具组

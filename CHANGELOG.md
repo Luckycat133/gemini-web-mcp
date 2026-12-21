@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses `0.x.y` pre-1.0 Semantic Versioning.
 
-Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md), and original published release tags (`v0.2.0`, `v0.2.1`, `v0.2.2`, mainline `v0.3.0`) and acceptance archives live in [docs/version-history.md](docs/version-history.md). Local `0.18.0`–`0.21.0` entries reflect the active working tree on branch `codex/gemini-tools-polish-20261101` (`pyproject.toml` at `0.21.0`); no new public tag is implied.
+Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md), and original published release tags (`v0.2.0`, `v0.2.1`, `v0.2.2`, mainline `v0.3.0`) and acceptance archives live in [docs/version-history.md](docs/version-history.md).
 
 ## [Unreleased]
 

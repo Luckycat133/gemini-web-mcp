@@ -64,9 +64,9 @@ class BrowserActionStore:
         fd = os.open(self.path, flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
+            db = sqlite3.connect(f'/dev/fd/{fd}', timeout=10)
         finally:
             os.close(fd)
-        db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute('BEGIN IMMEDIATE')
@@ -109,7 +109,7 @@ class BrowserActionStore:
                 return {**dict(row), 'new': False}
             _account(account_key)
             owner = canonical_account_key(account_key) or account_key
-            now = time.time()
+            now = time.monotonic()
             db.execute('INSERT INTO browser_actions VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                        (owner, action_id, chat_id, response_id, action, expected_frame_sha256,
                         'claimed', None, now, now, candidate_id))
@@ -158,7 +158,7 @@ class BrowserActionStore:
                 return False
             _account(account_key)
             db.execute('UPDATE browser_actions SET state=?, artifact_id=?, updated_at=? WHERE account_key=? AND action_id=?',
-                       (state, artifact_id, time.time(), row['account_key'], action_id))
+                       (state, artifact_id, time.monotonic(), row['account_key'], action_id))
             _account(account_key)
             db.commit()
             return True
