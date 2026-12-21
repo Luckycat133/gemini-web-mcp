@@ -35,7 +35,7 @@ def _synthetic_cookies() -> Cookies:
 
 def _shared_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(browser_session_cache.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(browser_session_cache, "COOKIE_MANAGER_AVAILABLE", True)
+    monkeypatch.setattr(client_manager, "COOKIE_MANAGER_AVAILABLE", True)
     shared = tmp_path / "gemini_web_mcp_webapi_cookie_cache"
     shared.mkdir()
     monkeypatch.setenv("GEMINI_COOKIE_PATH", str(shared))
