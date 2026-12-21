@@ -68,10 +68,9 @@ class BrowserActionStore:
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f'Refusing to open non-regular file: {self.path}')
             os.fchmod(fd, 0o600)
-            uri = f'file:///dev/fd/{fd}'
-            db = sqlite3.connect(uri, uri=True, timeout=10)
         finally:
             os.close(fd)
+        db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute('BEGIN IMMEDIATE')
