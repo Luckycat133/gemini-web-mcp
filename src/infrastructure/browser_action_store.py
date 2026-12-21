@@ -52,15 +52,16 @@ class BrowserActionStore:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_operation_db_path()
 
+    def _assert_no_symlink_ancestors(self) -> None:
+        for ancestor in reversed((self.path, *self.path.parents)):
+            if ancestor != self.path and os.path.islink(ancestor):
+                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
+
     def _connect(self, account_key: str) -> sqlite3.Connection:
         _account(account_key)
-        for ancestor in reversed((self.path, *self.path.parents)):
-            if ancestor != self.path and os.path.islink(ancestor):
-                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
+        self._assert_no_symlink_ancestors()
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for ancestor in reversed((self.path, *self.path.parents)):
-            if ancestor != self.path and os.path.islink(ancestor):
-                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
+        self._assert_no_symlink_ancestors()
         flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
         fd = os.open(self.path, flags, 0o600)
         try:
@@ -71,9 +72,7 @@ class BrowserActionStore:
         finally:
             os.close(fd)
         # Re-verify no ancestor symlink appeared before SQLite opens by path.
-        for ancestor in reversed((self.path, *self.path.parents)):
-            if ancestor != self.path and os.path.islink(ancestor):
-                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
+        self._assert_no_symlink_ancestors()
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
