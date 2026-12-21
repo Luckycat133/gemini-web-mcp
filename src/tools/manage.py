@@ -390,9 +390,9 @@ def _register_cleanup_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> Non
         默认 dry_run=true；只有显式 dry_run=false 才删除命中 marker 的聊天或定时任务。
         scan_turns=true 会读取最近聊天正文，仅在需要清理正文 marker 时使用。
         """
-        client = get_gemini_client()
         if (init_err := await _ensure_manage_client("gemini_cleanup_test_artifacts")) is not None:
             return init_err
+        client = get_gemini_client()
         payload = await _cleanup_test_artifacts_payload(
             client,
             markers=markers,
