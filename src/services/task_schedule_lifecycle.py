@@ -27,7 +27,7 @@ async def delete_schedule_and_release(service: Any, schedule_id: str, *, max_cha
     if current_account_key() != owner:
         return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, 'The schedule account changed.',
                                     verification_status='account_mismatch')
-    if not result.ok or result.data is None or not result.data.verified or not owner:
+    if not result.ok or result.data is None or not result.data.verified:
         return result
     operations = store or OperationStore()
     guards = TaskScheduleGuardStore(operations.path)
@@ -41,10 +41,11 @@ async def delete_schedule_and_release(service: Any, schedule_id: str, *, max_cha
                 observation = await await_before_deadline(finalize_cleanup(
                     cid, retain_chat=False, delete_after_seconds=record.delete_after_seconds,
                     source=record.operation, client=client_provider()), timeout=30)
+                state_value = getattr(observation.state, 'value', observation.state)
                 if current_account_key() != owner:
                     return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, 'The schedule account changed.',
                                                 verification_status='account_mismatch')
-                operations.update_cleanup(record.operation_id, observation.state.value)
+                operations.update_cleanup(record.operation_id, state_value)
     except Exception:
         if current_account_key() != owner:
             return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, 'The schedule account changed.',
