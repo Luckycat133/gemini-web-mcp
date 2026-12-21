@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 from typing import Any
 
@@ -63,10 +64,13 @@ class BrowserActionStore:
         flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
         fd = os.open(self.path, flags, 0o600)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f'Refusing to open non-regular file: {self.path}')
             os.fchmod(fd, 0o600)
-            db = sqlite3.connect(f'/dev/fd/{fd}', timeout=10)
         finally:
             os.close(fd)
+        db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute('BEGIN IMMEDIATE')
