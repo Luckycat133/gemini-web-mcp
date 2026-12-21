@@ -155,11 +155,16 @@ class PromptManager:
                 os.fsync(f.fileno())
             os.replace(temp_path, target)
             temp_path = None
-            dir_fd = os.open(parent, os.O_RDONLY)
+            dir_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
             try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+                dir_fd = os.open(parent, dir_flags)
+            except OSError:
+                dir_fd = None
+            if dir_fd is not None:
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
         finally:
             if fd is not None:
                 os.close(fd)

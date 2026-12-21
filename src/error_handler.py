@@ -86,10 +86,10 @@ def handle_error(exception: Exception) -> dict[str, Any]:
     if "model not available" in error_str or "model unavailable" in error_str:
         return ERROR_CODES["MODEL_UNAVAILABLE"]
 
-    if "rate limit" in error_str or "quota exceeded" in error_str or "too many requests" in error_str or "limit" in error_str:
+    if "rate limit" in error_str or "quota exceeded" in error_str or "too many requests" in error_str or "rate_limit" in error_str or "limit" in error_str:
         return ERROR_CODES["RATE_LIMIT"]
 
-    if "pil" in error_str or "unidentifiedimageerror" in error_type or "image load failed" in error_str or "image" in error_str:
+    if "pil" in error_str or "unidentifiedimageerror" in error_type or "image load failed" in error_str or "image_load_failed" in error_str or "image" in error_str:
         return ERROR_CODES["IMAGE_LOAD_FAILED"]
     
     # 默认错误处理
