@@ -18,12 +18,12 @@ from gemini_web_core.infrastructure.rpc_parsers import (
 def _extract_single_rpc_body(response: Any, contract: Any) -> tuple[str, list[Any], Any]:
     response_text = str(getattr(response, "text", "") or "")
     envelope = parse_rpc_envelope(response_text, contract.rpc_id)
-    raw_bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
-    bodies = list(raw_bodies)
+    bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
     if (getattr(response, "status_code", None) != 200 or not envelope.parsed
-            or envelope.reject_code is not None or len(envelope.bodies) != 1):
+            or envelope.reject_code is not None or len(bodies) != 1):
         raise ValueError("Scheduled metadata envelope unavailable")
-    return response_text, bodies, envelope.bodies[0]
+    body_list = list(bodies)
+    return response_text, body_list, body_list[0]
 
 
 async def fetch_scheduled_registry(
@@ -317,9 +317,5 @@ async def delete_action(
     }
 
 
-# Compatibility aliases.
-_fetch_scheduled_registry = fetch_scheduled_registry
-_fetch_scheduled_task_by_id = fetch_scheduled_task_by_id
-_parse_scheduled_action_create_body = parse_scheduled_action_create_body
+# Compatibility alias retained for external callers.
 _parse_scheduled_action_task_entry = parse_scheduled_action_task_entry
-_scheduled_daily_payload = scheduled_daily_payload

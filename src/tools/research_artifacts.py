@@ -195,11 +195,8 @@ def _create_research_report_artifact(
         if exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", -1)}:
             raise ValueError("Refusing to overwrite symlinked research artifact path.") from exc
         raise
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-    except BaseException:
-        raise
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(content)
     return {
         "chat_id": chat_id,
         "artifact_type": artifact_type,

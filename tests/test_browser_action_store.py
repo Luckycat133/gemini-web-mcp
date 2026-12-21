@@ -147,3 +147,22 @@ def test_claim_migrates_legacy_table_without_candidate_id(tmp_path, monkeypatch)
     claimed = claim(store, candidate_id='rc_migrated')
     assert claimed['new'] is True
     assert claimed['candidate_id'] == 'rc_migrated'
+
+
+def test_finish_invalid_transitions_and_artifact_conflict(store):
+    action_id = claim(store)['action_id']
+    with pytest.raises(ValueError, match='Invalid action state'):
+        store.finish('account-a', action_id, state='claimed')
+    with pytest.raises(ValueError, match='Artifact requires verified outcome'):
+        store.finish('account-a', action_id, state='dispatched', artifact_id='art_1')
+    assert store.finish('account-a', action_id, state='verified', artifact_id='art_1')
+    assert not store.finish('account-a', action_id, state='dispatched')
+    assert not store.finish('account-a', action_id, state='verified', artifact_id='art_2')
+
+
+def test_read_account_scope_mismatch_rejected(store, monkeypatch):
+    claimed = claim(store)
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-b')
+    assert store.read('account-b', claimed['action_id']) is None
+    with pytest.raises(ValueError, match='Account identity could not be verified'):
+        store.read('account-a', claimed['action_id'])

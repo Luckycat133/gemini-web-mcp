@@ -12,7 +12,7 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 ### Changed
 - Centralize all `mcp` client/session/result imports behind the single `src/adapters/mcp_sdk.py` adapter boundary (`src/cli.py`, `src/onboarding.py`) with AST boundary test coverage (`tests/test_mcp_sdk_boundary.py`).
 - Add artifact storage I/O security tests (`tests/test_artifact_io_security.py`), release workflow concurrency guard, `refactor/**` CI branch trigger, and `docs/connected-apps.md` split-repo WebChannel reference update.
-- Harden action store lock guards, SQLite fd/path validation, error classification, and worker/scheduled cleanup invariants across the `refactor/audit-20261220` audit commits (`3cff299`..`e20e91b`).
+- Harden action store lock guards, SQLite fd/path validation, error classification, and worker/scheduled cleanup invariants across the `refactor/audit-20261220` audit commits (`3cff299`..`764133a`, including `6886d34` docs alignment and `bc1b763`..`764133a` follow-ups, plus working-tree scheduled/store cleanup and 8-dimension rework; `pyproject.toml` remains `0.25.38` pending release bump).
 - Update `docs/connected-apps.md` model observations from retired Argon to Helium/Neon/Carbon routing.
 
 ## [0.25.38] - 2026-12-20

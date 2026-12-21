@@ -91,99 +91,50 @@ def has_no_update_change(before: TaskSchedule, normalized: dict[str, Any]) -> bo
     return True
 
 
-def verify_create_read_back(
-    normalized: dict[str, Any], created: TaskSchedule, read_back: TaskSchedule | None
+_SCHEDULE_SPEC_FIELDS = ("title", "instructions", "timezone", "trigger", "starts_at", "ends_at")
+
+
+def _verify_common_read_back(
+    expected_status: int,
+    expected_spec: dict[str, Any],
+    reference: TaskSchedule,
+    read_back: TaskSchedule | None,
 ) -> tuple[bool, str]:
     if read_back is None:
         return False, STATUS_ABSENT
-    if read_back.schedule_id != created.schedule_id:
+    if read_back.schedule_id != reference.schedule_id:
         return False, STATUS_WRONG_IDENTITY
     if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
         return False, STATUS_WRONG_IDENTITY
-    # Create status must be active.
-    if read_back.status != TASK_SCHEDULE_STATUS_ACTIVE:
+    if read_back.status != expected_status:
         return False, STATUS_READ_ERROR
-    if read_back.title != normalized["title"]:
+    if any(getattr(read_back, field) != expected_spec[field] for field in _SCHEDULE_SPEC_FIELDS):
         return False, STATUS_READ_ERROR
-    if read_back.instructions != normalized["instructions"]:
-        return False, STATUS_READ_ERROR
-    if read_back.timezone != normalized["timezone"]:
-        return False, STATUS_READ_ERROR
-    if read_back.trigger != normalized["trigger"]:
-        return False, STATUS_READ_ERROR
-    if read_back.starts_at != normalized["starts_at"]:
-        return False, STATUS_READ_ERROR
-    if read_back.ends_at != normalized["ends_at"]:
-        return False, STATUS_READ_ERROR
-    # Preserved association to the acknowledged (created) object.
-    if read_back.conversation_id != created.conversation_id:
-        return False, STATUS_READ_ERROR
-    if read_back.project_id != created.project_id:
+    if read_back.conversation_id != reference.conversation_id or read_back.project_id != reference.project_id:
         return False, STATUS_READ_ERROR
     return True, STATUS_VERIFIED
+
+
+def _schedule_spec(schedule: TaskSchedule) -> dict[str, Any]:
+    return {field: getattr(schedule, field) for field in _SCHEDULE_SPEC_FIELDS}
+
+
+def verify_create_read_back(
+    normalized: dict[str, Any], created: TaskSchedule, read_back: TaskSchedule | None
+) -> tuple[bool, str]:
+    return _verify_common_read_back(TASK_SCHEDULE_STATUS_ACTIVE, normalized, created, read_back)
 
 
 def verify_update_read_back(
     normalized: dict[str, Any], before: TaskSchedule, read_back: TaskSchedule | None
 ) -> tuple[bool, str]:
-    if read_back is None:
-        return False, STATUS_ABSENT
-    if read_back.schedule_id != before.schedule_id:
-        return False, STATUS_WRONG_IDENTITY
-    if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
-        return False, STATUS_WRONG_IDENTITY
-    # Status is preserved by update (status changes go through set_status).
-    if read_back.status != before.status:
-        return False, STATUS_READ_ERROR
-    if read_back.title != normalized["title"]:
-        return False, STATUS_READ_ERROR
-    if read_back.instructions != normalized["instructions"]:
-        return False, STATUS_READ_ERROR
-    if read_back.timezone != normalized["timezone"]:
-        return False, STATUS_READ_ERROR
-    if read_back.trigger != normalized["trigger"]:
-        return False, STATUS_READ_ERROR
-    if read_back.starts_at != normalized["starts_at"]:
-        return False, STATUS_READ_ERROR
-    if read_back.ends_at != normalized["ends_at"]:
-        return False, STATUS_READ_ERROR
-    # Preserved conversation/project IDs must match the pre-read.
-    if read_back.conversation_id != before.conversation_id:
-        return False, STATUS_READ_ERROR
-    if read_back.project_id != before.project_id:
-        return False, STATUS_READ_ERROR
-    return True, STATUS_VERIFIED
+    return _verify_common_read_back(before.status, normalized, before, read_back)
 
 
 def verify_status_read_back(
     status: int, before: TaskSchedule, read_back: TaskSchedule | None
 ) -> tuple[bool, str]:
-    if read_back is None:
-        return False, STATUS_ABSENT
-    if read_back.schedule_id != before.schedule_id:
-        return False, STATUS_WRONG_IDENTITY
-    if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
-        return False, STATUS_WRONG_IDENTITY
-    if read_back.status != status:
-        return False, STATUS_READ_ERROR
-    # Preserve every other field incl IDs/kind/CID/project.
-    if read_back.title != before.title:
-        return False, STATUS_READ_ERROR
-    if read_back.instructions != before.instructions:
-        return False, STATUS_READ_ERROR
-    if read_back.timezone != before.timezone:
-        return False, STATUS_READ_ERROR
-    if read_back.trigger != before.trigger:
-        return False, STATUS_READ_ERROR
-    if read_back.starts_at != before.starts_at:
-        return False, STATUS_READ_ERROR
-    if read_back.ends_at != before.ends_at:
-        return False, STATUS_READ_ERROR
-    if read_back.conversation_id != before.conversation_id:
-        return False, STATUS_READ_ERROR
-    if read_back.project_id != before.project_id:
-        return False, STATUS_READ_ERROR
-    return True, STATUS_VERIFIED
+    return _verify_common_read_back(status, _schedule_spec(before), before, read_back)
 
 
 __all__ = [

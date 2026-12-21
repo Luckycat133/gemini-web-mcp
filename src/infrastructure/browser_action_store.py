@@ -78,6 +78,7 @@ class BrowserActionStore:
         try:
             db.execute('BEGIN IMMEDIATE')
             _account(account_key)
+            self._assert_no_symlink_ancestors()
             db.execute('''CREATE TABLE IF NOT EXISTS browser_actions (
                 account_key TEXT NOT NULL, action_id TEXT NOT NULL,
                 chat_id TEXT NOT NULL, response_id TEXT NOT NULL, action TEXT NOT NULL,
