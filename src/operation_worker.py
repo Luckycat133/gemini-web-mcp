@@ -171,8 +171,11 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if (record.state in {"failed", "unavailable", "cancelled"} and not retry_failed_answer) or not record.upstream_chat_id:
                     break
                 await asyncio.sleep(poll_seconds)
-                if record.state != "completed":
-                    await recover_task_job(record, store=store, worker_token=token)
+                latest = store.get(operation_id)
+                if latest is None or not operation_account_matches(latest) or not store.is_worker_owner(operation_id, token):
+                    break
+                if latest.state != "completed":
+                    await recover_task_job(latest, store=store, worker_token=token)
             return
         if kind in {"research", "research_resume", "research_observe"}:
             if kind != "research_observe":
