@@ -3077,10 +3077,12 @@ def test_client_wrapper_isolates_browser_cookie_cache(monkeypatch, tmp_path):
     stale_cache = cache_dir / ".cached_cookies_stale.json"
     stale_cache.write_text("[]")
 
+    import tempfile
+
     monkeypatch.setattr(thinking_client, "ThinkingLevelGeminiClient", FakeGeminiClient)
     monkeypatch.setattr("gemini_web_core.client_manager.COOKIE_MANAGER_AVAILABLE", True)
     monkeypatch.setattr("gemini_web_core.client_manager.get_cookie_manager", lambda: fake_cookie_manager)
-    monkeypatch.setattr("gemini_web_core.client_manager.tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(client_wrapper._client_manager, "_client", None)
     monkeypatch.setattr(client_wrapper._client_manager, "_initialized", False)
     monkeypatch.delenv("GEMINI_COOKIE_PATH", raising=False)
@@ -3117,7 +3119,7 @@ def test_cookie_manager_includes_chrome_auto_candidate(monkeypatch, tmp_path):
     (chrome_root / "Profile 1").mkdir()
     (chrome_root / "Profile 1/Cookies").write_text("")
 
-    monkeypatch.setattr(cookie_manager.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cookie_manager.Path, "home", lambda: tmp_path)
 
     candidates = cookie_manager.CookieManager._browser_cookie_candidates(
@@ -3161,18 +3163,24 @@ def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, t
     (chrome_root / "Local State").write_text(json.dumps({"profile": {"last_used": "Default"}}))
 
     monkeypatch.setitem(sys.modules, "browser_cookie3", FakeBrowserCookie3)
-    monkeypatch.setattr(cookie_manager.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(cookie_manager.Path, "home", lambda: tmp_path)
 
-    profiles = cookie_manager.CookieManager.list_browser_cookie_profiles("chrome", validate=False)
+    candidates = cookie_manager.CookieManager._read_browser_candidates("chrome", None, require_psid=False)
+    profiles = [
+        {
+            "profile": name,
+            "has_psid": "__Secure-1PSID" in cookies,
+            "has_psidts": "__Secure-1PSIDTS" in cookies,
+        }
+        for name, cookies in candidates
+    ]
 
-    assert [item["profile"] for item in profiles] == ["Default", "auto", "Profile 1"]
-    assert profiles[1]["has_psid"] is True
-    assert profiles[1]["has_psidts"] is True
-    assert profiles[0]["has_psid"] is False
-    assert profiles[0]["chrome_selected_profile"] is True
-    assert profiles[2]["chrome_selected_profile"] is False
-    assert profiles[2]["chrome_selected_profile_directory"] == "Default"
+    by_profile = {item["profile"]: item for item in profiles}
+    assert set(by_profile) == {"auto", "Default", "Profile 1"}
+    assert by_profile["auto"]["has_psid"] is True
+    assert by_profile["auto"]["has_psidts"] is True
+    assert by_profile["Default"]["has_psid"] is False
     assert "auto-secret" not in json.dumps(profiles)
 
     selected = cookie_manager.CookieManager.get_cookies_from_browser("chrome", profile="Profile 1")

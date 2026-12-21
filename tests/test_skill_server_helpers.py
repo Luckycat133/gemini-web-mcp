@@ -405,16 +405,17 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
     assert [item["name"] for item in get_prompts().list_all()] == (["First", "Second"] if action == "create" else [])
 
 
-def test_prompt_manager_replaces_linked_catalog_without_replacing_link(tmp_path, monkeypatch):
+def test_prompt_manager_refuses_to_write_through_symlink_catalog(tmp_path, monkeypatch):
     target = tmp_path / "actual.json"
     target.write_text('{"prompts": {}}', encoding="utf-8")
     alias = tmp_path / "linked.json"
     alias.symlink_to(target.name)
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
 
-    PromptManager(alias).create("Link", "保存")
+    with pytest.raises(ValueError, match="Refusing to write through symlink prompt catalog"):
+        PromptManager(alias).create("Link", "保存")
     assert alias.is_symlink()
-    assert PromptManager(target).get_by_name("Link")["content"] == "保存"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"prompts": {}}
 
 
 def test_prompt_manager_list_all_sorts_by_name_case_insensitive(tmp_path):
@@ -929,7 +930,7 @@ def test_history_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.history(action="list"))
-    assert result[0].text == "Error [ValueError]: boom"
+    assert result[0].text == "Error [RuntimeError]: boom"
 
 
 # ---------------------------------------------------------------------------
@@ -1114,7 +1115,7 @@ def test_account_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "_web_capabilities_payload",
                         lambda: (_ for _ in ()).throw(RuntimeError("cap err")))
     result = _run(skill_server.account(action="capabilities"))
-    assert result[0].text == "Error: cap err"
+    assert result[0].text == "Error [RuntimeError]: cap err"
 
 
 # ---------------------------------------------------------------------------
@@ -1416,7 +1417,7 @@ def test_scheduled_main_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.scheduled(action="list"))
-    assert result[0].text == "Error [ValueError]: boom"
+    assert result[0].text == "Error [RuntimeError]: boom"
 
 
 # ---------------------------------------------------------------------------
