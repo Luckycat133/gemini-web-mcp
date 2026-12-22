@@ -137,7 +137,7 @@ def test_web_video_options_have_primary_full_and_compact_parity(monkeypatch):
                     **extra,
                 }
                 if send_model:
-                    payload["model"] = "hydrogen"
+                    payload["model"] = "helium"
                 else:
                     assert "model" not in registered.input_schema["properties"]
                 response = await client.call_tool(tool, payload)
@@ -148,7 +148,7 @@ def test_web_video_options_have_primary_full_and_compact_parity(monkeypatch):
     for call in submit.await_args_list:
         assert call.args[0]["duration_seconds"] == 15
         assert call.args[0]["aspect_ratio"] == "9:16"
-        assert call.args[0]["model"] == "hydrogen"
+        assert call.args[0]["model"] == "helium"
 
 
 def test_background_video_validates_controls_before_dispatch(monkeypatch, tmp_path):

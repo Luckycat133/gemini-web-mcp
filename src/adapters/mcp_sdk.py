@@ -21,13 +21,21 @@ from mcp_types import CallToolResult, Icon, ImageContent, InputRequiredResult, T
 _CallableT = TypeVar("_CallableT", bound=Callable[..., Any])
 
 
+def _strip_titles(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_strip_titles(item) for item in node]
+    if isinstance(node, dict):
+        return {key: _strip_titles(value) for key, value in node.items() if key != "title"}
+    return node
+
+
 def _sdk_content_definitions() -> dict[str, Any]:
     definitions: dict[str, Any] = {}
     for model in (TextContent, ImageContent):
         schema = model.model_json_schema(by_alias=True, mode="serialization")
         definitions.update(schema.pop("$defs", {}))
         definitions[model.__name__] = schema
-    return definitions
+    return {name: _strip_titles(definition) for name, definition in definitions.items()}
 
 
 _SDK_CONTENT_DEFINITIONS = _sdk_content_definitions()
@@ -47,7 +55,7 @@ def _compact_content_output(tool: Tool) -> Tool:
     result = properties["result"]
     if (not isinstance(result, dict) or result.get("type") != "array"
             or set(result) - {"type", "items", "title"}
-            or any(name not in _SDK_CONTENT_DEFINITIONS or definition != _SDK_CONTENT_DEFINITIONS[name]
+            or any(name not in _SDK_CONTENT_DEFINITIONS or _strip_titles(definition) != _SDK_CONTENT_DEFINITIONS[name]
                    for name, definition in definitions.items())):
         return tool
     items = result.get("items")

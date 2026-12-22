@@ -8,6 +8,7 @@ and the evergreen source-install path stay aligned.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tarfile
@@ -65,6 +66,11 @@ _SKILL_VERSION_FILES = (
     Path(".agents/skills/gemini-web-mcp/SKILL.md"),
     Path(".agents/skills/gemini-web-mcp-development/SKILL.md"),
     Path(".agents/skills/gemini-assist/SKILL.md"),
+)
+_JSON_MANIFEST_PATHS = (
+    Path("server.json"),
+    Path(".claude-plugin/plugin.json"),
+    Path(".claude-plugin/marketplace.json"),
 )
 _SKILL_VERSION = re.compile(
     r'^  version:\s*["\']?(?P<version>[0-9]+\.[0-9]+\.[0-9]+)["\']?\s*$',
@@ -335,6 +341,33 @@ def repository_version_errors(
             errors.append(
                 f"{relative_path.as_posix()}: canonical source install {CANONICAL_GIT_SOURCE!r} is missing"
             )
+
+    for relative_path in _JSON_MANIFEST_PATHS:
+        absolute_path = project_root / relative_path
+        if not absolute_path.is_file():
+            continue
+        try:
+            payload = json.loads(absolute_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{relative_path.as_posix()}: invalid JSON manifest: {exc}")
+            continue
+        if relative_path == Path(".claude-plugin/marketplace.json"):
+            for entry in payload.get("plugins", []):
+                observed = entry.get("version")
+                if observed is not None and observed != release.version:
+                    errors.append(
+                        f"{relative_path.as_posix()}: plugin {entry.get('name')!r} version {observed!r} != {release.version!r}"
+                    )
+        else:
+            observed = payload.get("version")
+            if observed != release.version:
+                errors.append(f"{relative_path.as_posix()}: version {observed!r} != {release.version!r}")
+            for pkg in payload.get("packages", []):
+                pkg_version = pkg.get("version")
+                if pkg_version is not None and pkg_version != release.version:
+                    errors.append(
+                        f"{relative_path.as_posix()}: package {pkg.get('identifier')!r} version {pkg_version!r} != {release.version!r}"
+                    )
 
     return errors
 

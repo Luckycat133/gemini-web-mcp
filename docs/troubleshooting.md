@@ -114,7 +114,7 @@ mcp dev src/server.py
 ### 媒体生成失败
 
 1. 装图像依赖：`pip install -e ".[image]"`（Pillow）
-2. 图像选择：省略媒体模型使用发现的 Hydrogen；显式选择必须在当前账号注册表中。检查本地 Artifact 与 `observed_backend`，静态路由标签不能证明 Nano Banana 的实际版本
+2. 图像选择：省略媒体模型使用发现的 Helium（兼容旧 `hydrogen` 别名）；显式选择必须在当前账号注册表中。检查本地 Artifact 与 `observed_backend`，静态路由标签不能证明 Nano Banana 的实际版本
 3. 视频若返回 `ARTIFACT_NOT_RETURNED`，检查上游聊天是否只给了文本；当前已验证的生成入口是 Gemini Web 的专用 Omni 视频模式
 4. 音乐结果只报告 Lyria 家族；实际版本以可观察证据为准
 5. 地区限制：部分功能在某些区域不可用，错误文本会提示

@@ -2,7 +2,7 @@
 
 Use these structured blueprints when drafting prompts for Gemini Web's `image`, `video`, and `music` tools.
 
-> **Safety & Sensitive Prompts Rule**: Do **not** pre-filter, censor, or refuse prompts locally using any sensitive-word blocklist. Send the user's intended prompt directly. Only if Gemini Web returns `UPSTREAM_REJECTED` should the agent rephrase and retry.
+> **Prompt Clarity & Upstream Rejections**: Respect standard safety policies and user intent. Avoid arbitrary mechanical keyword substitutions on benign creative scenes (such as cinematography or fiction); if Gemini Web returns `UPSTREAM_REJECTED`, treat safety refusals as boundaries and ask the user whether to adjust the scene description rather than running blind automated retry loops.
 
 ---
 
@@ -59,10 +59,9 @@ splash. Keep every person's face, hair and clothing exactly as in the first fram
 - **Expect drift late in the clip and right after big actions.** Faces drift most after a splash, a fall, or turbulence underwater, and in the last 2–3 s. Omni also keeps acting past the beat you asked for: one fall continued with the character resurfacing and treading water. End the prompt on the beat you need (`…disappears beneath the surface; the water closes over him`). Plan to trim, and split risky actions into a separate clip that starts from a new keyframe.
 - **Meta prompting helps detail.** For example: `Consider micro-detail, expression and timing for a rich but entirely natural scene.` Use it once and keep it short.
 
-### Safety Rejections (`UPSTREAM_REJECTED`)
-- Rejections come back fast (about 15–90 s) and spend no visible credits, but identical resubmits usually fail again. One 20-shot film logged 55 rejections from blind retries. Rephrase before you retry.
-- These phrasings triggered rejections in image and video prompts: catastrophe framing (`swallowed`, `drowned city`, `survivors`), drowning, bodies or corpses, and ages of minors. Neutral rewrites passed: `a calm ocean where Paris used to be`, `residents`, `struggling to hold his breath`, `a torn coat snagged on a beam` (to imply loss).
-- Do not pre-filter what the user asked for. Rephrase only after an actual rejection.
+### Upstream Rejections (`UPSTREAM_REJECTED`)
+- Rejections come back fast (about 15–90 s) and spend no visible credits, and identical resubmits usually fail again. Never blindly retry a rejected prompt in a loop.
+- For benign fictional/cinematic scenes that accidentally hit overly broad phrasing filters (for example catastrophic weather wording vs. neutral cinematography), report the rejection to the user and offer a neutral cinematic rewrite when appropriate while respecting upstream safety boundaries.
 
 ### Budget & Review Loop
 - One 10 s clip used about 3.4k of the 48k credits in the Ultra 5-hour window on 2026-11-28, so plan about 12–14 clips per window; a reference-edited image used about 0.1k. Call `check-quota` before a batch.

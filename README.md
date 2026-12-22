@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (0.25.36)</h1>
+<h1 align="center">Gemini Web MCP (0.25.39)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
@@ -13,6 +13,7 @@
   <a href="https://github.com/Luckycat133/gemini-web-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Luckycat133/gemini-web-mcp?color=1F8A70"></a>
   <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/main/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp"><img alt="Glama MCP Server" src="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp/badges/score.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
 </p>
 
@@ -20,11 +21,14 @@
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Hydrogen Chat can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
+> **Prefer a native macOS UI?** Try **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)** ([latest DMG/ZIP releases](https://github.com/Luckycat133/gemini-web-app/releases/latest)) — a native macOS 14+ SwiftUI desktop & menu bar hub for one-click `api`/`mcp`/`approve` setup, live Gemini 4 (`Auto`/`Helium`/`Neon`/`Carbon`) queue telemetry, structured logs, and cookie refresh.
 
-> **Status: `0.25.36` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
+HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Helium Chat (and legacy `hydrogen` alias) can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> Disclaimer: this project is for technical research and educational use. It uses reverse-engineered Gemini Web behavior, which may violate Google service terms and may put accounts at risk. Use it at your own discretion.
+> **Status: `0.25.39` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
+
+> [!NOTE]
+> **Unofficial research & local-only tool:** Not affiliated with Google. Uses reverse-engineered Gemini Web behavior, which may violate Google Terms of Service and carry account restriction risk (use the official Gemini / Vertex AI API for production or ToS-compliant workloads). Runs 100% locally (`127.0.0.1`) with zero telemetry—session cookies and request data stay on your machine.
 
 ## Ecosystem & Desktop App
 
@@ -37,11 +41,11 @@ Prefer a native UI instead of managing CLI flags and cookie helpers by hand?
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes — including **Nano Banana 3** (`1K`/`2K`, 5 aspect ratios, GIF, multi-image reference & edits), **Gemini Omni** video (`10s`/`15s`, up to 5 reference photos, uploaded video editing/remix, Video GIF), **Lyria 3.5** music (duration/vocals/18 genres + Photo-to-Music), Deep Research, NotebookLM, and async Tasks.
 
-Current version is `0.25.36`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Current version is `0.25.39`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
-Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Hydrogen, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
+Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Auto, Helium, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
-`ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `hydrogen` (`4 Hydrogen`) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `hydrogen`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
+`ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `helium` (`4 Helium`, keeping legacy `hydrogen` aliases) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `helium`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
 
 Ordinary chat, mixed input, and session turns in `ask-gemini` wait for the Gemini reply without an MCP generation time limit. Notebook Chat, Task, Deep Research, and media return an `operation_id` immediately by default on the unified surface. A positive `wait_seconds` observes the original operation for that call only. Use `get-operation` with the same ID to continue, including after reconnecting.
 
@@ -63,19 +67,24 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.36`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.39`. Install via **Claude Code Plugin Marketplace** (MCP server + Skills in one step):
+
+```bash
+/plugin install gemini-web-mcp --marketplace Luckycat133/gemini-web-mcp
+```
+
+Or install the public Skills from **ClawHub**:
 
 ```bash
 clawhub install gemini-web-mcp
+# Focused assistance-only Skill (ask, search, vision, Deep Research):
+clawhub install gemini-assist
 ```
 
-Or install directly from GitHub `main` with the cross-agent `skills` CLI:
+Or install directly from GitHub `main` with the cross-agent **`skills.sh` (`skills`)** CLI:
 
 ```bash
-npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#main" \
-  --skill gemini-web-mcp \
-  --agent codex --copy --yes
+npx --yes skills add Luckycat133/gemini-web-mcp --skill gemini-web-mcp
 ```
 
 This runtime skill teaches an agent how to operate the installed tools safely. Repository contributors should install the separate development skill:
@@ -114,9 +123,9 @@ Connect **OpenAI-compatible clients** (Cherry Studio / OpenWebUI / LobeChat / Op
 
 - Base URL: `http://127.0.0.1:18090/v1`
 - API Key: any non-empty string (or your configured `GEMINI_GATEWAY_API_KEY`)
-- Models: `gemini-4-hydrogen` (fast pure Chat), `gemini-4-neon` (Pro coding/reasoning), `gemini-4-carbon` (Deep Thinking)
+- Models: `gemini-4-auto` (Auto routing), `gemini-4-helium` (fast pure Chat; legacy `gemini-4-hydrogen` / `hydrogen` aliases map here), `gemini-4-neon` (Pro coding/reasoning), `gemini-4-carbon` (Deep Thinking)
 
-The HTTP gateway waits for full client initialization and resolves the current client before transport selection, preventing a stale connection from causing a false Hydrogen cooldown error.
+The HTTP gateway waits for full client initialization and resolves the current client before transport selection, preventing a stale connection from causing a false Helium cooldown error.
 
 Oversized HTTP context is written completely to `message.txt`; retries retain the full payload instead of truncating Neon/Carbon context. Native text attachments bind the same validated reference and UUID to Init and Prompt in one batch. SDK multipart uploads use type 1; browser resumable uploads use type 3. Other file formats keep their existing transport. Installed-wheel checks verified a Carbon native Chat Read-tool round trip with a 110 KB system prompt, and complete head/middle/tail retrieval from 276,093-byte HTTP inputs on both Carbon and Neon. The larger HTTP checks used the existing fallback and took about 107 seconds; first-content timeouts, canned upstream errors and `1095` can still occur.
 
@@ -126,7 +135,7 @@ Key optional gateway environment variables:
 - `GEMINI_API_UPSTREAM_TIMEOUT=0` (default: no generation deadline; a positive value opts into a model-scaled budget)
 - `GEMINI_API_QUEUE_TIMEOUT=0` (default: wait for an available slot; the bounded queue still rejects excess requests)
 - `GEMINI_API_TEMPORARY_CHAT=1` (default `1` — native Temporary Chat keeps personal memory & history clean; set `0` to retain chats)
-- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon` (default — native non-Task Chat for all three models, with the existing prompt byte cap; native failures return their original error without switching transport. An explicit list overrides the default; excluded models use ordinary SDK Chat with Task mode disabled)
+- `GEMINI_API_PROCESS_SESSION_MODELS=auto,helium,neon,carbon` (default — native non-Task Chat for all four Gemini 4 models, with legacy `hydrogen` mapped to `helium` and the existing prompt byte cap; native failures return their original error without switching transport. An explicit list overrides the default; excluded models use ordinary SDK Chat with Task mode disabled)
 - `GEMINI_API_CONTEXT_FILE_BYTES=96000` (full context above this UTF-8 byte threshold is attached as `message.txt`; `0` disables auto-spill)
 - `GEMINI_API_PS_MAX_PROMPT_BYTES=160000` (native Chat inline budget; auto-spill uses the smaller of this budget, `GEMINI_API_INLINE_MAX_BYTES`, and the context-file threshold; `0` removes this inline eligibility cap)
 
@@ -203,7 +212,7 @@ gemini-mcp-assist
 
 Image creation and editing accept ordered `image_paths`. A follow-up edit can pass `source_operation_id` and an optional `source_artifact_id` to use a verified saved image from an earlier job. The source is attached first in a new chat. The [2026-11-21 matrix](docs/live-model-matrix-2026-11-21.md) verified three models for both workflows, including visual fidelity and saved-artifact lineage; native same-chat editing remains unverified. [Image workflow examples](docs/tools.md#gemini_create_media)
 
-Media defaults to discovered Hydrogen. Web music and video use the native browser composer and ProcessSession workflow, verifying the selected model after entering the prompt and before one send. They require Chrome/Chromium; `GEMINI_WEB_MEDIA_TRANSPORT=sdk` explicitly selects compatibility transport without changing image or paid API routing. Video preserves Web `duration_seconds=10|15` and `aspect_ratio="16:9"|"9:16"` only when the current UI supports them. The App chooses the media generator; route labels do not establish its exact version. [Media routing and evidence](docs/models.md)
+Media defaults to discovered Helium (keeping legacy `hydrogen` alias compatibility). Web music and video use the native browser composer and ProcessSession workflow, verifying the selected model after entering the prompt and before one send. They require Chrome/Chromium; `GEMINI_WEB_MEDIA_TRANSPORT=sdk` explicitly selects compatibility transport without changing image routing. Video preserves Web `duration_seconds=10|15` and `aspect_ratio="16:9"|"9:16"` only when the current UI supports them. The App chooses the media generator; route labels do not establish its exact version. [Media routing and evidence](docs/models.md)
 
 Native video accepts one local `image_path`, uploaded and verified in the composer before Send; missing or changed attachment evidence blocks submission. A separately recorded Carbon test verified a 10.026667-second reference video and primary `background=false` returning local artifacts with completed cleanup. Legacy primary/compact native calls wait on one protected operation; unknown results and failed saves keep the original operation protected. [Media argument and recovery contracts](docs/api-reference.md)
 
@@ -213,13 +222,7 @@ The [19-case cohort report](docs/live-model-matrix-2026-11-22.md) and [separate 
 
 When the user explicitly requests short instrumental music, the controls are `music_duration="short"` and `music_vocals="instrumental"`. Otherwise leave them unset to keep actual webpage defaults. Duration also accepts `standard`; vocals accepts `vocals` or `auto`. Explicit SDK transport rejects these controls before dispatch. The current delivery includes them; actual generation can still be refused or time out. [Music controls](docs/models.md#音乐生成)
 
-To select **Gemini Omni 1.2 Flash** by exact model ID, configure `GEMINI_API_KEY` for a billed Gemini API project and call `gemini_create_media` with these arguments.
-
-```json
-{"kind":"video","prompt":"A macro shot of a raindrop sliding down a leaf","model":"gemini-omni-1.2-flash","duration_seconds":15}
-```
-
-The explicit API route accepts 3–15 whole seconds and an optional JPEG, PNG or WebP reference. It uses the same background handle and returns a verified local MP4. API interaction cleanup runs after verification unless `retain_chat=true`. See [video routing and usage](docs/models.md#视频生成).
+Video generation uses the signed-in Gemini Web Create video path only (`duration_seconds=10|15`, `aspect_ratio="16:9"|"9:16"`, up to 5 reference photos or uploaded video editing/remix). Paid `GEMINI_API_KEY` / official API video routing is disabled and rejected with `INVALID_ARGUMENT`. See [video routing and usage](docs/models.md#视频生成).
 
 Media submission returns its operation handle. Use a positive `wait_seconds` to observe the original operation, or call `gemini_get_operation_result(wait_seconds=30)` later with the same ID.
 
@@ -253,7 +256,7 @@ The table includes workflows available through the default and explicit compatib
 
 | Area | Supported Workflows |
 | --- | --- |
-| Models | Current-account Hydrogen, Neon and Carbon selectors; Flash compatibility default prefers Hydrogen; unavailable legacy models are refused; gated Lite quota fallback |
+| Models | Current-account Auto, Helium (replacing Hydrogen, legacy `hydrogen` alias preserved), Neon and Carbon selectors; Flash compatibility default prefers Helium; unavailable legacy models are refused; gated Lite quota fallback |
 | Chat | One-shot chat, normalized collection of Gemini upstream streams, local sessions, temporary chat, saved Gem usage |
 | Media | Image generation/editing, music and video through MCP with verified local artifacts; inspect artifact type and completion evidence |
 | History | List, scan, search, read, export, delete, and cleanup test artifacts |
@@ -298,6 +301,7 @@ python scripts/package_release.py --outdir dist
 - [Opt-in live compatibility canary](docs/live-canary.md)
 - [Launch kit](docs/launch-kit.md)
 - [Changelog](CHANGELOG.md) ([detailed validation log](docs/changelog.md) · [release tag archive](docs/version-history.md))
+- [Ecosystem Roadmap](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
 
 ## Verification
 
@@ -348,3 +352,5 @@ Detailed guides are available in [docs/faq.md](docs/faq.md), [docs/quickstart.md
 Cookie recovery: run `gemini-web-cli refresh-cookies`. If browser database access is denied, an authorized browser integration can pipe scoped Gemini Cookie JSON directly into `gemini-web-cli refresh-cookies --stdin`. Credentials are verified against the same account before atomic publication; failures preserve the previous cache. Never put credentials in arguments, logs or ordinary temporary files. `/health` reports `chat_only: true` and `automatic_transport_fallback: false`.
 
 Accepted Chat turns without file attachments can recover one failed WebChannel session after HTTP 400 using the original request UUID and conversation. Account or reply identity changes refuse recovery. Attachment turns retain their uncertain outcome because attachment recovery has not been verified. This does not remove upstream model errors or guarantee short response times.
+
+<!-- mcp-name: io.github.luckycat133/gemini-web-mcp -->

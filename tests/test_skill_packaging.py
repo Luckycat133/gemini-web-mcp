@@ -143,27 +143,37 @@ def test_compact_tool_reference_lists_exactly_the_registered_tools() -> None:
         "## Tool group selection", 1
     )[0]
     documented = set(re.findall(r"^\| `(\w+)` \|", compact_section, re.MULTILINE))
-    module = ast.parse((PROJECT_ROOT / "src" / "skill_server.py").read_text(encoding="utf-8"))
-    registered = {
-        node.name
-        for node in module.body
-        if isinstance(node, ast.AsyncFunctionDef)
-        and any(
-            (
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Attribute)
-                and decorator.func.attr == "tool"
-                and isinstance(decorator.func.value, ast.Name)
-                and decorator.func.value.id == "mcp"
+    registered: set[str] = set()
+    for rel_path in (
+        "skill_server.py",
+        "skill_server_handlers.py",
+        "skill_server_account.py",
+        "skill_server_media.py",
+    ):
+        candidate = PROJECT_ROOT / "src" / rel_path
+        if not candidate.exists():
+            continue
+        module = ast.parse(candidate.read_text(encoding="utf-8"))
+        registered.update(
+            node.name
+            for node in module.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and any(
+                (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr == "tool"
+                    and isinstance(decorator.func.value, ast.Name)
+                    and decorator.func.value.id == "mcp"
+                )
+                or (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Name)
+                    and decorator.func.id == "_tool_if"
+                )
+                for decorator in node.decorator_list
             )
-            or (
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Name)
-                and decorator.func.id == "_tool_if"
-            )
-            for decorator in node.decorator_list
         )
-    }
 
     assert documented == registered
 

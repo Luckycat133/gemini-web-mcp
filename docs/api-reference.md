@@ -14,7 +14,7 @@ dated Gemini Web observations are documented separately in the
 | Tool | Current business contract |
 | --- | --- |
 | Function `gemini_ask` | Ordinary/current-web questions, mixed inputs, session turns or Notebook Chat with `execution_mode="chat"` |
-| Function `gemini_run_task` | Explicit background Task with `execution_mode="task"`, default Flash compatibility alias (preferring discovered Hydrogen) and optional Notebook sources |
+| Function `gemini_run_task` | Explicit background Task with `execution_mode="task"`, default Flash compatibility alias (preferring discovered Helium, legacy `hydrogen` alias preserved) and optional Notebook sources |
 | Function `gemini_research` | Deep Research submission and persistent handle for the report |
 | Function `gemini_create_media` | Background image generation, image edit, video or music via `kind` |
 | Function `gemini_get_operation_status` | Read-only status of the original persistent operation |
@@ -26,9 +26,9 @@ dated Gemini Web observations are documented separately in the
 | Account `gemini_manage_notebook` | Native Notebook and text-source create/read/delete with independent metadata verification; Notebook deletion includes its conversations |
 | Account `gemini_tasks` | Read-only Task list, get and bounded progress |
 
-`gemini_ask` keeps the `flash` compatibility default and standard thinking for new requests, preferring discovered Hydrogen. Explicit `neon`, `hydrogen` and `carbon` select exact current-account models; unavailable legacy Argon/Pro selections are refused rather than replaced. Its attachment, Notebook and session paths are mutually exclusive. For attachments, pass up to 16 typed `inputs` with caller-owned `id` values. For background Notebook Chat, pass `notebook_ids` and optionally `operation_id`. For a local multi-turn session, send a first prompt with `start_session=true`, then pass its `session_id` to inherit the model and thinking level. Read back an unverified turn with just `session_id` and `recover_only=true`. The ordinary path returns inline.
+`gemini_ask` keeps the `flash` compatibility default and standard thinking for new requests, preferring discovered Helium (keeping legacy `hydrogen` alias compatibility). Explicit `helium` (or legacy `hydrogen`), `neon` and `carbon` select exact current-account models; unavailable legacy Argon/Pro selections are refused rather than replaced. Its attachment, Notebook and session paths are mutually exclusive. For attachments, pass up to 16 typed `inputs` with caller-owned `id` values. For background Notebook Chat, pass `notebook_ids` and optionally `operation_id`. For a local multi-turn session, send a first prompt with `start_session=true`, then pass its `session_id` to inherit the model and thinking level. Read back an unverified turn with just `session_id` and `recover_only=true`. The ordinary path returns inline.
 
-`gemini_create_media` starts a background job and returns its handle immediately by default. `gemini_get_operation_result` can observe that operation for `wait_seconds=0..300`. Omitted media `model` selects discovered Hydrogen. Explicit available chat-model choices are preserved. Image requests accept these reference controls.
+`gemini_create_media` starts a background job and returns its handle immediately by default. `gemini_get_operation_result` can observe that operation for `wait_seconds=0..300`. Omitted media `model` selects discovered Helium (legacy `hydrogen` alias compatible). Explicit available chat-model choices are preserved. Image requests accept these reference controls.
 
 | Argument | Contract |
 | --- | --- |
@@ -118,7 +118,7 @@ Common chat parameters:
 
 | Parameter | Type | Notes |
 |-----------|------|-------|
-| `model` | `str` | `flash` (default, preferring discovered Hydrogen), `hydrogen`, `neon`, `carbon`, or exact discovered names. Legacy `argon`/`pro` require their own family to remain available; they are never mapped to Neon. `flash-lite` requires fresh same-account basic Flash quota exhaustion evidence. |
+| `model` | `str` | `flash` (default, preferring discovered Helium), `helium` (legacy `hydrogen` alias preserved), `neon`, `carbon`, or exact discovered names. Legacy `argon`/`pro` require their own family to remain available; they are never mapped to Neon. `flash-lite` requires fresh same-account basic Flash quota exhaustion evidence. |
 | `thinking_level` | `str` | `low`, `medium` or `high`; `standard`/`extended` remain low/high aliases. Lite ignores caller strength and reports `thinking_selectable=false` |
 | `learning_mode` | `str` | Optional guided-learning companion: `interactive_quiz`/`quiz`, `flashcards`, `practice_test`, `study_guide`/`exam_prep` |
 | `image_paths` | `list[str]` | Optional local image attachments |
@@ -151,20 +151,18 @@ Current Gemini Web media routing:
 
 | Request | Route and evidence |
 |---------|-------------------|
-| `media_type=image` | Web image route; omitted model prefers Hydrogen and explicit available selectors are preserved. A static label cannot identify Nano Banana version |
+| `media_type=image` | Web image route; omitted model prefers Helium (legacy `hydrogen` alias compatible) and explicit available selectors are preserved. A static label cannot identify Nano Banana version |
 | `media_type=music` | Web music route; exact generator version is unverified unless upstream identifies it |
-| `media_type=video`, omitted model | Gemini Apps Create video mode with discovered Hydrogen; `duration_seconds=10|15`, `aspect_ratio="16:9"|"9:16"` |
-| Video with `model=gemini-omni-1.2-flash` | Exact Gemini API model via `GEMINI_API_KEY`, with optional `duration_seconds` (integer 3–15, provider default 10) |
+| `media_type=video`, omitted model | Gemini Apps Create video mode with discovered Helium (legacy `hydrogen` alias compatible); `duration_seconds=10|15`, `aspect_ratio="16:9"|"9:16"` |
 
 The chat selector does not identify the image generator. An explicit available
 selector is preserved. The Pro image redo control is a separate post-generation
-Gemini Web UI action. The API route is used only for the explicit API model ID.
+Gemini Web UI action. Paid official Developer API routing (`GEMINI_API_KEY` /
+`gemini-omni-1.2-flash`) is disabled and rejected with `INVALID_ARGUMENT`.
 The signed-in 2026-09-26 live check produced images and music through MCP, while
 generic MCP video returned `ARTIFACT_NOT_RETURNED`. The current Web route uses
-the dedicated Create video transport. The exact API model requires a billed API
-project and runs in the background. It stores the original interaction ID for
-recovery and independently verifies deletion after saving the MP4, unless
-`retain_chat=true`. A preview or response text cannot prove a video exists.
+the dedicated Create video transport. A preview or response text cannot prove a
+video exists.
 
 ### File And URL
 

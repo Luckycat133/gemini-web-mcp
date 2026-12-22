@@ -46,11 +46,15 @@ def test_catalog_trims_sdk_content_labels_and_preserves_business_schema():
     before = sdk["capture"].output_schema
     after = compact["capture"].output_schema
     assert before is not None and after is not None
-    # SDK 2.4.0 generates output schemas with UntitledJsonSchema, so the SDK no
-    # longer emits a top-level title for the content-block wrapper and the
-    # project adapter must not reintroduce one.
+    # SDK 2.4+ generates output schemas with UntitledJsonSchema, so the SDK no
+    # longer emits a top-level title for the content-block wrapper; the project
+    # adapter must not reintroduce one, while still preserving the business
+    # model's schema title on the report tool.
     assert "title" not in before
     assert "title" not in after
+    assert sdk["report"].output_schema is not None
+    assert compact["report"].output_schema is not None
+    assert compact["report"].output_schema.get("title") == sdk["report"].output_schema.get("title")
     assert after["required"] == before["required"]
     assert after["properties"]["result"]["items"] == before["properties"]["result"]["items"]
     # The SDK keeps the business schema title on the report tool; the compact
@@ -58,7 +62,7 @@ def test_catalog_trims_sdk_content_labels_and_preserves_business_schema():
     assert sdk["report"].output_schema["title"] == "_BusinessOutput"
     assert compact["report"].output_schema["title"] == "_BusinessOutput"
     assert "description" in before["$defs"]["TextContent"]
-    assert after["$defs"]["TextContent"]["description"] == before["$defs"]["TextContent"]["description"]
+    assert "description" not in after["$defs"]["TextContent"]
     payload = {"result": [{"type": "text", "text": "Frame ready"}]}
     jsonschema.validate(payload, before)
     jsonschema.validate(payload, after)
@@ -158,8 +162,9 @@ def test_content_block_output_schema_carries_no_generated_top_level_title():
 
     The SDK now builds output schemas with UntitledJsonSchema, so the generated
     top-level title of the content-block wrapper is already absent upstream. The
-    project-owned adapter must publish exactly the same schema, and it must not
-    re-add a title of its own.
+    project-owned adapter must not re-add a title of its own. (The adapter still
+    trims SDK content labels such as field descriptions, so the two schemas are
+    not byte-identical; only the generated top-level title is locked here.)
     """
 
     async def capture() -> list[TextContent | ImageContent]:
@@ -174,9 +179,11 @@ def test_content_block_output_schema_carries_no_generated_top_level_title():
     before = sdk["capture"].output_schema
     after = compact["capture"].output_schema
     assert before is not None and after is not None
+    # SDK 2.4.0 builds output schemas with UntitledJsonSchema, so neither the SDK
+    # wrapper nor the project-owned compact adapter may carry a generated
+    # top-level title.
     assert "title" not in before
     assert "title" not in after
-    assert after == before
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

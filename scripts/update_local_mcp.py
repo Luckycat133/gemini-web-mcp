@@ -7,11 +7,14 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -129,22 +132,108 @@ def prune_old_releases(releases: Path, *, current: Path, keep: int = 3) -> list[
     return removed
 
 
+_LAUNCHCTL_PROGRAM_RE = re.compile(r"^\s*program\s*=\s*(.+?)\s*$", re.MULTILINE)
+_LAUNCHCTL_ARGUMENTS_RE = re.compile(r"^\s*arguments\s*=\s*\{\n(.*?)^\s*\}", re.MULTILINE | re.DOTALL)
+
+
+def _parse_launchctl_program(output: str) -> str | None:
+    """Extract the loaded `program = ...` path from `launchctl print` output."""
+    match = _LAUNCHCTL_PROGRAM_RE.search(output)
+    if not match:
+        return None
+    program = match.group(1).strip()
+    return program or None
+
+
+def _parse_launchctl_arguments(output: str) -> list[str] | None:
+    """Extract the loaded `arguments = { ... }` array from `launchctl print` output."""
+    match = _LAUNCHCTL_ARGUMENTS_RE.search(output)
+    if not match:
+        return None
+    return [line.strip() for line in match.group(1).splitlines() if line.strip()]
+
+
+def _plist_expected_spec(plist_path: Path) -> tuple[str | None, list[str] | None]:
+    """Read expected (program, program_arguments) from a LaunchAgent plist on disk."""
+    try:
+        data = plistlib.loads(plist_path.read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    raw_args = data.get("ProgramArguments")
+    program_args = (
+        [item for item in raw_args if isinstance(item, str)]
+        if isinstance(raw_args, list) and raw_args and all(isinstance(item, str) for item in raw_args)
+        else None
+    )
+    raw_program = data.get("Program")
+    if isinstance(raw_program, str) and raw_program.strip():
+        program = raw_program.strip()
+    elif program_args and program_args[0].strip():
+        program = program_args[0].strip()
+    else:
+        program = None
+    return program, program_args
+
+
+def _reload_launch_agent(
+    uid: int,
+    label: str,
+    *,
+    launch_agents_dir: Path | None = None,
+    kickstart_if_in_sync: bool = True,
+) -> bool:
+    """Reload a loaded LaunchAgent, using bootout+bootstrap when disk plist drifted from launchd."""
+    domain = f"gui/{uid}"
+    target = f"{domain}/{label}"
+    check = subprocess.run(["launchctl", "print", target], capture_output=True, text=True)
+    if check.returncode != 0:
+        return False
+
+    plist_path = (launch_agents_dir or (Path.home() / "Library/LaunchAgents")) / f"{label}.plist"
+    loaded_program = _parse_launchctl_program(check.stdout or "")
+    loaded_args = _parse_launchctl_arguments(check.stdout or "")
+    expected_program, expected_args = _plist_expected_spec(plist_path) if plist_path.is_file() else (None, None)
+
+    program_drifted = bool(expected_program and loaded_program != expected_program)
+    args_drifted = bool(expected_args is not None and loaded_args is not None and loaded_args != expected_args)
+    if plist_path.is_file() and (program_drifted or args_drifted):
+        subprocess.run(["launchctl", "bootout", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        boot = subprocess.run(
+            ["launchctl", "bootstrap", domain, str(plist_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if boot.returncode != 0:
+            time.sleep(0.3)
+            boot = subprocess.run(
+                ["launchctl", "bootstrap", domain, str(plist_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        return boot.returncode == 0
+
+    if not kickstart_if_in_sync:
+        return True
+    kick = subprocess.run(
+        ["launchctl", "kickstart", "-k", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    return kick.returncode == 0
+
+
 def _restart_gateway_if_loaded() -> bool:
-    """Kickstart loaded macOS user LaunchAgents so they pick up the new release."""
+    """Restart loaded macOS user LaunchAgents, re-bootstrapping any whose plist drifted on disk."""
     if sys.platform != "darwin":
         return False
     uid = os.getuid()
     gateway_restarted = False
     for label in ("com.gemini-web-mcp.gateway", "com.gemini-auto-approver.watch"):
-        target = f"gui/{uid}/{label}"
-        check = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if check.returncode != 0:
-            continue
-        kick = subprocess.run(
-            ["launchctl", "kickstart", "-k", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        ok = _reload_launch_agent(uid, label, kickstart_if_in_sync=True)
         if label == "com.gemini-web-mcp.gateway":
-            gateway_restarted = kick.returncode == 0
+            gateway_restarted = ok
+    # Re-bootstrap one-shot cookie-refresh helper ONLY if its plist drifted (never spuriously kickstart it).
+    _reload_launch_agent(uid, "com.gemini-web-mcp.cookie-refresh", kickstart_if_in_sync=False)
     return gateway_restarted
 
 

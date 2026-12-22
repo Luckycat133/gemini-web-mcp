@@ -1,11 +1,35 @@
 # Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
 startCommand:
   type: stdio
-configSchema:
-  type: object
-  properties: {}
-commandFunction: |-
-  (config) => ({
-    command: "python",
-    args: ["-m", "src.server"]
-  })
+  configSchema:
+    type: object
+    properties:
+      geminiPsid:
+        type: string
+        description: Optional __Secure-1PSID cookie from gemini.google.com (leave empty to auto-read local browser cookies).
+      geminiPsidts:
+        type: string
+        description: Optional matching __Secure-1PSIDTS cookie for session stability.
+      geminiPsidcc:
+        type: string
+        description: Optional __Secure-1PSIDCC cookie forwarded when configured.
+      geminiProxy:
+        type: string
+        description: Optional HTTP or HTTPS proxy URL for Gemini Web requests.
+      geminiTools:
+        type: string
+        description: Optional tool profile override (for example function-full or account-full).
+  commandFunction: |-
+    (config) => {
+      const env = { GEMINI_AUTO_REFRESH: "false" };
+      if (config.geminiPsid) env.GEMINI_PSID = config.geminiPsid;
+      if (config.geminiPsidts) env.GEMINI_PSIDTS = config.geminiPsidts;
+      if (config.geminiPsidcc) env.GEMINI_PSIDCC = config.geminiPsidcc;
+      if (config.geminiProxy) env.GEMINI_PROXY = config.geminiProxy;
+      if (config.geminiTools) env.GEMINI_TOOLS = config.geminiTools;
+      return {
+        command: "uvx",
+        args: ["--from", "git+https://github.com/Luckycat133/gemini-web-mcp@main", "gemini-web-mcp"],
+        env
+      };
+    }

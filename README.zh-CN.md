@@ -2,13 +2,14 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP Server (0.25.36)</h1>
+<h1 align="center">Gemini Web MCP Server (0.25.39)</h1>
 
 <p align="center">
   <a href="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Luckycat133/gemini-web-mcp/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/Luckycat133/gemini-web-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Luckycat133/gemini-web-mcp?color=1F8A70"></a>
   <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/main/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp"><img alt="Glama MCP Server" src="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp/badges/score.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
 </p>
 
@@ -16,7 +17,10 @@
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
-> ⚠️ 免责声明: 本项目仅供技术研究与教育用途。使用逆向工程方式访问 Gemini Web 可能违反 Google 服务条款，并存在账户被限制的风险。
+> **想要原生 macOS 图形界面？** 试试 **[Gemini Web Studio](https://github.com/Luckycat133/gemini-web-app)**（[下载最新 DMG/ZIP](https://github.com/Luckycat133/gemini-web-app/releases/latest)）——原生 macOS 14+ SwiftUI 桌面端与菜单栏控制中心，一键安装管理 `api`/`mcp`/`approve`、实时监控 Gemini 4（`Auto`/`Helium`/`Neon`/`Carbon`）并发队列、高可读日志与一键刷新 Cookie。
+
+> [!NOTE]
+> **非官方本地研究工具：** 与 Google 无关，基于逆向工程的 Gemini Web 行为实现，可能违反 Google 服务条款并存在账号受限风险（生产或合规场景请使用官方 Gemini / Vertex AI API）。全程 100% 本地运行（`127.0.0.1`）、零遥测，会话 Cookie 与请求数据仅保留在本机。
 
 基于 Gemini Web 网页版逆向工程的 MCP 服务器，支持 Claude Desktop、VS Code 等任何 MCP/Skills 兼容的 AI 应用，现已完整支持 **Nano Banana 3**（`1K`/`2K`、5 画幅、GIF、多图参考编辑）、**Gemini Omni** 视频（`10s`/`15s`、最多 5 张参考图、上传视频编辑/混剪、Video GIF）与 **Lyria 3.5** 音乐（含 Photo-to-Music）。
 
@@ -38,11 +42,11 @@
 
 ## ✨ 主要功能
 
-HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Hydrogen Chat 仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
+HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK 生成共用串行通道，避免其他请求关闭 SDK 连接时中断上传；不带附件的 Helium Chat（兼容旧 `hydrogen` 别名）仍可并发。 排队和生成中的轮次会保护远端对话及串行锁，避免被闲置清理删除；结果未核实的原任务继续保留。
 
-当前源码版本为 `0.25.36`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
+当前源码版本为 `0.25.39`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
-统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Hydrogen`、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
+统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Auto`、`Helium`（兼容旧 `hydrogen` 别名）、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
 
 `ask-gemini` 支持纯文本、多模态 `inputs`（图片/文件/URL/文本）及基于 Notebook 来源的聊天；`run-task` 启动后台 Task（默认自动批准交互式确认卡片）。长耗时工具均支持通过 MCP `notifications/progress` 上报等待进度，并在等待超时后返回可恢复的 `operation_id`，通过 `get-operation` 无重复重发地查询状态与完整产物。`check-quota` 直接调用 `GET_USAGE_INFO` 返回 5 小时与每周额度剩余/总量、百分比与重置时间。
 
@@ -53,8 +57,8 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 默认 `gemini-web-cli` 提供历史、Notebook、Task、额度与清理等本地管理能力；兼容旧目录可通过 `GEMINI_TOOLS=... python -m src.server` 显式启动。详见 [Notebook、聊天与 Task 工作流](docs/notebook-task-workflows.md)和[网页版功能实测矩阵](docs/web-feature-coverage.md)。
 
 ### 🤖 模型支持
-- **flash** / **fast** → 兼容默认，优先当前账号发现的 Hydrogen
-- **hydrogen** / **neon** / **carbon** → 精确匹配当前账号注册表并校验套餐
+- **flash** / **fast** → 兼容默认，优先当前账号发现的 Helium（`氦`，保留旧 `hydrogen` / `氢` 别名兼容）
+- **helium** / **neon** / **carbon**（含旧 `hydrogen` → `helium` 别名）→ 精确匹配当前账号注册表并校验套餐
 - **auto** / **自动** → 当前账号的自动 Chat 选择，不用于 Task 或媒体
 - 旧 **pro** / **argon** 只有账号仍返回对应家族时才可用，不静默替换为 Neon
 - **flash-lite** → 受运行时额度证据门控的兼容候选
@@ -64,13 +68,13 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 - `learning_mode` 可触发网页 `学习辅导` companion：互动测验、抽认卡、模拟测试、备考/学习指南
 
 ### 🎨 媒体生成
-- **图像**: 默认发现的 Hydrogen，保留显式可用聊天模型选择；图像生成器版本只依据实际上游证据，Pro redo 是后续网页操作
-- **视频** `gemini_generate_video` 默认用发现的 Hydrogen 进入原生网页 composer／ProcessSession（Gemini Omni），填写提示后核验模型再发送一次。保留 10／15 秒与横／竖参数，当前网页无法提供时拒绝。完成以可验证的视频文件为准
+- **图像**: 默认发现的 Helium（兼容旧 `hydrogen` 别名），保留显式可用聊天模型选择；图像生成器版本只依据实际上游证据，Pro redo 是后续网页操作
+- **视频** `gemini_generate_video` 默认用发现的 Helium（兼容旧 `hydrogen` 别名）进入原生网页 composer／ProcessSession（Gemini Omni），填写提示后核验模型再发送一次。保留 10／15 秒与横／竖参数，当前网页无法提供时拒绝。完成以可验证的视频文件为准
 - **音乐**: 同样默认使用原生浏览器路线，产物可为带已验证音轨的 MP4，不保证 MP3。生成器版本以实际返回证据为准，不把单次成功外推为所有模型、时长和账号均可用
 
 只有本地产物经校验保存，或已确认上游明确拒绝后，才会自动清理媒体会话。读回重试用尽时，可用原来的 `operation_id` 继续获取结果。
 
-原生音乐／视频需要 Chrome／Chromium；显式 `GEMINI_WEB_MEDIA_TRANSPORT=sdk` 保留 SDK 兼容路线，图片和付费 API 不受影响。授权安装版MCP测试已保存可用的Hydrogen／Neon视频与音乐，包括明确选择Low／Short／Instrumental的Neon音乐，并有独立文件QA和清理证据；其他请求仍有拒绝、乐谱或提交前错误，不外推全部模型、选项与提示均成功。恢复结果保留原操作及生成身份，逐包证据和限制见[当前诊断](docs/live-media-diagnosis-2026-11-22.md)。
+原生音乐／视频需要 Chrome／Chromium；显式 `GEMINI_WEB_MEDIA_TRANSPORT=sdk` 保留 SDK 兼容路线，图片不受影响。授权安装版MCP测试已保存可用的Hydrogen／Neon视频与音乐，包括明确选择Low／Short／Instrumental的Neon音乐，并有独立文件QA和清理证据；其他请求仍有拒绝、乐谱或提交前错误，不外推全部模型、选项与提示均成功。恢复结果保留原操作及生成身份，逐包证据和限制见[当前诊断](docs/live-media-diagnosis-2026-11-22.md)。
 
 原生网页视频可传一张本地 `image_path`，Send 前必须上传并核验同一参考图预览；附件缺失、变化或无法核验就拒绝发送。独立记录的Carbon补测已保存 10.026667 秒参考视频，主入口 `background=false` 首次返回 local 且清理完成。兼容主入口／compact 原生调用复用受保护操作，超时返回原句柄；结果未知或保存失败不清理远端。[参数与恢复合同](docs/api-reference.md)
 
@@ -98,11 +102,14 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 - Cookie 浏览器自动获取；macOS Keychain 等待有超时上限，不会无限挂起
 - 智能错误处理
 
-### 📦 Skill 分发
-- 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）
-- 专注 assistance skill：`.agents/skills/gemini-assist`（第二意见、有据搜索、图像/混合输入理解、异步 Deep Research，入口 `gemini-mcp-assist`）
-- 仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
-- 当前仓库源码运行时 Skill 版本为 `0.25.30`（尚未发布）。ClawHub 提供的版本以其列表为准，可用 `clawhub install gemini-web-mcp` 安装。
+### 📦 Skill 与插件分发
+- **Claude Code 插件市场**（一键同时装好 MCP 服务 + 运行时 Skill）：
+  ```bash
+  /plugin install gemini-web-mcp --marketplace Luckycat133/gemini-web-mcp
+  ```
+- **ClawHub**：`clawhub install gemini-web-mcp`（完整兼容路由）与 `clawhub install gemini-assist`（轻量问答/搜索/看图/深度研究）
+- **`skills.sh` 跨端安装**：`npx --yes skills add Luckycat133/gemini-web-mcp --skill gemini-web-mcp`
+- 运行时 skill：`.agents/skills/gemini-web-mcp`（兼容路由）；专注 assistance skill：`.agents/skills/gemini-assist`；仓库开发 skill：`.agents/skills/gemini-web-mcp-development`
 - `.agents/skills` 是唯一仓库来源，避免同时扫描 `.agents` 与 `.codex` 的客户端重复发现同名 skill
 - 各 skill 都可直接从 GitHub 安装，并在 CI 中验证
 - Tag release 工作流构建 standalone skill zip（`gemini-web-mcp` 与 `gemini-assist`）、wheel 和源码包
@@ -135,9 +142,9 @@ claude
 
 - 接口地址（Base URL）：`http://127.0.0.1:18090/v1`
 - API Key：任意非空字符串（若配置了 `GEMINI_GATEWAY_API_KEY` 则填对应密钥）
-- 可用模型：`gemini-4-hydrogen`（快速纯 Chat）、`gemini-4-neon`（Pro 编程与推理）、`gemini-4-carbon`（深度思考）
+- 可用模型：`gemini-4-auto`（自动路由）、`gemini-4-helium`（快速纯 Chat，保留旧 `gemini-4-hydrogen` / `hydrogen` 别名兼容）、`gemini-4-neon`（Pro 编程与推理）、`gemini-4-carbon`（深度思考）
 
-HTTP 网关会等待客户端完整初始化，并在选择传输通道前获取当前客户端，避免失效连接导致 Hydrogen 被错误的冷却检查拒绝。
+HTTP 网关会等待客户端完整初始化，并在选择传输通道前获取当前客户端，避免失效连接导致 Helium 被错误的冷却检查拒绝。
 
 HTTP 超长上下文完整写入 `message.txt`，重试保留全文，移除了 Neon/Carbon 的截断逻辑。原生文本附件将同一引用和 UUID 绑定到 Init 与 Prompt 并在一次批量请求中提交，校验账号及客户端会话。SDK multipart 上传使用类型 1，网页 resumable 上传使用类型 3；其他格式保留原有通道。正式安装包已验证 Carbon 原生 Chat 在 110 KB 系统提示下完成 Read 工具往返，以及 Carbon、Neon 均从 276,093 字节 HTTP 输入中读全头、中、尾标记。较大输入测试使用了原有备用通道，耗时约 107 秒；首字超时、上游错误答复和 `1095` 仍可能发生。
 
@@ -147,7 +154,7 @@ HTTP 默认不按本地时间截止中断生成或排队；读流重连继续观
 - `GEMINI_API_UPSTREAM_TIMEOUT=0`（默认无生成期限；正值可显式设置按模型调整的预算）
 - `GEMINI_API_QUEUE_TIMEOUT=0`（默认等待空闲名额；队列数量仍有上限，超量请求仍拒绝）
 - `GEMINI_API_TEMPORARY_CHAT=1`（默认 `1`，原生临时对话，不污染个人历史与记忆；设 `0` 可保留记录）
-- `GEMINI_API_PROCESS_SESSION_MODELS=hydrogen,neon,carbon`（默认三个模型均优先走原生纯 Chat `/v1/processSession`，保留提示字节上限，原生失败不切换通道；显式列表覆盖默认值，未列入的模型走关闭 Task 模式的普通 SDK Chat）
+- `GEMINI_API_PROCESS_SESSION_MODELS=auto,helium,neon,carbon`（默认四个模型均优先走原生纯 Chat `/v1/processSession`，旧 `hydrogen` 自动映射为 `helium`，保留提示字节上限，原生失败不切换通道；显式列表覆盖默认值，未列入的模型走关闭 Task 模式的普通 SDK Chat）
 - `GEMINI_API_CONTEXT_FILE_BYTES=96000`（完整上下文超过该 UTF-8 字节阈值时转为 `message.txt` 附件；`0` 关闭自动附件化）
 - `GEMINI_API_PS_MAX_PROMPT_BYTES=160000`（原生 Chat 行内预算；自动附件化取此预算、`GEMINI_API_INLINE_MAX_BYTES` 和附件化阈值中的较小值；`0` 取消该行内资格上限）
 
@@ -378,7 +385,7 @@ Gemini Web `学习辅导` 输入模式。
 
 默认功能面使用 `gemini_create_media`，通过 `kind` 选择图片、编辑、视频或音乐。图片可用 `image_paths` 按顺序传入参考图。后续编辑可通过 `source_operation_id` 和可选的 `source_artifact_id` 取用已验证的本地源图，再返回新操作句柄。多参考图和续编已有离线验证；2026-11-21 的双参考图实测返回 2048×2048 JPEG，画面符合两张合成参考。续编效果仍需单独验收。[图像工作流示例](docs/tools.md#gemini_create_media)
 
-`gemini_generate_media` 和 `gemini_generate_music` 保留在对应兼容目录。视频默认使用发现的 Hydrogen 和网页创建视频路径，可传 10／15 秒及横／竖画幅；只有显式 API 模型使用单独计费的 API。精确后端信息以响应证据为准。[媒体路由](docs/models.md#视频生成)
+`gemini_generate_media` 和 `gemini_generate_music` 保留在对应兼容目录。视频默认使用发现的 Helium（兼容旧 `hydrogen` 别名）和网页创建视频路径，可传 10／15 秒及横／竖画幅。精确后端信息以响应证据为准。[媒体路由](docs/models.md#视频生成)
 
 ### 文件和 URL
 - `gemini_upload_file`: 上传并分析本地文件
@@ -580,7 +587,12 @@ mcp dev src/server.py
 
 ---
 
-## 📄 许可证
+## 📄 许可证与社区
+
+- **生态路线图：** [ROADMAP.md](https://github.com/Luckycat133/gemini-web-app/blob/main/ROADMAP.md)
+- **参与贡献：** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **安全与隐私：** [SECURITY.md](SECURITY.md)
+- **社区讨论与问答：** [Gemini Web Ecosystem Discussions](https://github.com/Luckycat133/gemini-web-app/discussions)
 
 MCP 服务器源码与仓库开发 skill 使用 [AGPL-3.0-only](LICENSE)。ClawHub 上的运行 skill 包使用 MIT-0。
 

@@ -6,6 +6,31 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.39] - 2026-12-20
+
+### Added
+- **Multi-Channel Distribution Manifests**: Added Claude Code Plugin Marketplace manifests (`.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, `.claude-plugin/icon.png`, `.mcp.json`), Official MCP Registry `server.json`, updated `smithery.yaml`, and automated version-consistency checks in `scripts/release_metadata.py`.
+
+### Fixed
+- **Deep Research DOM & Terminal-State Handling**: Synced `src/data/native_research_browser.js` with Gemini Web's updated composer/plan DOM (Chinese/English model aliases and dedicated immersive progress detection so Chrome confirms `"Start research"` cleanly) and preserved `timed_out`/`cancelled` terminal states when `upstream_chat_id` is absent.
+- **Uncollected One-Shot Task Cleanup**: Released `cleanup_protected` after 24h for uncollected expired `retain_chat=False` `gemini_run_task` operations while preserving scheduled and retained chats.
+- **ClawHub Skill Security Hygiene**: Clarified explicit user authorization for browser cookie refresh, manual confirmation controls (`GEMINI_TASK_AUTO_APPROVE=false`), pinned release tag guidance, and safe prompt-clarity wording in `.agents/skills/gemini-web-mcp`.
+
+## [0.25.38] - 2026-12-20
+
+### Fixed
+- **MCP SDK 2.4.0 Compatibility**: Updated `_compact_content_output` title-insensitive `$defs` matching and regenerated `tests/fixtures/mcp_v2_tool_contract.json` for `mcp>=2.4.0`.
+- **Compact `skill_server` Reload Isolation & Mypy Cleanliness**: Bound `owner_mod` across all exported handlers/helpers/`PromptManager`/`_chat_service`, fixed all 49 `mypy src scripts` errors, and removed stale pre-split `uv.lock` (clearing 43 Dependabot alerts on `pillow==12.3.0`).
+
+### Changed
+- **Modular Splitting**: Split `src/skill_server_handlers.py` into `skill_server_account.py`, `skill_server_media.py`, and `skill_server_handlers.py`, and extracted `src/tools/research_artifacts.py` from `src/tools/research.py`.
+
+## [0.25.37] - 2026-12-19
+
+### Changed
+- Adapt MCP surfaces, default model routing, v2 tool contract, runtime Skills, and documentation to **Gemini 4 Helium** (`56fdd199312815e2`, replacing Hydrogen on 2026-12-19) while preserving legacy `hydrogen` / `gemini-4-hydrogen` / `氢` alias compatibility and Web-only media documentation.
+- Align `gemini-web-core>=0.1.22,<0.2` across `pyproject.toml`, `scripts/dependency_contract.py`, and `compatibility/upstream-matrix.json` (`fixture_verified: "0.1.22"`).
+
 ## [0.25.36] - 2026-12-18
 
 ### Added

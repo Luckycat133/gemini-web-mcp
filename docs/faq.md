@@ -39,7 +39,7 @@
 通过 MCP 保存图片、音乐和视频产物；视频专用模式已在授权本地测试中返回 MP4。账号和上游可用性仍可能变化。
 
 ### Q: 音乐生成选哪个模型？
-**A:** 省略媒体 `model` 时选择当前账号发现的 Hydrogen。聊天模型不等于音乐生成器版本，不能据 Pro／Neon 名称判断曲长或后端。上游没有明确版本时 `observed_backend` 留空，以实际音频和曲长为准。
+**A:** 省略媒体 `model` 时选择当前账号发现的 Helium（兼容旧 `hydrogen` 别名）。聊天模型不等于音乐生成器版本，不能据 Pro／Neon 名称判断曲长或后端。上游没有明确版本时 `observed_backend` 留空，以实际音频和曲长为准。
 `extended` 思考等级不等于音乐版本。
 
 ### Q: 图像生成时 `pro` 为什么没有直接换模型？
@@ -47,7 +47,7 @@
 
 ### Q: 视频怎么生成？
 **A:** 调用 `gemini_create_media(kind="video", prompt=...)`，默认使用 Gemini Apps「创建视频」模式。
-网页路径支持 10／15 秒和横／竖画幅。需要使用独立 API 模型 ID 及 3–15 秒参数时，明确选择 `gemini-omni-1.2-flash` 并配置付费项目的 `GEMINI_API_KEY`。普通网页调用不会自动切换 API。
+网页路径支持 10／15 秒（带参考图时仅 10 秒）和横／竖画幅；本项目严格走逆向 Gemini Web 路由，不再支持付费 Developer API（`GEMINI_API_KEY` / `gemini-omni-1.2-flash`）。
 拿到任务句柄后，用原句柄取回已验证的 MP4。见[视频生成参数](tools.md#gemini_generate_video)。
 
 ---

@@ -7,37 +7,37 @@
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "ceb5e7949c42cd94fd3a7a77422e0d8485872608b1464fa3ecea8573aa4dbe03",
         "name": "gemini_delete_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "7c82b6e98626cf6a4e46e4faf94f0a47e8b83fe6706d0ef3ac484ecb455d0d90",
         "name": "gemini_history",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "b64bb7d5b91ec5572b090e5e99eeba56b630ddabff1c53dd7e827230ec6ccb0f",
         "name": "gemini_manage_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "2015bf00e4f9c6dfa1ed8a69f3d13131591e8373768b6d165f91f7c697364e77",
         "name": "gemini_manage_notebook",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "7bcb04f69e0c5f8ac5cb641ae0f291bd5424ce38466598df002f1a4c7662cde1",
         "name": "gemini_notebooks",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "a3b10b5e44631120a7e06762ca7032e5a8a5044111cf68344e96c1c9ec507881",
         "name": "gemini_tasks",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
     "account-full": [
@@ -45,103 +45,103 @@
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "bcef4fe90452ca1671bb5c21b88e659eeb95d4dce98cdac764973df6ad64530e",
         "name": "gemini_account_inventory",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "38ab7df44a806029d5ae0382fa6ce6369a2179b001a4fb54731dda6c613cb103",
         "name": "gemini_cleanup",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "93aa4e0d3a7cdfab77d3352bf3294e4c1bbc6e87b7259a5ad7835627c47cf2b3",
         "name": "gemini_create_scheduled_action",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "a231325a0f90546f4b869168b28b8d1ecaf0cf2d87924f9e939b577b73b83b62",
         "name": "gemini_delete_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "02b8421c6fbd80805a4fd618715b7a60a9ab62a280ee8ee4973532dc440b2be5",
         "name": "gemini_delete_scheduled_action",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "0adddee68aa90130945a30de1050088a3da48d6b0ebeeb8a333254a49224f022",
         "name": "gemini_get_scheduled_action",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "f1aeaf352fc5b5882f9d28f083cb8459f2c28084382b94a1fa199e16e7dab249",
         "name": "gemini_history",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "d2ca0d2ead898b7b970ed6cddb827ab1b2e8822fa8d9cdbbb927178d399891f5",
         "name": "gemini_list_scheduled_actions",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "dcaac5a4c621d25a66775ac4a0115d8c69a9742eb7c877a25fdf67ae14871828",
         "input_schema_sha256": "3dbc5e39a2595847e9cb730f0b7726b7ab0ac96a99e61dda3281a01fd4b8f95d",
         "name": "gemini_manage_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "14cd3d82e42103325e6e0b5584fdb87dc641cd2212f6b100c95efa704647804a",
         "name": "gemini_manage_gems",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "5cd63b385a3a96de1b6dc20133ea91339c57ff0580aefc5023474085829b5f60",
         "name": "gemini_manage_notebook",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "df2e6bd5db88b96c1ee8ca41fa9456073713c861464537611cfafab17daf4957",
         "name": "gemini_move_chat_to_notebook",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "094cb431acd36e1b8634dfeeba4ed29bc8a0a63fda805d1ff01f2e637ddf4792",
         "name": "gemini_notebooks",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "4257ff620e726ecacc93b2dde0720b610f7164d863643cb8eb656c7954ab03a4",
         "name": "gemini_preferences",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "89e8f48091fc841101807e109b144156dab01f819daf2ece00337d79ac4da4fd",
         "name": "gemini_skills",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "7ecdb059157b8982b75c50ad74d59115e03771415ac20c2a83ee61c33049be15",
         "name": "gemini_task_browser",
-        "output_schema_sha256": "38e112b3eb470122840c76ad9b078b3666f15ae03702a9708bf554caa797dca8"
+        "output_schema_sha256": "ec8b0892318389adf930d3be70dafa511cb0daf0b70587afa07f4d851f554d10"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "b6fc093bf53d9f78a1b0fa659f3ffcd71c0a9604124af07175add1c0cce5127d",
         "name": "gemini_tasks",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
     "assist": [
@@ -149,31 +149,31 @@
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "a6050ab6f045cdcf46b3120c3aa5b610e01934e57b2717be6927f5f6cc3a0e4e",
         "name": "gemini_ask",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "010fcfaed74953be8bd3fa012e832b4e5dca4008dfb78866748cd908dc5dd885",
         "name": "gemini_research",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "3340b84be26ab30b1606865292728095e2843cc45795f02cfbdbab204a0007ba",
         "name": "gemini_search",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "af0cc4d133b21d95b8e9660262effd66e86577db103207c5adac2208f9fa92e6",
         "name": "gemini_understand",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "c059ee49798f7245dbbd2c2e92e75ad7f9bb7b8542de099badf09bed875714fe",
         "name": "gemini_understand_image",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
     "compact": [
@@ -181,31 +181,31 @@
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "b1cf81817246951556e1d3830641b32d843729d68336d57b0c613660ca22cd13",
         "name": "chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "e0f9f2b4b1c16cf7962bd47b6970a1fc0268f6c7015a74f5bcb6ce2f1abb280b",
         "name": "create",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "299296601a1c6bba7262be96604e46d2e3e975c77fe6772f05ef0ca317c39e0d",
         "name": "edit",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "f29e0c5dd7197c551f1e3704ff2459a79cc243a3e65801f1408d9a2a262fce2f",
         "name": "session",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
     "function": [
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "6c27a9d88cc075f43b899884d7a5c997b944cc592f10212c351d30461dc9f6db",
+        "input_schema_sha256": "94ae6228d1cbd0ceaff3280b5f1479957ac20625f082f760c2d0ffa04d26e446",
         "name": "ask-gemini",
         "output_schema_sha256": null
       },
@@ -241,13 +241,13 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "37ee9b11ca8192425cde5eeba113a873faa79a6f1e8160c3be9ea62c210b15f9",
+        "input_schema_sha256": "fed06db9beff048c26e353a2f862e5e7d4cb5cdcdcee9ee5f882a26a6a8fef4a",
         "name": "run-research",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "6a58ba5132fee2d985d74d3dee5352b066fed3a415f6bc89064d7a0608e5eca3",
+        "input_schema_sha256": "e2197997d7ccbe86fc38cb89ddf32af25b0dacbe3ed0ef3c9cd14e1ed5b77f6a",
         "name": "run-task",
         "output_schema_sha256": null
       }
@@ -257,103 +257,103 @@
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "7c9102613b773bf300e83a26cbe4d13327ee246b1d3e7f1b9ea623586af41003",
         "name": "gemini_ask",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "d72d3cb182e3d7fcf0b1c6782251eee772cdf2a99470e1a4bd6a006b5c8f4e25",
         "input_schema_sha256": "fb2a6d96a64d01bc5671bf53554a8551aa2a1abb32362571796e7fa37b6ff844",
         "name": "gemini_create_from_research_report",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "8a443f8de98bab9f93309891dc61674f270010a0b17e654eb747d3889cf5eb39",
         "name": "gemini_edit_image",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "f9cda565c9e39f4d76eec4739372d1d17b0723690907024f15309a6c872bd589",
         "name": "gemini_generate_image",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "01ac7e08f79847cbcb3573896b8643193699b3296557938101eb5f5e0d9a2dc9",
         "name": "gemini_generate_music",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "a7628c821e812bc3796fb29edab5f170fab99b4ee88658e535c4245d7b82bef2",
         "name": "gemini_generate_video",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "faa207b8fc8f6894e17867cd71fb9ed0a8f1471840127bebc0552b60a01177f7",
         "name": "gemini_get_operation_result",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "bdb69e80f67c3cfd30b95ccdb721fe09f9f74bc4573522e4633fb4d1d66b1310",
         "name": "gemini_get_operation_status",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
         "input_schema_sha256": "c85b09a8102e8530ed2379b786db75db8db1b9a0b01eeb2b6b4669c6c7e8fdcd",
         "name": "gemini_list_research_report_actions",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "ae78503371695cf7d7b89784165a967b2135219ecf6527f06a2c1c73d05c6ae6",
         "input_schema_sha256": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
         "name": "gemini_list_sessions",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "010fcfaed74953be8bd3fa012e832b4e5dca4008dfb78866748cd908dc5dd885",
         "name": "gemini_research",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "9a49c1d02132011541eb665978034ddd86427afeafdb64df02af5e5303595a35",
         "name": "gemini_reset_session",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "d929f524c60ab16367030cec01cc45f215ffad51872638f95df033d0e9a98993",
         "name": "gemini_run_task",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "01b5c1c539788bfa00158dd24286b62aa392f92195018d814f772369914bf495",
         "name": "gemini_send_message",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "d17f5c1fb84730a69deb9069e0cdf564caf448277271ae822ffe09bad690a640",
         "name": "gemini_start_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "af0cc4d133b21d95b8e9660262effd66e86577db103207c5adac2208f9fa92e6",
         "name": "gemini_understand",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "c059ee49798f7245dbbd2c2e92e75ad7f9bb7b8542de099badf09bed875714fe",
         "name": "gemini_understand_image",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
     "primary:model": [
@@ -361,79 +361,79 @@
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "6edae552d6ad6f7b552069325020b9d14f9dc19557a726d326e4a70450bf8daa",
         "name": "gemini_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "6edae552d6ad6f7b552069325020b9d14f9dc19557a726d326e4a70450bf8daa",
         "name": "gemini_chat_stream",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
         "input_schema_sha256": "88cd635264a91e17e57b5b1b58bfb4dcd11213ae50ce92035c3496a3ddef389a",
         "name": "gemini_doctor",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
         "input_schema_sha256": "5716912f55fda169b1d19edee5e7d395d0c5c458721570e708b97f8a8cb30d90",
         "name": "gemini_get_cookie_from_browser",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
         "input_schema_sha256": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
         "name": "gemini_get_cookie_status",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "ae78503371695cf7d7b89784165a967b2135219ecf6527f06a2c1c73d05c6ae6",
         "input_schema_sha256": "90efd0b8488c356539d6e6b428ca1bd02275ec0533a09134383e03dac975ad48",
         "name": "gemini_get_tool_manifest",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
         "input_schema_sha256": "04a8c426d921c7e05af68efc0f7bf201ff5942512197e7ce085e25c6e51448ee",
         "name": "gemini_list_browser_cookie_profiles",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "ae78503371695cf7d7b89784165a967b2135219ecf6527f06a2c1c73d05c6ae6",
         "input_schema_sha256": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
         "name": "gemini_list_sessions",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
         "input_schema_sha256": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
         "name": "gemini_reset",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
         "input_schema_sha256": "9a49c1d02132011541eb665978034ddd86427afeafdb64df02af5e5303595a35",
         "name": "gemini_reset_session",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "01b5c1c539788bfa00158dd24286b62aa392f92195018d814f772369914bf495",
         "name": "gemini_send_message",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "6005246c14a9d0dd68231c524d8e484abc01368408bc78e16c3536f15367fb6f",
         "name": "gemini_send_message_stream",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
         "input_schema_sha256": "d17f5c1fb84730a69deb9069e0cdf564caf448277271ae822ffe09bad690a640",
         "name": "gemini_start_chat",
-        "output_schema_sha256": "86ead1c2c246d99bddb79dc806305621fefaf0826e1dcebc426743824e2f5cd6"
+        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ]
   }
