@@ -21,7 +21,7 @@ def test_create_research_report_artifact_refuses_symlink_target(tmp_path: Path) 
     outside.write_text("sentinel", encoding="utf-8")
     out_dir = tmp_path / "artifacts"
     out_dir.mkdir()
-    link_path = out_dir / "chat-report-webpage.html"
+    link_path = out_dir / "chat-Report-webpage.html"
     os.symlink(outside, link_path)
 
     report = SimpleNamespace(
@@ -58,7 +58,7 @@ def test_format_deep_research_result_partial_timeout() -> None:
         done=False,
     )
     formatted = _format_deep_research_result("test query", result, waited_for_completion=True)
-    assert "TIMED_OUT" in formatted.text
+    assert "timed_out" in formatted.text
     assert "Partial plan" in formatted.text
 
 

@@ -1683,7 +1683,7 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
     ):
         native = [None] * 12
         native[1] = "GitHub MCP Server"
-        native[2] = "要允许 Gemini 使用“**Create branch**”吗？"
+        native[2] = "是否允许 GitHub MCP Server 列出 PR 吗？"
         native[6] = [["始终允许", [None, None, None, "始终允许"]]]
         native[7] = [["允许一次", [None, None, None, "允许一次"]]]
         native[8] = [["不允许", [None, None, None, "不允许"]]]
@@ -1765,7 +1765,7 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
 
     web_native = [None] * 12
     web_native[1] = "GitHub MCP Server"
-    web_native[2] = "要允许 Gemini 使用“**List PRs**”吗？"
+    web_native[2] = "是否允许 GitHub MCP Server 列出 PR 吗？"
     web_native[6] = [["允许一次", [None, None, None, "允许一次"]]]
     web_native[8] = [["不允许", [None, None, None, "不允许"]]]
     web_cand = ["rc_web_fast", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
