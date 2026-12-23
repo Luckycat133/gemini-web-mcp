@@ -36,8 +36,8 @@ jobs:
       - name: Install lint environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Ruff — syntax, imports, and undefined names
         run: python -m ruff check src tests scripts
@@ -61,8 +61,8 @@ jobs:
       - name: Install type-check environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Mypy — runtime and maintenance scripts
         run: python -m mypy src scripts
@@ -86,8 +86,8 @@ jobs:
       - name: Install test environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Run complete offline suite
         run: python -m pytest -q
@@ -107,8 +107,8 @@ jobs:
       - name: Install contract environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Run targeted architecture contract checklist
         run: python scripts/run_contract_checklist.py
@@ -128,8 +128,8 @@ jobs:
       - name: Install protocol smoke environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Snapshot representative full and compact profiles
         run: python scripts/smoke_profiles.py
@@ -152,8 +152,8 @@ jobs:
       - name: Install project and pinned reference validator
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
           python -m pip install "skills-ref @ git+https://github.com/agentskills/agentskills.git@38a2ff82958afee88dadf4831509e6f7e9d8ef4e#subdirectory=skills-ref"
       - name: Validate public Agent Skills
@@ -196,8 +196,8 @@ jobs:
       - name: Install build environment
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main"
-          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip install "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e"
+          python -m pip install "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
           python -m pip install -e ".[all,dev]"
       - name: Build wheel, sdist, and standalone skill
         run: python scripts/package_release.py --outdir dist
@@ -208,7 +208,7 @@ jobs:
       - name: Build local wheelhouse for split sibling dependencies
         run: |
           mkdir -p "$RUNNER_TEMP/wheelhouse"
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheelhouse" "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@main" "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@main"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheelhouse" "gemini-auto-approver @ git+https://github.com/Luckycat133/gemini-auto-approver.git@6f281445e9ebe785b6e837947280969c2015d14e" "gemini-web-core @ git+https://github.com/Luckycat133/gemini-web-core.git@b1cfd507a5a78e9b5689f0134c1853a4b2d65ad0"
       - name: Verify the unified CLI entrypoint in an isolated uv environment
         working-directory: ${{ runner.temp }}
         env:
