@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from scripts import update_local_mcp
 from src.tools.research_artifacts import (
     _create_research_report_artifact,
     _format_deep_research_result,
+    _walk_nested_json,
 )
 
 
@@ -35,6 +37,30 @@ def test_create_research_report_artifact_refuses_symlink_target(tmp_path: Path) 
     assert outside.read_text(encoding="utf-8") == "sentinel"
 
 
+def test_create_research_report_artifact_refuses_intra_directory_symlink_and_symlink_dir(tmp_path: Path) -> None:
+    out_dir = tmp_path / "artifacts"
+    out_dir.mkdir()
+    sibling = out_dir / "existing-protected.html"
+    sibling.write_text("do-not-overwrite", encoding="utf-8")
+    intra_link = out_dir / "chat-Report-webpage.html"
+    os.symlink(sibling, intra_link)
+
+    report = SimpleNamespace(
+        title="Report",
+        report="# Report\n\nBody",
+        sources=[],
+        native_web_menu_observed=False,
+    )
+    with pytest.raises(ValueError, match="symlinked"):
+        _create_research_report_artifact(report, "webpage", "chat", str(out_dir))
+    assert sibling.read_text(encoding="utf-8") == "do-not-overwrite"
+
+    dir_link = tmp_path / "artifacts-link"
+    os.symlink(out_dir, dir_link)
+    with pytest.raises(ValueError, match="symlinked"):
+        _create_research_report_artifact(report, "quiz", "chat", str(dir_link))
+
+
 def test_create_research_report_artifact_writes_clean_file(tmp_path: Path) -> None:
     report = SimpleNamespace(
         title="Quantum Notes",
@@ -47,6 +73,15 @@ def test_create_research_report_artifact_writes_clean_file(tmp_path: Path) -> No
     assert written.is_file()
     assert not written.is_symlink()
     assert "Quantum Notes" in written.read_text(encoding="utf-8")
+
+
+def test_walk_nested_json_bounds_deep_recursion() -> None:
+    payload: object = ["leaf"]
+    for _ in range(80):
+        payload = [json.dumps(payload)]
+    walked = list(_walk_nested_json(payload))
+    assert walked
+    assert max(len(path) for path, _ in walked) <= 32
 
 
 def test_format_deep_research_result_partial_timeout() -> None:

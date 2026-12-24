@@ -1,16 +1,15 @@
 """Deep Research report extraction, artifact rendering, and formatting helpers."""
 
-import errno
 import html
 import json
 import logging
 import os
 import re
+import tempfile
 from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from ..adapters.mcp_sdk import TextContent
-
 from ..domain import (
     ArtifactKind,
     OperationState,
@@ -18,6 +17,7 @@ from ..domain import (
 
 logger = logging.getLogger(__name__)
 
+_MAX_JSON_WALK_DEPTH = 32
 _CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -29,6 +29,8 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _walk_nested_json(obj: Any, path: tuple[Any, ...] = ()):
+    if len(path) > _MAX_JSON_WALK_DEPTH:
+        return
     yield path, obj
     if isinstance(obj, str):
         value = obj.strip()
@@ -180,32 +182,60 @@ def _create_research_report_artifact(
     safe_chat_id = _safe_filename(chat_id) or "chat"
     safe_type = _safe_filename(artifact_type) or "artifact"
     filename = f"{safe_chat_id}-{safe_title}-{safe_type}.{extension}"
-    base_dir = os.path.realpath(os.path.abspath(output_dir))
+    if os.path.basename(filename) != filename or filename in {".", ".."}:
+        raise ValueError("Research artifact output path escaped target directory.")
+
+    raw_output_dir = os.path.abspath(output_dir)
+    if os.path.islink(raw_output_dir):
+        raise ValueError("Refusing to write research artifact into symlinked output directory.")
+    base_dir = os.path.realpath(raw_output_dir)
     os.makedirs(base_dir, exist_ok=True)
     candidate = os.path.join(base_dir, filename)
+    if os.path.dirname(os.path.abspath(candidate)) != base_dir:
+        raise ValueError("Research artifact output path escaped target directory.")
     if os.path.islink(candidate):
         raise ValueError("Refusing to overwrite symlinked research artifact path.")
-    path = os.path.realpath(candidate)
-    if os.path.commonpath([base_dir, path]) != base_dir or os.path.dirname(path) != base_dir:
+    resolved_parent = os.path.realpath(os.path.dirname(candidate))
+    if resolved_parent != base_dir:
         raise ValueError("Research artifact output path escaped target directory.")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+
+    encoded = content.encode("utf-8")
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=base_dir)
+    fd_open = True
     try:
-        fd = os.open(path, flags, 0o644)
-    except OSError as exc:
-        if exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", -1)}:
-            raise ValueError("Refusing to overwrite symlinked research artifact path.") from exc
-        raise
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
+        os.fchmod(fd, 0o644)
+        view = memoryview(encoded)
+        written = 0
+        while written < len(encoded):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write while persisting research artifact")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd_open = False
+        if os.path.islink(candidate):
+            raise ValueError("Refusing to overwrite symlinked research artifact path.")
+        os.replace(tmp_path, candidate)
     except BaseException:
+        if fd_open:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except OSError:
+            pass
         raise
+
     return {
         "chat_id": chat_id,
         "artifact_type": artifact_type,
         "title": title,
-        "path": path,
-        "bytes": len(content.encode("utf-8")),
+        "path": candidate,
+        "bytes": len(encoded),
         "source_count": len(sources),
         "native_web_menu_observed": bool(getattr(report_output, "native_web_menu_observed", False)),
         "native_web_menu_note": (
