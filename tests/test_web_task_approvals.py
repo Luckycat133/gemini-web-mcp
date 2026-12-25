@@ -762,7 +762,7 @@ def test_local_machine_card_skips_web_rpc_and_approves_via_mac_gemini_app(tmp_pa
     cloud_native[6] = [["始终允许", [None, None, None, "始终允许"]]]
     cloud_native[7] = [["允许一次", [None, None, None, "允许一次"]]]
     cloud_native[8] = [["不允许", [None, None, None, "不允许"]]]
-    assert approvals._is_local_machine_card(cloud_native) is True
+    assert approvals._is_local_machine_card(cloud_native) is False
 
     cua_calls: list[tuple[str, dict[str, object]]] = []
     turn_reads = 0
