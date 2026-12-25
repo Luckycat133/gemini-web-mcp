@@ -76,12 +76,17 @@ def test_create_research_report_artifact_writes_clean_file(tmp_path: Path) -> No
 
 
 def test_walk_nested_json_bounds_deep_recursion() -> None:
-    payload: object = ["leaf"]
-    for _ in range(180):
-        payload = [json.dumps(payload)]
+    nested: object = ["leaf"]
+    for _ in range(300):
+        nested = [nested]
+    # Wrap deep nesting in an embedded JSON string so both JSON-string decoding
+    # and container recursion hit the depth cap without exponential quote escaping.
+    payload: object = [json.dumps(nested)]
     walked = list(_walk_nested_json(payload))
     assert walked
-    assert max(len(path) for path, _ in walked) <= 256
+    assert any(path == (0, "json") for path, _ in walked)
+    assert max(len(path) for path, _ in walked) == 256
+    assert all(item != "leaf" for _, item in walked)
 
 
 def test_format_deep_research_result_partial_timeout() -> None:
