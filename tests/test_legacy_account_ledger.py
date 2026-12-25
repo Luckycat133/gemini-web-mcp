@@ -58,8 +58,7 @@ def test_web_recovery_and_repair_use_both_keys_and_preserve_legacy_guard(ledger,
     assert store.recoverable_web_workflows() == ()
     assert store.cleanup_repair_candidates(current_account_key()) == ()
     assert not store.has_owned_task_chat(current_account_key(), "c_legacy")
-    observe_deletion = getattr(store, "observe_task_deletion", None)
-    assert (observe_deletion("c_legacy") if callable(observe_deletion) else 0) == 0
+    assert store.observe_task_deletion("c_legacy") == 0
     monkeypatch.delenv("GEMINI_PSID")
     assert store.recoverable_web_workflows() == ()
     assert store.is_cleanup_protected("c_guarded")
@@ -253,7 +252,7 @@ def test_legacy_saved_research_stays_local_and_rejects_other_accounts(ledger, mo
     assert report and store.get("op_research").account_key == legacy
     initialize, fetch, provider = AsyncMock(), AsyncMock(), Mock()
     source, failure = asyncio.run(resolve_research_report(
-        chat_id=None, operation_id="op_research", store=store, client_initializer=initialize,
+        chat_id=None, operation_id="op_research", store=store, client_initializer=initialize,\
         client_provider=provider, fetch_report=fetch,
     ))
     assert failure is None and source and source.account_matches() and source.output.text == text
