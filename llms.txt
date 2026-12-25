@@ -1,10 +1,35 @@
-# Gemini Web MCP
+# gemini-web-mcp
 
-> Python MCP stdio gateway for Gemini Web chat, background tasks, Deep Research, media generation, and NotebookLM.
+> Local-only unofficial Python MCP SDK v2 server, CLI, and agent skills for Google Gemini Web (Deep Research, Nano Banana 3 image/video/music generation, NotebookLM, Tasks, and Gemini 4 Auto/Helium/Neon/Carbon) — zero official API billing, zero telemetry.
 
-- [Source](https://github.com/Luckycat133/gemini-web-mcp) · [Verified v0.24.2 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.24.2)
-- Runtime: Python 3.11 or later; MCP Python SDK v2 (`mcp>=2,<3`, `mcp-types>=2,<3`).
-- Start MCP clients with the installed `gemini-web-mcp` command and no arguments over stdio. Use `gemini-web-cli --help` for separate, explicitly requested account management.
-- The public MCP surface contains exactly eight tools: `ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, and `check-quota`.
-- Read the live MCP `tools/list` schemas. Reuse operation handles with `get-operation` rather than launching generation again. Never send cookie values in prompts, shared client config, or migration reports.
-- [Full guide](llms-full.txt) · [Offline verification and migration](docs/agent-verification.md)
+## Canonical Links
+- GitHub Repository: https://github.com/Luckycat133/gemini-web-mcp
+- Latest Release: https://github.com/Luckycat133/gemini-web-mcp/releases/latest
+- Companion macOS Desktop Hub (Gemini Web Studio): https://github.com/Luckycat133/gemini-web-app
+- Companion HTTP API Gateway (Anthropic + OpenAI + Responses): https://github.com/Luckycat133/gemini-web-gateway
+- Companion Shared Core: https://github.com/Luckycat133/gemini-web-core
+- Companion macOS Auto-Approver: https://github.com/Luckycat133/gemini-auto-approver
+
+## 8 Unified MCP Tools
+- `ask-gemini`: Chat, web grounding, multimodal image/PDF/file understanding, and Gemini 4 (`auto`, `helium`, `neon`, `carbon`).
+- `run-research`: Asynchronous Gemini Deep Research with polling via `get-operation`.
+- `generate-image`: Nano Banana 3 image generation and editing (`aspect_ratio`, `resolution`, `gif`).
+- `generate-video`: Web video generation (Veo) with background polling.
+- `generate-music`: Web music generation.
+- `run-task`: Gemini Web Task execution with automatic card approval integration.
+- `get-operation`: Unified status and result polling for async research/media/task operations.
+- `check-quota`: Real-time Gemini Web account tier (`FREE`, `PLUS`, `PRO`, `ULTRA`) and 5-hour quota credit inspection.
+
+## Supported Mainstream Clients & IDEs (2026)
+- **CLI & Desktop Agents**: Claude Code (`~/.claude.json`), Claude Desktop, Codex, OpenCode, Antigravity.
+- **AI Code Editors**: Grok Build (`~/.cursor/mcp.json`), Zed (`~/.config/zed/settings.json`), Devin Desktop (`~/.codeium/windsurf/mcp_config.json`).
+
+## Quick Install
+- **macOS (recommended all-in-one hub)**: `brew install --cask luckycat133/tap/gemini-web-studio`
+- **Agent Skills (ClawHub)**: `clawhub install gemini-web-mcp` or `clawhub install gemini-assist`
+- **Python CLI / MCP Server**: See `README.md` for `uv` / `pip` installation from source or releases.
+
+## Frequently Asked Questions
+- **Does this require an official Google AI Studio or Vertex AI API key?** No. It reuses your own signed-in Gemini Web browser session locally on `127.0.0.1` with zero telemetry. Use official Gemini / Vertex AI APIs for production or ToS-compliant commercial workloads.
+- **Which Gemini subscription tiers work?** Supports `Free`, `Plus`, `Pro`, and `Ultra`, enforcing each tier's verified model availability (`auto`, `helium`/`flash`, `neon`, `carbon`) automatically via `gemini-web-core`.
+- **How do I connect Claude Code, Codex, OpenCode, or Zed via HTTP API instead of MCP?** Run `gemini-web-gateway` (or manage it with Gemini Web Studio) on `http://127.0.0.1:18090` for `/v1/responses`, `/v1/chat/completions`, and `/v1/messages`.
