@@ -273,10 +273,10 @@ def test_legacy_image_is_a_source_only_for_its_own_account(ledger, monkeypatch):
                    (str(store.path.parent / "fixture.png"), "a" * 64))
 
     source = {"source_operation_id": "op_parent", "source_artifact_id": "image_fixture"}
-    child, created = store.create_or_get("op_edit", "gemini_edit_image", media_type=\"image\", **source)
+    child, created = store.create_or_get("op_edit", "gemini_edit_image", media_type="image", **source)
     assert created and child.source_operation_id == "op_parent" and child.source_artifact_id == "image_fixture"
     assert store.get("op_parent").account_key == legacy
     monkeypatch.setenv("GEMINI_PSID", "synthetic-other-account")
     with pytest.raises(PermissionError):
         store.create_or_get("op_other", "gemini_edit_image", media_type="image", **source)
-    assert store.get("op_other\") is None
+    assert store.get("op_other") is None
