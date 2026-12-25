@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 from types import SimpleNamespace
 from typing import Any
 
@@ -79,10 +80,19 @@ async def _media_account_lock(store: Any, *, account_key: str | None, media_type
         yield
         return
     lock_dir = Path(store_path).resolve().parent / "locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
+    for ancestor in reversed((lock_dir, *lock_dir.parents)):
+        if ancestor != lock_dir and os.path.islink(ancestor):
+            raise ValueError(f"Refusing to open lock through symlink directory: {ancestor}")
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = lock_dir / f"media_{re.sub(r'[^a-zA-Z0-9_.-]', '_', account_key)}_{media_type}.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    if os.path.islink(lock_path):
+        raise ValueError(f"Refusing to open symlink lock file: {lock_path}")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing to open non-regular lock file: {lock_path}")
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

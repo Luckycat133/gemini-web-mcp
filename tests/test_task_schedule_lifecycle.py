@@ -8,7 +8,7 @@ import pytest
 from src.domain import DomainErrorCode, DomainResult
 from gemini_web_core.domain.conversations import CleanupObservation, CleanupState
 from src.domain.task_schedules import TaskScheduleMutationData
-from gemini_web_core.infrastructure import account_identity, operation_store, task_schedule_store
+from gemini_web_core.infrastructure import account_identity, operation_store, operation_store_queries, task_schedule_store
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
 from src.services import task_schedule_lifecycle
@@ -18,7 +18,7 @@ from src.services.task_result_storage import save_task_result
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
     state = {'account': 'synthetic-account'}
-    for module in (account_identity, operation_store, task_schedule_store, task_schedule_lifecycle):
+    for module in (account_identity, operation_store, operation_store_queries, task_schedule_store, task_schedule_lifecycle):
         monkeypatch.setattr(module, 'current_account_key', lambda: state['account'])
     store = OperationStore(tmp_path / 'operations.sqlite3')
     guards = TaskScheduleGuardStore(store.path)

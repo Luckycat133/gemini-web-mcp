@@ -230,6 +230,7 @@ def test_delete_rule_does_not_open_chrome_with_another_accounts_cookies(watcher,
     _enable_delete(monkeypatch)
     monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": "other-account"})
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(return_value=_turn(kind="delete")))
+    monkeypatch.setattr(approvals, "_approve_google_tasks_delete", AsyncMock(return_value=False))
     open_browser = AsyncMock()
     monkeypatch.setattr(approvals, "run_task_approval_browser", open_browser)
     asyncio.run(run.scan(client, store))
@@ -1722,7 +1723,7 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
             return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
 
         async def fake_turns(_client, target_cid, limit=8):
-            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev"}]
+            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev", "candidate": [None, None, None, None, None, None, None, None, [2], None, None, None, [None] * 35]}]
 
         monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
         monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
@@ -1803,10 +1804,12 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
         }
 
     mac_started = 0
+    mac_started_event = asyncio.Event()
 
     async def slow_mac(_client, _store, _owner, _card):
         nonlocal mac_started
         mac_started += 1
+        mac_started_event.set()
         await asyncio.sleep(0.35)
         return True
 
@@ -1842,6 +1845,8 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
         elapsed = _time.monotonic() - t0
         # scan() must finish immediately without waiting for the 0.35s Mac AX task!
         assert elapsed < 0.2
+        await asyncio.sleep(0)
+        assert mac_started_event.is_set()
         assert watcher_inst.has_inflight_mac_approvals() is True
         # A 2nd scan while still in flight must NOT spawn a duplicate Mac task.
         await watcher_inst.scan(client, store)

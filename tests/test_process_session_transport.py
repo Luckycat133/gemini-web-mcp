@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gemini_web_core.services import process_session_dispatch as ps_dispatch
 from gemini_web_core.services import process_session_transport as ps
 from gemini_web_core.services.streams import StreamTextAccumulator
 
@@ -29,7 +30,7 @@ def test_text_attachment_upload_is_account_and_session_bound(monkeypatch, tmp_pa
 
     async def upload(file, **kwargs):
         assert file == path and file.read_bytes() == b"full context"
-        assert kwargs == {"client": session, "push_id": "feeds/test"}
+        assert kwargs == {"proxy": None, "cookies": {"__Secure-1PSID": "upload-owner"}}
         if drift in {"account", "account_exception"}:
             monkeypatch.setenv("GEMINI_PSID", "other-account")
         elif drift == "session":
@@ -44,7 +45,7 @@ def test_text_attachment_upload_is_account_and_session_bound(monkeypatch, tmp_pa
             raise ConnectionError("upload transport failed")
         return reference
 
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(ps_dispatch, "_sdk_upload_file", upload)
 
     async def run():
         call = ps._upload_process_session_files(client, [str(path)], expected_account=owner, expected_session=session)
@@ -70,7 +71,7 @@ def test_text_attachment_refuses_unrelated_client_before_upload(monkeypatch, tmp
     async def upload(*args, **kwargs):
         uploaded.append(args)
 
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(ps_dispatch, "_sdk_upload_file", upload)
 
     async def run():
         with pytest.raises(ps.ProcessSessionAttachmentScopeChanged):
@@ -214,7 +215,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
 
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(ps_dispatch, "_sdk_upload_file", upload)
     monkeypatch.setattr(requests, "AsyncSession", Session)
     monkeypatch.setattr(ps, "parse_process_session_frame", lambda raw: ps.ProcessSessionFrame(
         text="Read partial" if raw == b"partial candidate" else "Read full attachment", cid="c_test",
@@ -390,7 +391,7 @@ def test_expired_sid_recovers_only_the_observed_original_request(monkeypatch, tm
 
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    monkeypatch.setattr(ps_dispatch, "_sdk_upload_file", upload)
     monkeypatch.setattr(ps, "parse_process_session_frame", frame)
     monkeypatch.setattr(requests, "AsyncSession", Session)
     attachment = tmp_path / "message.txt"
@@ -501,17 +502,17 @@ def test_sapisidhash_and_api_key_extraction():
 
 
 def test_process_session_models_default_and_override(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_PROCESS_SESSION_MODELS", raising=False)
+    monkeypatch.delenv("GEMINI_API_PS_MODELS", raising=False)
     assert ps.process_session_models() == frozenset({"helium", "neon", "carbon", "auto"})
 
-    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon,carbon,unknown")
-    assert ps.process_session_models() == frozenset({"helium", "neon", "carbon"})
+    monkeypatch.setenv("GEMINI_API_PS_MODELS", "hydrogen,neon,carbon,unknown")
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon", "carbon", "unknown"})
 
-    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen,neon")
-    assert ps.process_session_models() == frozenset({"helium", "neon"})
+    monkeypatch.setenv("GEMINI_API_PS_MODELS", "hydrogen,neon")
+    assert ps.process_session_models() == frozenset({"hydrogen", "neon"})
 
-    monkeypatch.setenv("GEMINI_API_PROCESS_SESSION_MODELS", "hydrogen")
-    assert ps.process_session_models() == frozenset({"helium"})
+    monkeypatch.setenv("GEMINI_API_PS_MODELS", "hydrogen")
+    assert ps.process_session_models() == frozenset({"hydrogen"})
 
 
 def test_init_frame_temporary_and_continuation_encoding():

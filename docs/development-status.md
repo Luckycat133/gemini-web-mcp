@@ -99,10 +99,10 @@ One repository and Python distribution exposes two business surfaces:
 
 | Surface | Entrypoint | Scope |
 | --- | --- | --- |
-| Function | `gemini-mcp-function` | Chat, Task, media, Research, status and results (six tools) |
-| Account | `gemini-mcp-account` | Explicit conversation and Notebook management plus read-only Task metadata (six tools) |
+| Function | `gemini-web-mcp` | Chat, Task, media, Research, status and results (six tools) |
+| Account | `gemini-web-cli` / `GEMINI_TOOLS=account` | Explicit conversation and Notebook management plus read-only Task metadata (six tools) |
 
-`gemini-mcp-server` without `GEMINI_TOOLS` serves the function surface. Use `function-full` or `account-full` for the respective previous 17-tool catalog. The six-tool account surface runs on its own connection. Assist and compact remain compatible. In `account-full`, `gemini_cleanup` acts only on chats recorded as MCP-owned.
+`gemini-web-mcp` without `GEMINI_TOOLS` serves the function surface. Use `function-full` or `account-full` for the respective previous 17-tool catalog. The six-tool account surface runs on its own connection. Assist and compact remain compatible. In `account-full`, `gemini_cleanup` acts only on chats recorded as MCP-owned.
 
 With the same JSON serializer on the modern MCP stdio path, the function tool list went from 33,315 to 14,909 bytes and the account tool list from 35,407 to 12,472 bytes. These figures measure tool discovery payloads.
 

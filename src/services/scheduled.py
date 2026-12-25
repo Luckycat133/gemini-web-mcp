@@ -15,20 +15,29 @@ from gemini_web_core.infrastructure.rpc_parsers import (
 )
 
 
+def _extract_single_rpc_body(response: Any, contract: Any) -> tuple[str, list[Any], Any]:
+    response_text = str(getattr(response, "text", "") or "")
+    envelope = parse_rpc_envelope(response_text, contract.rpc_id)
+    bodies = envelope.bodies if envelope.parsed else extract_rpc_bodies(response_text, contract.rpc_id)
+    if (getattr(response, "status_code", None) != 200 or not envelope.parsed
+            or envelope.reject_code is not None or len(bodies) != 1):
+        status_code = getattr(response, "status_code", None)
+        reject_code = getattr(envelope, "reject_code", None)
+        raise ValueError(
+            f"Scheduled metadata envelope unavailable "
+            f"(status_code={status_code}, reject_code={reject_code}, bodies={len(bodies)})"
+        )
+    body_list = list(bodies)
+    return response_text, body_list, body_list[0]
+
+
 async def fetch_scheduled_registry(
     client: Any,
     max_chars: int,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     contract = get_contract("scheduled.registry")
     response = await execute_contract(client, contract.key)
-    response_text = getattr(response, "text", "") or ""
-    bodies = extract_rpc_bodies(response_text, contract.rpc_id)
-    body = bodies[0] if bodies else []
-    envelope = parse_rpc_envelope(response_text, contract.rpc_id)
-    if (getattr(response, "status_code", None) != 200 or not envelope.parsed
-            or envelope.reject_code is not None or len(envelope.bodies) != 1):
-        raise ValueError("Scheduled metadata envelope unavailable")
-    body = envelope.bodies[0]
+    response_text, bodies, body = _extract_single_rpc_body(response, contract)
     parsed = parse_contract_body(contract, body, max_chars=max_chars)
     if not parsed.ok:
         raise ValueError("Scheduled metadata shape changed")
@@ -63,14 +72,7 @@ async def fetch_scheduled_task_by_id(
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     contract = get_contract("scheduled.get")
     response = await execute_contract(client, contract.key, action_id=action_id)
-    response_text = getattr(response, "text", "") or ""
-    bodies = extract_rpc_bodies(response_text, contract.rpc_id)
-    body = bodies[0] if bodies else []
-    envelope = parse_rpc_envelope(response_text, contract.rpc_id)
-    if (getattr(response, "status_code", None) != 200 or not envelope.parsed
-            or envelope.reject_code is not None or len(envelope.bodies) != 1):
-        raise ValueError("Scheduled metadata envelope unavailable")
-    body = envelope.bodies[0]
+    response_text, bodies, body = _extract_single_rpc_body(response, contract)
     parsed = parse_contract_body(contract, body, max_chars=max_chars, expected_id=action_id)
     if not parsed.ok:
         raise ValueError("Scheduled metadata shape changed")
@@ -320,9 +322,5 @@ async def delete_action(
     }
 
 
-# Compatibility aliases.
-_fetch_scheduled_registry = fetch_scheduled_registry
-_fetch_scheduled_task_by_id = fetch_scheduled_task_by_id
-_parse_scheduled_action_create_body = parse_scheduled_action_create_body
+# Compatibility alias retained for external callers.
 _parse_scheduled_action_task_entry = parse_scheduled_action_task_entry
-_scheduled_daily_payload = scheduled_daily_payload

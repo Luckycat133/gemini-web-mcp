@@ -85,6 +85,15 @@ def _launch_detached_worker(
         process.stdin.close()
     except Exception:
         process.stdin.close()
+        try:
+            process.terminate()
+            process.wait(timeout=2)
+        except Exception:
+            try:
+                process.kill()
+                process.wait(timeout=2)
+            except Exception:
+                pass
         raise
     threading.Thread(target=process.wait, daemon=True, name="gemini-worker-reaper").start()
     return process.pid
@@ -431,6 +440,7 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
         # Already-unprotected rows: overdue or still-pending entries become
         # immediately eligible for the due-cleanup drain.
         if (not record.cleanup_protected
+                and obs is not None
                 and obs.state == CleanupState.PENDING
                 and record.state in {"completed", "failed", "partial", "unavailable", "cancelled"}):
             schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,

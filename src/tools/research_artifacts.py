@@ -229,7 +229,6 @@ def _create_research_report_artifact(
         except OSError:
             pass
         raise
-
     return {
         "chat_id": chat_id,
         "artifact_type": artifact_type,
