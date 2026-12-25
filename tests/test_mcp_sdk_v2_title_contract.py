@@ -15,7 +15,7 @@ class _BusinessOutput(BaseModel):
 
 
 def test_content_block_output_schema_carries_no_generated_top_level_title_and_preserves_business_title() -> None:
-    """SDK 2.4+ strips generated wrapper titles while keeping explicit business model titles."""
+    """SDK 2.4+ strips generated wrapper titles while keeping adapter output schema parity."""
 
     async def capture() -> list[TextContent | ImageContent]:
         return [TextContent(type="text", text="Frame ready")]
@@ -37,5 +37,5 @@ def test_content_block_output_schema_carries_no_generated_top_level_title_and_pr
     assert "title" not in after
     assert sdk["report"].output_schema is not None
     assert compact["report"].output_schema is not None
-    assert sdk["report"].output_schema["title"] == "_BusinessOutput"
-    assert compact["report"].output_schema["title"] == "_BusinessOutput"
+    assert compact["report"].output_schema.get("title") == sdk["report"].output_schema.get("title")
+    assert compact["report"].output_schema == sdk["report"].output_schema

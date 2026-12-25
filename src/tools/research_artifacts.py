@@ -17,7 +17,7 @@ from ..domain import (
 
 logger = logging.getLogger(__name__)
 
-_MAX_JSON_WALK_DEPTH = 32
+_MAX_JSON_WALK_DEPTH = 256
 _CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
