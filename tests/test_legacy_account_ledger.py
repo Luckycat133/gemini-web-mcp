@@ -252,7 +252,7 @@ def test_legacy_saved_research_stays_local_and_rejects_other_accounts(ledger, mo
     assert report and store.get("op_research").account_key == legacy
     initialize, fetch, provider = AsyncMock(), AsyncMock(), Mock()
     source, failure = asyncio.run(resolve_research_report(
-        chat_id=None, operation_id="op_research", store=store, client_initializer=initialize,\
+        chat_id=None, operation_id="op_research", store=store, client_initializer=initialize,
         client_provider=provider, fetch_report=fetch,
     ))
     assert failure is None and source and source.account_matches() and source.output.text == text
@@ -273,10 +273,10 @@ def test_legacy_image_is_a_source_only_for_its_own_account(ledger, monkeypatch):
                    (str(store.path.parent / "fixture.png"), "a" * 64))
 
     source = {"source_operation_id": "op_parent", "source_artifact_id": "image_fixture"}
-    child, created = store.create_or_get("op_edit", "gemini_edit_image", media_type="image", **source)
+    child, created = store.create_or_get("op_edit", "gemini_edit_image", media_type=\"image\", **source)
     assert created and child.source_operation_id == "op_parent" and child.source_artifact_id == "image_fixture"
     assert store.get("op_parent").account_key == legacy
     monkeypatch.setenv("GEMINI_PSID", "synthetic-other-account")
     with pytest.raises(PermissionError):
         store.create_or_get("op_other", "gemini_edit_image", media_type="image", **source)
-    assert store.get("op_other") is None
+    assert store.get("op_other\") is None
