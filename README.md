@@ -2,7 +2,7 @@
   <img src="docs/assets/gemini-web-mcp-banner.svg" alt="Gemini Web MCP" width="100%">
 </p>
 
-<h1 align="center">Gemini Web MCP (0.25.38)</h1>
+<h1 align="center">Gemini Web MCP (0.25.39)</h1>
 
 <p align="center">
   An agent-first MCP Python SDK v2 gateway, local Anthropic/OpenAI HTTP proxy, and skills for Gemini Web workflows.
@@ -13,6 +13,7 @@
   <a href="https://github.com/Luckycat133/gemini-web-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Luckycat133/gemini-web-mcp?color=1F8A70"></a>
   <a href="https://github.com/Luckycat133/gemini-web-mcp/tree/main/.agents/skills/gemini-web-mcp"><img alt="Codex Skill" src="https://img.shields.io/badge/Codex%20Skill-installable-0B6BFF"></a>
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
+  <a href="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp"><img alt="Glama MCP Server" src="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp/badges/score.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
 </p>
 
@@ -24,7 +25,7 @@
 
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Helium Chat (and legacy `hydrogen` alias) can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> **Status: `0.25.38` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
+> **Status: `0.25.39` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
 
 > [!NOTE]
 > **Unofficial research & local-only tool:** Not affiliated with Google. Uses reverse-engineered Gemini Web behavior, which may violate Google Terms of Service and carry account restriction risk (use the official Gemini / Vertex AI API for production or ToS-compliant workloads). Runs 100% locally (`127.0.0.1`) with zero telemetry—session cookies and request data stay on your machine.
@@ -40,7 +41,7 @@ Prefer a native UI instead of managing CLI flags and cookie helpers by hand?
 
 Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as Codex, Claude Desktop, VS Code MCP clients, and other agent runtimes — including **Nano Banana 3** (`1K`/`2K`, 5 aspect ratios, GIF, multi-image reference & edits), **Gemini Omni** video (`10s`/`15s`, up to 5 reference photos, uploaded video editing/remix, Video GIF), **Lyria 3.5** music (duration/vocals/18 genres + Photo-to-Music), Deep Research, NotebookLM, and async Tasks.
 
-Current version is `0.25.38`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
+Current version is `0.25.39`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
 Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Auto, Helium, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
@@ -66,19 +67,24 @@ The supported runtime is `mcp>=2,<3` plus `mcp-types>=2,<3`. CI exercises both c
 
 ## Install The Runtime Skill
 
-The current source runtime Skill is `0.25.38`. Install the public listing from ClawHub (and verify its displayed version when publication state matters):
+The current source runtime Skill is `0.25.39`. Install via **Claude Code Plugin Marketplace** (MCP server + Skills in one step):
+
+```bash
+/plugin install gemini-web-mcp --marketplace Luckycat133/gemini-web-mcp
+```
+
+Or install the public Skills from **ClawHub**:
 
 ```bash
 clawhub install gemini-web-mcp
+# Focused assistance-only Skill (ask, search, vision, Deep Research):
+clawhub install gemini-assist
 ```
 
-Or install directly from GitHub `main` with the cross-agent `skills` CLI:
+Or install directly from GitHub `main` with the cross-agent **`skills.sh` (`skills`)** CLI:
 
 ```bash
-npx --yes skills@1.5.21 add \
-  "https://github.com/Luckycat133/gemini-web-mcp#main" \
-  --skill gemini-web-mcp \
-  --agent codex --copy --yes
+npx --yes skills add Luckycat133/gemini-web-mcp --skill gemini-web-mcp
 ```
 
 This runtime skill teaches an agent how to operate the installed tools safely. Repository contributors should install the separate development skill:
@@ -346,3 +352,5 @@ Detailed guides are available in [docs/faq.md](docs/faq.md), [docs/quickstart.md
 Cookie recovery: run `gemini-web-cli refresh-cookies`. If browser database access is denied, an authorized browser integration can pipe scoped Gemini Cookie JSON directly into `gemini-web-cli refresh-cookies --stdin`. Credentials are verified against the same account before atomic publication; failures preserve the previous cache. Never put credentials in arguments, logs or ordinary temporary files. `/health` reports `chat_only: true` and `automatic_transport_fallback: false`.
 
 Accepted Chat turns without file attachments can recover one failed WebChannel session after HTTP 400 using the original request UUID and conversation. Account or reply identity changes refuse recovery. Attachment turns retain their uncertain outcome because attachment recovery has not been verified. This does not remove upstream model errors or guarantee short response times.
+
+<!-- mcp-name: io.github.luckycat133/gemini-web-mcp -->

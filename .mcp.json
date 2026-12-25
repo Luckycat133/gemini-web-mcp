@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "gemini-web": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/Luckycat133/gemini-web-mcp@main",
+        "gemini-web-mcp"
+      ],
+      "env": {
+        "GEMINI_AUTO_REFRESH": "false"
+      }
+    }
+  }
+}

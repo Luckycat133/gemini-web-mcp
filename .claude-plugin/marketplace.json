@@ -1,0 +1,18 @@
+{
+  "name": "gemini-web-mcp",
+  "owner": {
+    "name": "Luckycat133",
+    "url": "https://github.com/Luckycat133"
+  },
+  "metadata": {
+    "description": "Official Claude Code plugin marketplace for Gemini Web MCP and Agent Skills."
+  },
+  "plugins": [
+    {
+      "name": "gemini-web-mcp",
+      "version": "0.25.39",
+      "source": "./",
+      "description": "Unofficial local MCP server and Agent Skills for Gemini Web (chat, grounded web search, Deep Research, image/video/music generation, and Gemini Tasks)."
+    }
+  ]
+}

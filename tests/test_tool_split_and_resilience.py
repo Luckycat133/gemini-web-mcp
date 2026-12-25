@@ -284,9 +284,9 @@ def test_adaptive_wait_poll_interval():
 
 
 def test_no_sensitive_word_list_pre_interception():
-    """Verify SKILL policy avoids sensitive-word blocklists and pro maps to 4 Neon."""
+    """Verify SKILL policy avoids mechanical keyword censorship and pro maps to 4 Neon."""
     skill_text = (Path(__file__).resolve().parents[1] / ".agents/skills/gemini-web-mcp/SKILL.md").read_text(encoding="utf-8")
-    assert "Do **not** pre-screen or block prompts locally" in skill_text
+    assert "Avoid unnecessary mechanical keyword censorship" in skill_text
     assert "UPSTREAM_REJECTED" in skill_text
     # Ensure pro resolves to 4 Neon on Gemini 4 client
     c = ThinkingLevelGeminiClient()

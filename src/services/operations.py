@@ -246,13 +246,18 @@ class OperationService:
             if record.worker_token or record.phase not in {"created", "start_returned"}:
                 from .background import worker_active
                 active = worker_active(record, now=self.store.clock())
-                state = (OperationState(record.state) if active or record.state in {"failed", "unavailable"}
+                state = (OperationState(record.state) if active or record.state in {"failed", "unavailable", "timed_out", "cancelled"}
                          else OperationState.PARTIAL)
+                error_code = record.error_code or ("TIMED_OUT" if state is OperationState.TIMED_OUT else None)
                 data = OperationReadData(
                     operation_id=record.operation_id, operation=record.operation, state=state,
                     continuation_possible=active, report_available=False, worker_active=active,
-                    verification_status="worker_dispatched" if active else "dispatch_outcome_unverified",
-                    error_code=record.error_code,
+                    verification_status=(
+                        "worker_dispatched" if active
+                        else record.verification_status if state in {OperationState.TIMED_OUT, OperationState.CANCELLED}
+                        else "dispatch_outcome_unverified"
+                    ),
+                    error_code=error_code,
                 )
                 return _operation_read_result(data)
             return DomainResult.failure(
@@ -545,6 +550,8 @@ def _operation_failure_message(data: OperationReadData) -> str:
         return "Gemini Web replied without a media file and reported that direct media generation is unavailable for this turn."
     if data.verification_status in {"upstream_media_error_card_observed", "upstream_media_failure_reply_observed"}:
         return "Gemini Web returned an upstream media generation error card for this request."
+    if data.state is OperationState.TIMED_OUT:
+        return "The background operation timed out before upstream work could be verified."
     return "The background operation failed; no verified artifact was produced."
 
 

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from typing import Any
 
@@ -393,7 +394,8 @@ async def maintain_background_operations() -> None:
     media_rows = store.recoverable_media()
     workflow_rows = store.recoverable_web_workflows()
     research_rows = store.recoverable_research()
-    now = store.clock()
+    clock = getattr(store, "clock", time.time)
+    now = clock()
     if getattr(store, "has_active_worker", lambda **_kwargs: False)(now=now) or any(
         worker_active(record, now=now) for record in (*media_rows, *workflow_rows, *research_rows)
     ):
@@ -412,16 +414,38 @@ async def maintain_background_operations() -> None:
             return
 
 
+TASK_UNCOLLECTED_RELEASE_SECONDS = 24 * 60 * 60
+
+
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
     """Repair cleanup scheduling without releasing unresolved media protection."""
     account = current_account_key()
     if not account:
         return 0
+    clock = getattr(store, "clock", time.time)
+    now = clock()
     repaired = 0
     for record in store.cleanup_repair_candidates(account):
         if not operation_account_matches(record) or not record.upstream_chat_id:
             continue
         cid = record.upstream_chat_id
+        # One-shot non-retained Tasks whose caller never returned to read the
+        # answer must not stay cleanup-protected forever; RemoteChatCleanupManager
+        # still verifies schedule guards before any deletion.
+        if (
+            record.operation == "gemini_run_task"
+            and not record.retain_chat
+            and record.cleanup_protected
+            and record.state in {"completed", "failed"}
+            and record.phase in {"task_completed", "task_failed"}
+            and not worker_active(record, now=now)
+            and (now - (record.updated_at or record.created_at)) >= TASK_UNCOLLECTED_RELEASE_SECONDS
+        ):
+            store.release_cleanup(record.operation_id)
+            schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,
+                     source=f"{record.operation}:uncollected_expired")
+            repaired += 1
+            continue
         try:
             if (record.media_type
                     and (record.cleanup_protected or store.is_cleanup_protected(cid))):
