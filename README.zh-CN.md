@@ -165,7 +165,7 @@ HTTP 默认不按本地时间截止中断生成或排队；读流重连继续观
 
 ## 🚀 快速开始
 
-拆分版需要同时安装 `gemini-web-core` 0.1.2 和 `gemini-auto-approver` 0.1.1。可以使用本地 wheel，或从对应的源码分支安装。
+拆分版需要同时安装 `gemini-web-core`（`pyproject.toml` 声明为 `>=0.1.22,<0.2`）和 `gemini-auto-approver`。可以使用本地 wheel，或从对应的源码分支安装。
 
 ```bash
 uv pip install -e ../gemini-auto-approver -e ../gemini-web-core -e '.[all,dev]'

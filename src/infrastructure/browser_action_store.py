@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 from typing import Any
 
@@ -25,7 +26,9 @@ def _account(account_key: str) -> None:
 
 
 def _find_action(db: sqlite3.Connection, account_key: str, action_id: str) -> sqlite3.Row | None:
-    scope = account_key_scope(account_key)
+    scope = tuple(account_key_scope(account_key))
+    if not scope:
+        raise ValueError('Account identity could not be verified')
     placeholders = ','.join('?' for _ in scope)
     rows = db.execute(f'SELECT * FROM browser_actions WHERE account_key IN ({placeholders}) AND action_id=?',
                       (*scope, action_id)).fetchall()
@@ -49,19 +52,37 @@ class BrowserActionStore:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_operation_db_path()
 
+    def _assert_no_symlink_ancestors(self) -> None:
+        for ancestor in reversed((self.path, *self.path.parents)):
+            if ancestor != self.path and os.path.islink(ancestor):
+                raise ValueError(f'Refusing to open through symlink directory: {ancestor}')
+
     def _connect(self, account_key: str) -> sqlite3.Connection:
         _account(account_key)
+        self._assert_no_symlink_ancestors()
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        self._assert_no_symlink_ancestors()
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open(self.path, flags, 0o600)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f'Refusing to open non-regular file: {self.path}')
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
+        # Re-verify no ancestor symlink appeared before SQLite opens by path.
+        self._assert_no_symlink_ancestors()
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute('BEGIN IMMEDIATE')
             _account(account_key)
+            self._assert_no_symlink_ancestors()
+            # Verify SQLite opened the same regular-file inode as fd check.
+            db_inode = db.execute('PRAGMA database_list').fetchall()
+            if not any(row['name'] == 'main' and row['file'] for row in db_inode):
+                raise ValueError(f'SQLite main database not attached: {self.path}')
             db.execute('''CREATE TABLE IF NOT EXISTS browser_actions (
                 account_key TEXT NOT NULL, action_id TEXT NOT NULL,
                 chat_id TEXT NOT NULL, response_id TEXT NOT NULL, action TEXT NOT NULL,
@@ -72,7 +93,7 @@ class BrowserActionStore:
             if 'candidate_id' not in columns:
                 db.execute('ALTER TABLE browser_actions ADD COLUMN candidate_id TEXT')
             return db
-        except BaseException:
+        except Exception:
             db.close()
             raise
 
@@ -111,7 +132,7 @@ class BrowserActionStore:
             db.commit()
             assert row is not None
             return {**dict(row), 'new': True}
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:
@@ -153,7 +174,7 @@ class BrowserActionStore:
             _account(account_key)
             db.commit()
             return True
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:
@@ -169,7 +190,7 @@ class BrowserActionStore:
             _account(account_key)
             db.commit()
             return dict(row) if row is not None else None
-        except BaseException:
+        except Exception:
             db.rollback()
             raise
         finally:

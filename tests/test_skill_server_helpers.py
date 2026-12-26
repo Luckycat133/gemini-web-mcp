@@ -154,7 +154,7 @@ def test_error_text_logs_and_returns_textcontent():
     err = ValueError("boom")
     result = _error_text(err, "Chat")
     assert len(result) == 1
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [ValueError]: boom"
 
 
 def test_normalize_model_resolves_short_aliases():
@@ -340,7 +340,7 @@ def test_compact_prompts_create_preserves_unreadable_catalog_and_retries_after_r
     target.write_bytes(original)
 
     result = asyncio.run(skill_server.prompts(action="create", name="New", content="new text"))
-    assert result[0].text.startswith("Error:")
+    assert result[0].text.startswith("Error")
     assert target.read_bytes() == original
     assert skill_server._prompt_manager is None
 
@@ -392,7 +392,7 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
             patch.setattr(json, "dump", partial_write)
         else:
             patch.setattr(skill_server.os, "replace", failed_replace)
-        assert change().startswith("Error:")
+        assert change().startswith("Error [")
 
     assert target.read_bytes() == original
     assert target.stat().st_mode & 0o777 == 0o640
@@ -405,16 +405,17 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
     assert [item["name"] for item in get_prompts().list_all()] == (["First", "Second"] if action == "create" else [])
 
 
-def test_prompt_manager_replaces_linked_catalog_without_replacing_link(tmp_path, monkeypatch):
+def test_prompt_manager_refuses_to_write_through_symlink_catalog(tmp_path, monkeypatch):
     target = tmp_path / "actual.json"
     target.write_text('{"prompts": {}}', encoding="utf-8")
     alias = tmp_path / "linked.json"
     alias.symlink_to(target.name)
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
 
-    PromptManager(alias).create("Link", "保存")
+    with pytest.raises(ValueError, match="Refusing to write through symlink prompt catalog"):
+        PromptManager(alias).create("Link", "保存")
     assert alias.is_symlink()
-    assert PromptManager(target).get_by_name("Link")["content"] == "保存"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"prompts": {}}
 
 
 def test_prompt_manager_list_all_sorts_by_name_case_insensitive(tmp_path):
@@ -929,7 +930,7 @@ def test_history_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.history(action="list"))
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [RuntimeError]: boom"
 
 
 # ---------------------------------------------------------------------------
@@ -1114,7 +1115,7 @@ def test_account_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "_web_capabilities_payload",
                         lambda: (_ for _ in ()).throw(RuntimeError("cap err")))
     result = _run(skill_server.account(action="capabilities"))
-    assert result[0].text == "Error: cap err"
+    assert result[0].text == "Error [RuntimeError]: cap err"
 
 
 # ---------------------------------------------------------------------------
@@ -1416,7 +1417,7 @@ def test_scheduled_main_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.scheduled(action="list"))
-    assert result[0].text == "Error: boom"
+    assert result[0].text == "Error [RuntimeError]: boom"
 
 
 # ---------------------------------------------------------------------------
@@ -1504,7 +1505,7 @@ def test_create_top_level_exception(monkeypatch):
                         lambda *a: (_ for _ in ()).throw(ValueError("bad media")))
     _patch_client_seams(monkeypatch, SimpleNamespace())
     result = _run(skill_server.create(background=False, prompt="x"))
-    assert result[0].text == "Error: bad media"
+    assert result[0].text == "Error [ValueError]: bad media"
 
 
 def test_edit_returns_error_when_image_invalid(monkeypatch):
@@ -1522,7 +1523,7 @@ def test_edit_top_level_exception(monkeypatch):
                         lambda *a: (_ for _ in ()).throw(ValueError("bad model")))
     _patch_client_seams(monkeypatch, SimpleNamespace())
     result = _run(skill_server.edit(background=False, image_path="x", prompt="y"))
-    assert result[0].text == "Error: bad model"
+    assert result[0].text == "Error [ValueError]: bad model"
 
 
 # ---------------------------------------------------------------------------
@@ -1617,7 +1618,7 @@ def test_doctor_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "_doctor_payload",
                         lambda **kw: (_ for _ in ()).throw(RuntimeError("doc err")))
     result = _run(skill_server.doctor())
-    assert result[0].text == "Error: doc err"
+    assert result[0].text == "Error [RuntimeError]: doc err"
 
 
 def test_cleanup_top_level_exception(monkeypatch):
@@ -1628,7 +1629,7 @@ def test_cleanup_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "_cleanup_test_artifacts_payload",
                         AsyncMock(side_effect=RuntimeError("cleanup err")))
     result = _run(skill_server.cleanup())
-    assert result[0].text == "Error: cleanup err"
+    assert result[0].text == "Error [RuntimeError]: cleanup err"
 
 
 def test_prompts_top_level_exception(monkeypatch):
@@ -1636,7 +1637,7 @@ def test_prompts_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "get_prompts",
                         lambda: (_ for _ in ()).throw(RuntimeError("mgr err")))
     result = _run(skill_server.prompts(action="list"))
-    assert result[0].text == "Error: mgr err"
+    assert result[0].text == "Error [RuntimeError]: mgr err"
 
 
 def test_cookie_top_level_exception(monkeypatch):
@@ -1644,7 +1645,7 @@ def test_cookie_top_level_exception(monkeypatch):
     monkeypatch.setattr(skill_server, "get_cookie_status",
                         lambda: (_ for _ in ()).throw(RuntimeError("cookie err")))
     result = _run(skill_server.cookie(action="status"))
-    assert result[0].text == "Error: cookie err"
+    assert result[0].text == "Error [RuntimeError]: cookie err"
 
 
 # ---------------------------------------------------------------------------

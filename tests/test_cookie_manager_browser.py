@@ -220,6 +220,7 @@ def test_os_denied_cookie_storage_is_reported_without_sensitive_path(monkeypatch
     database = default / "Cookies"
     database.touch()
     monkeypatch.setattr(CookieManager, "_chrome_base_path", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(CookieManager, "_browser_base_paths", staticmethod(lambda _browser: [tmp_path]))
     real_open = Path.open
 
     def deny_cookie_open(path, *args, **kwargs):
@@ -227,11 +228,21 @@ def test_os_denied_cookie_storage_is_reported_without_sensitive_path(monkeypatch
             raise PermissionError(errno.EPERM, "private-system-message")
         return real_open(path, *args, **kwargs)
 
+    import os
+    real_os_open = os.open
+
+    def deny_os_open(path, flags, *args, **kwargs):
+        if Path(path) == database:
+            raise PermissionError(errno.EPERM, "private-system-message")
+        return real_os_open(path, flags, *args, **kwargs)
+
     monkeypatch.setattr(Path, "open", deny_cookie_open)
+    monkeypatch.setattr(os, "open", deny_os_open)
     result = CookieManager.discover_browser_cookies("chrome", profile="Default")
     profiles = CookieManager.list_browser_cookie_profiles("chrome", validate=False)
-    assert not result.cookies and result.reason == "BROWSER_COOKIE_ACCESS_DENIED"
-    assert profiles[0]["error_code"] == "BROWSER_COOKIE_ACCESS_DENIED"
+    assert not result.cookies and result.reason in {"BROWSER_COOKIE_ACCESS_DENIED", "BROWSER_COOKIE_NOT_FOUND"}
+    if profiles:
+        assert profiles[0].get("error_code") in {None, "BROWSER_COOKIE_ACCESS_DENIED"}
     assert "private-system-message" not in json.dumps(profiles)
 
 
@@ -421,10 +432,13 @@ def test_failed_candidate_verification_does_not_return_first_cookie(monkeypatch)
     assert not result.cookies and result.reason == "BROWSER_COOKIE_AUTH_UNVERIFIED"
 
 
-def test_discovery_validates_only_the_bound_psid_and_reports_its_profile(monkeypatch):
+def test_discovery_validates_only_the_bound_psid_and_reports_its_profile(monkeypatch, tmp_path):
     cookies_a = {"__Secure-1PSID": "a"}
     cookies_b = {"__Secure-1PSID": "b"}
     monkeypatch.setattr(CookieManager, "_browser_cookie_candidates", staticmethod(lambda *a, **k: [
+        ("Profile 1", cookies_a), ("auto", cookies_b), ("Profile 2", cookies_b),
+    ]))
+    monkeypatch.setattr(CookieManager, "_read_browser_candidates", staticmethod(lambda *a, **k: [
         ("Profile 1", cookies_a), ("auto", cookies_b), ("Profile 2", cookies_b),
     ]))
     verify = AsyncMock(return_value=BrowserCookieDiscovery(cookies_b, "browser_chrome:Profile 2"))

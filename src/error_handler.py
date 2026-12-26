@@ -69,27 +69,27 @@ def handle_error(exception: Exception) -> dict[str, Any]:
         dict: 包含 error_code, message, solution, actionable, tool
     """
     error_str = str(exception).lower()
-    
-    # 识别常见错误模式
-    if "psid" in error_str or "cookie" in error_str:
-        if "not set" in error_str or "missing" in error_str:
-            return ERROR_CODES["NO_COOKIE"]
-        else:
-            return ERROR_CODES["INVALID_COOKIE"]
-    
-    if "network" in error_str or "connection" in error_str or "timeout" in error_str:
+    error_type = type(exception).__name__.lower()
+
+    # 保持历史顺序敏感的子串分类契约（tests/test_error_and_session.py）
+    if "no cookie" in error_str or "missing psid" in error_str or "psid not set" in error_str or "psid is not set" in error_str or "no psid" in error_str or ("cookie" in error_str and "missing" in error_str):
+        return ERROR_CODES["NO_COOKIE"]
+    if "cookie" in error_str or "invalid cookie" in error_str or "expired cookie" in error_str or "cookie expired" in error_str or "cookie invalid" in error_str or "authentication" in error_type or "cookie" in error_type:
+        return ERROR_CODES["INVALID_COOKIE"]
+
+    if "connectionerror" in error_type or "timeouterror" in error_type or "network" in error_str or "timeout" in error_str or "connection refused" in error_str or "timed out" in error_str:
         return ERROR_CODES["NETWORK_ERROR"]
-    
-    if "session" in error_str and ("not found" in error_str or "不存在" in error_str):
+
+    if "session" in error_str or "会话" in error_str:
         return ERROR_CODES["SESSION_NOT_FOUND"]
-    
-    if "model" in error_str and ("not available" in error_str or "unavailable" in error_str):
+
+    if "model" in error_str and ("unavailable" in error_str or "not available" in error_str or "不可用" in error_str):
         return ERROR_CODES["MODEL_UNAVAILABLE"]
-    
-    if "rate" in error_str or "limit" in error_str:
+
+    if "rate limit" in error_str or "quota exceeded" in error_str or "too many requests" in error_str or "rate_limit" in error_str or "limit" in error_str:
         return ERROR_CODES["RATE_LIMIT"]
-    
-    if "image" in error_str or "pillow" in error_str:
+
+    if "pil" in error_str or "unidentifiedimageerror" in error_type or "image load failed" in error_str or "image_load_failed" in error_str or "image" in error_str:
         return ERROR_CODES["IMAGE_LOAD_FAILED"]
     
     # 默认错误处理

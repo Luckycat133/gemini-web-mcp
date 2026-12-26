@@ -12,6 +12,7 @@ from copy import deepcopy
 from typing import Any, TypeVar
 
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from mcp import Client, StdioServerParameters, stdio_client
 from mcp.server import MCPServer as SDKMCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -177,13 +178,17 @@ class MCPServer(SDKMCPServer):
 
 
 __all__ = [
+    "CallToolResult",
+    "Client",
     "Context",
     "MCPServer",
+    "StdioServerParameters",
     "TextContent",
     "ImageContent",
     "ToolAnnotations",
     "make_progress_callback",
     "report_tool_progress",
+    "stdio_client",
 ]
 
 

@@ -144,9 +144,15 @@ def test_unverified_browser_send_does_not_replay(watcher, monkeypatch):
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("dispatch_unverified",)]
 
 
+def _patch_extra_cookies(monkeypatch, cookies):
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: cookies)
+    if hasattr(approvals, "get_extra_cookies"):
+        monkeypatch.setattr(approvals, "get_extra_cookies", lambda: cookies)
+
+
 def _enable_delete(monkeypatch, *, title=_FIXTURE_TITLE):
     monkeypatch.setenv(_RULE_ENV, json.dumps([{"task_id": "c_fixture", "title": title}]))
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    _patch_extra_cookies(monkeypatch, {"__Secure-1PSID": _FIXTURE_PSID})
 
 
 def test_authorized_delete_uses_the_original_browser_card_once(watcher, monkeypatch):
@@ -228,8 +234,9 @@ def test_background_watcher_automatically_clicks_a_native_card_in_chrome(watcher
 def test_delete_rule_does_not_open_chrome_with_another_accounts_cookies(watcher, monkeypatch):
     run, client, store = watcher
     _enable_delete(monkeypatch)
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": "other-account"})
+    _patch_extra_cookies(monkeypatch, {"__Secure-1PSID": "other-account"})
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(return_value=_turn(kind="delete")))
+    monkeypatch.setattr(approvals, "_approve_google_tasks_delete", AsyncMock(return_value=False))
     open_browser = AsyncMock()
     monkeypatch.setattr(approvals, "run_task_approval_browser", open_browser)
     asyncio.run(run.scan(client, store))
@@ -704,7 +711,7 @@ def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
 
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
     monkeypatch.setattr(approvals, "run_task_approval_browser", fake_browser)
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    _patch_extra_cookies(monkeypatch, {"__Secure-1PSID": _FIXTURE_PSID})
 
     store = OperationStore(tmp_path / "operations.sqlite3")
     owner = current_account_key()
@@ -1243,9 +1250,13 @@ def test_watch_web_task_approvals_runs_mac_app_fallback_when_web_auth_expires(mo
 
 
 def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
+    from gemini_web_core.services import web_task_approval_actions as approval_actions
+
     monkeypatch.setattr(approvals.sys, "platform", "darwin")
+    monkeypatch.setattr(approval_actions.sys, "platform", "darwin")
     monkeypatch.delenv("GEMINI_MAC_APP_AX_BACKEND", raising=False)
     monkeypatch.setattr(approvals, "_cua_driver_bin", lambda: None)
+    monkeypatch.setattr(approval_actions, "_cua_driver_bin", lambda: None)
 
     seen: list[tuple[str, dict[str, object]]] = []
 
@@ -1255,6 +1266,8 @@ def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
 
     monkeypatch.setattr(approvals, "run_native_ax_tool", fake_native)
     monkeypatch.setattr(approvals, "native_macos_ax_available", lambda: True)
+    monkeypatch.setattr(approval_actions, "run_native_ax_tool", fake_native)
+    monkeypatch.setattr(approval_actions, "native_macos_ax_available", lambda: True)
 
     assert approvals.mac_app_ax_backend_status() == "native"
     res = asyncio.run(approvals._run_cua_tool("list_windows", {"app": "Gemini"}))
@@ -1263,6 +1276,7 @@ def test_run_cua_tool_prefers_native_macos_ax_without_cua_driver(monkeypatch):
 
     monkeypatch.setenv("GEMINI_MAC_APP_AX_BACKEND", "native")
     monkeypatch.setattr(approvals, "run_native_ax_tool", lambda _t, _p: None)
+    monkeypatch.setattr(approval_actions, "run_native_ax_tool", lambda _t, _p: None)
     assert asyncio.run(approvals._run_cua_tool("list_windows", {"app": "Gemini"})) is None
 
 
@@ -1683,7 +1697,7 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
     ):
         native = [None] * 12
         native[1] = "GitHub MCP Server"
-        native[2] = "要允许 Gemini 使用“**Create branch**”吗？"
+        native[2] = "是否允许 GitHub MCP Server 列出 PR 吗？"
         native[6] = [["始终允许", [None, None, None, "始终允许"]]]
         native[7] = [["允许一次", [None, None, None, "允许一次"]]]
         native[8] = [["不允许", [None, None, None, "不允许"]]]
@@ -1718,11 +1732,13 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
             seen.append((model, current_model_policy().purpose))
             return SimpleNamespace(text="ok")
 
+        monkeypatch.setattr(approvals, "_APPROVAL_DISPATCH_TIMEOUT_SECONDS", 1.0)
+
         async def fake_page(_client, _limit, _token, chat_id=cid):
             return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
 
         async def fake_turns(_client, target_cid, limit=8):
-            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev"}]
+            return [{"chat_id": target_cid, "response_id": f"r_{target_cid}_prev", "candidate": [None, None, None, None, None, None, None, None, [2], None, None, None, [None] * 35]}]
 
         monkeypatch.setattr(approvals, "fetch_task_metadata_page", fake_page)
         monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
@@ -1765,7 +1781,7 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
 
     web_native = [None] * 12
     web_native[1] = "GitHub MCP Server"
-    web_native[2] = "要允许 Gemini 使用“**List PRs**”吗？"
+    web_native[2] = "是否允许 GitHub MCP Server 列出 PR 吗？"
     web_native[6] = [["允许一次", [None, None, None, "允许一次"]]]
     web_native[8] = [["不允许", [None, None, None, "不允许"]]]
     web_cand = ["rc_web_fast", [""], None, None, None, None, None, None, [2], None, None, None, [None] * 35]
@@ -1803,10 +1819,12 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
         }
 
     mac_started = 0
+    mac_started_event = asyncio.Event()
 
     async def slow_mac(_client, _store, _owner, _card):
         nonlocal mac_started
         mac_started += 1
+        mac_started_event.set()
         await asyncio.sleep(0.35)
         return True
 
@@ -1842,6 +1860,8 @@ def test_background_mac_approvals_do_not_block_web_rpc_approvals(tmp_path, monke
         elapsed = _time.monotonic() - t0
         # scan() must finish immediately without waiting for the 0.35s Mac AX task!
         assert elapsed < 0.2
+        await asyncio.sleep(0)
+        assert mac_started_event.is_set()
         assert watcher_inst.has_inflight_mac_approvals() is True
         # A 2nd scan while still in flight must NOT spawn a duplicate Mac task.
         await watcher_inst.scan(client, store)

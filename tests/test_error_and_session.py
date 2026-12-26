@@ -57,14 +57,10 @@ def test_handle_error_session_not_found():
     assert info is ERROR_CODES["SESSION_NOT_FOUND"]
 
 
-def test_handle_error_session_not_found_chinese_falls_back_to_generic():
-    """handle_error 只匹配英文 'session' 关键字，中文 '会话' 不会被识别。
-
-    这是已知行为：error_str 经 .lower() 处理，但 'session' 子串匹配
-    不会命中中文。此测试记录现状。
-    """
+def test_handle_error_session_not_found_chinese_matches_session_not_found():
+    """handle_error matches both English 'session' and Chinese '会话' keywords."""
     info = handle_error(Exception("会话 sess_5 不存在"))
-    assert info["actionable"] is False  # 走到 generic fallback
+    assert info is ERROR_CODES["SESSION_NOT_FOUND"]
 
 
 def test_handle_error_model_unavailable():

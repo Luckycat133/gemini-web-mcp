@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from ..domain import (
@@ -25,9 +25,6 @@ from ..domain.task_schedules import (
     DEFAULT_SCHEDULE_LIST_LIMIT,
     KIND_REMY_TASK,
     MAX_SCHEDULE_GET_CHARS,
-    MAX_SCHEDULE_ID_LENGTH,
-    MAX_SCHEDULE_LIST_LIMIT,
-    MAX_SCHEDULE_LIST_OFFSET,
     STATUS_ACCOUNT_MISMATCH,
     STATUS_ACCOUNT_REQUIRED,
     STATUS_ABSENT,
@@ -37,7 +34,6 @@ from ..domain.task_schedules import (
     STATUS_UNVERIFIED,
     STATUS_VERIFIED,
     STATUS_WRONG_IDENTITY,
-    TASK_SCHEDULE_STATUS_ACTIVE,
     TaskSchedule,
     TaskScheduleGetData,
     TaskScheduleMutationData,
@@ -48,34 +44,31 @@ from ..domain.task_schedules import (
     truncate_text,
     validate_create_spec,
 )
-from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.services.deadlines import await_before_deadline
+
+from .task_schedules_models import (
+    CLIENT_INITIALIZER_DEADLINE,
+    TaskScheduleDependencies,
+    _PATCH_KEYS,
+)
+from .task_schedules_parsing import (
+    format_mutation_output,
+    has_no_update_change,
+    is_exact_status,
+    is_valid_limit,
+    is_valid_max_chars,
+    is_valid_offset,
+    is_valid_schedule_id,
+    scrub_mutation_data,
+    truncate_schedule_for_output,
+    verify_create_read_back,
+    verify_status_read_back,
+    verify_update_read_back,
+)
 
 _logger = logging.getLogger(__name__)
 
-# Bounded deadline for the client initializer await; tests may monkeypatch
-# this to a small value to keep timeout-path tests fast.
-CLIENT_INITIALIZER_DEADLINE = 30.0
-
-
-@dataclass(frozen=True)
-class TaskScheduleDependencies:
-    """Injectable transport and account callbacks; Root connects observed contracts.
-
-    ``client_provider`` is a synchronous object accessed after
-    ``client_initializer`` has been awaited; it is never awaited itself.
-    ``update_schedule`` accepts an ``expected_before`` keyword argument.
-    """
-
-    client_provider: Callable[[], Any]
-    client_initializer: Callable[[], Awaitable[Any]]
-    list_schedules: Callable[[Any], Awaitable[TaskSchedulePage]]
-    get_schedule: Callable[[Any, str], Awaitable[TaskSchedule | None]]
-    create_schedule: Callable[[Any, dict[str, Any]], Awaitable[TaskSchedule | None]]
-    update_schedule: Callable[..., Awaitable[TaskSchedule | None]]
-    delete_schedule: Callable[[Any, str], Awaitable[Any]]
-    account_key_provider: Callable[[], str | None] = current_account_key
-
+_is_exact_status = is_exact_status
 
 class TaskScheduleService:
     """Fresh Remy Task schedule reads and read-back-verified mutations."""
@@ -1182,6 +1175,8 @@ class TaskScheduleService:
 
     # ------------------------------------------------------------- helpers
 
+    # ------------------------------------------------------------- helpers
+
     def _account_identity(self) -> str | None:
         try:
             return self._dependencies.account_key_provider()
@@ -1190,48 +1185,37 @@ class TaskScheduleService:
 
     @staticmethod
     def _valid_schedule_id(value: Any) -> bool:
-        return isinstance(value, str) and 1 <= len(value) <= MAX_SCHEDULE_ID_LENGTH
+        return is_valid_schedule_id(value)
 
     @staticmethod
     def _valid_limit(value: Any) -> bool:
-        return type(value) is int and 1 <= value <= MAX_SCHEDULE_LIST_LIMIT
+        return is_valid_limit(value)
 
     @staticmethod
     def _valid_offset(value: Any) -> bool:
-        return type(value) is int and 0 <= value <= MAX_SCHEDULE_LIST_OFFSET
+        return is_valid_offset(value)
 
     @staticmethod
     def _valid_max_chars(value: Any) -> bool:
-        return (
-            isinstance(value, int)
-            and not isinstance(value, bool)
-            and 1 <= value <= MAX_SCHEDULE_GET_CHARS
-        )
+        return is_valid_max_chars(value)
 
     @staticmethod
     def _scrub_data(data: TaskScheduleMutationData) -> TaskScheduleMutationData:
         """Scrub before/after (old account instructions) on account mismatch."""
-        return replace(data, before=None, after=None)
+        return scrub_mutation_data(data)
 
     @staticmethod
     def _truncate_for_output(
         schedule: TaskSchedule | None, max_chars: int
     ) -> TaskSchedule | None:
         """Truncate instructions on a TaskSchedule for output (never before verification)."""
-        if schedule is None:
-            return None
-        instructions, truncated = truncate_text(schedule.instructions, max_chars)
-        return replace(schedule, instructions=instructions, instructions_truncated=truncated)
+        return truncate_schedule_for_output(schedule, max_chars)
 
     def _output_boundary(
         self, data: TaskScheduleMutationData, max_chars: int
     ) -> TaskScheduleMutationData:
         """Single output boundary: truncate before/after instructions for return."""
-        return replace(
-            data,
-            before=self._truncate_for_output(data.before, max_chars),
-            after=self._truncate_for_output(data.after, max_chars),
-        )
+        return format_mutation_output(data, max_chars)
 
     async def _dispatch_mutation(
         self,
@@ -1270,119 +1254,29 @@ class TaskScheduleService:
         except Exception:
             return replace(data, changed=None, accepted=None, mutation_sent=None), None, True
 
+
     @staticmethod
     def _no_update_change(before: TaskSchedule, normalized: dict[str, Any]) -> bool:
         """Return True if the merged spec matches the before schedule exactly."""
-        if normalized["title"] != before.title:
-            return False
-        if normalized["instructions"] != before.instructions:
-            return False
-        if normalized["timezone"] != before.timezone:
-            return False
-        if normalized["starts_at"] != before.starts_at:
-            return False
-        if normalized["ends_at"] != before.ends_at:
-            return False
-        # Compare triggers: same frequency and same logical args.
-        before_trigger = dict(before.trigger or {})
-        if normalized["trigger"] != before_trigger:
-            return False
-        return True
+        return has_no_update_change(before, normalized)
 
     @staticmethod
     def _verify_create(
         normalized: dict[str, Any], created: TaskSchedule, read_back: TaskSchedule | None
     ) -> tuple[bool, str]:
-        if read_back is None:
-            return False, STATUS_ABSENT
-        if read_back.schedule_id != created.schedule_id:
-            return False, STATUS_WRONG_IDENTITY
-        if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
-            return False, STATUS_WRONG_IDENTITY
-        # Create status must be active.
-        if read_back.status != TASK_SCHEDULE_STATUS_ACTIVE:
-            return False, STATUS_READ_ERROR
-        if read_back.title != normalized["title"]:
-            return False, STATUS_READ_ERROR
-        if read_back.instructions != normalized["instructions"]:
-            return False, STATUS_READ_ERROR
-        if read_back.timezone != normalized["timezone"]:
-            return False, STATUS_READ_ERROR
-        if read_back.trigger != normalized["trigger"]:
-            return False, STATUS_READ_ERROR
-        if read_back.starts_at != normalized["starts_at"]:
-            return False, STATUS_READ_ERROR
-        if read_back.ends_at != normalized["ends_at"]:
-            return False, STATUS_READ_ERROR
-        # Preserved association to the acknowledged (created) object.
-        if read_back.conversation_id != created.conversation_id:
-            return False, STATUS_READ_ERROR
-        if read_back.project_id != created.project_id:
-            return False, STATUS_READ_ERROR
-        return True, STATUS_VERIFIED
+        return verify_create_read_back(normalized, created, read_back)
 
     @staticmethod
     def _verify_update(
         normalized: dict[str, Any], before: TaskSchedule, read_back: TaskSchedule | None
     ) -> tuple[bool, str]:
-        if read_back is None:
-            return False, STATUS_ABSENT
-        if read_back.schedule_id != before.schedule_id:
-            return False, STATUS_WRONG_IDENTITY
-        if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
-            return False, STATUS_WRONG_IDENTITY
-        # Status is preserved by update (status changes go through set_status).
-        if read_back.status != before.status:
-            return False, STATUS_READ_ERROR
-        if read_back.title != normalized["title"]:
-            return False, STATUS_READ_ERROR
-        if read_back.instructions != normalized["instructions"]:
-            return False, STATUS_READ_ERROR
-        if read_back.timezone != normalized["timezone"]:
-            return False, STATUS_READ_ERROR
-        if read_back.trigger != normalized["trigger"]:
-            return False, STATUS_READ_ERROR
-        if read_back.starts_at != normalized["starts_at"]:
-            return False, STATUS_READ_ERROR
-        if read_back.ends_at != normalized["ends_at"]:
-            return False, STATUS_READ_ERROR
-        # Preserved conversation/project IDs must match the pre-read.
-        if read_back.conversation_id != before.conversation_id:
-            return False, STATUS_READ_ERROR
-        if read_back.project_id != before.project_id:
-            return False, STATUS_READ_ERROR
-        return True, STATUS_VERIFIED
+        return verify_update_read_back(normalized, before, read_back)
 
     @staticmethod
     def _verify_status(
         status: int, before: TaskSchedule, read_back: TaskSchedule | None
     ) -> tuple[bool, str]:
-        if read_back is None:
-            return False, STATUS_ABSENT
-        if read_back.schedule_id != before.schedule_id:
-            return False, STATUS_WRONG_IDENTITY
-        if type(read_back.kind) is not int or read_back.kind != KIND_REMY_TASK:
-            return False, STATUS_WRONG_IDENTITY
-        if read_back.status != status:
-            return False, STATUS_READ_ERROR
-        # Preserve every other field incl IDs/kind/CID/project.
-        if read_back.title != before.title:
-            return False, STATUS_READ_ERROR
-        if read_back.instructions != before.instructions:
-            return False, STATUS_READ_ERROR
-        if read_back.timezone != before.timezone:
-            return False, STATUS_READ_ERROR
-        if read_back.trigger != before.trigger:
-            return False, STATUS_READ_ERROR
-        if read_back.starts_at != before.starts_at:
-            return False, STATUS_READ_ERROR
-        if read_back.ends_at != before.ends_at:
-            return False, STATUS_READ_ERROR
-        if read_back.conversation_id != before.conversation_id:
-            return False, STATUS_READ_ERROR
-        if read_back.project_id != before.project_id:
-            return False, STATUS_READ_ERROR
-        return True, STATUS_VERIFIED
+        return verify_status_read_back(status, before, read_back)
 
     def _mutation_failure(
         self,
@@ -1411,18 +1305,21 @@ class TaskScheduleService:
         )
 
 
-def _is_exact_status(value: Any) -> bool:
-    return type(value) is int and value in (1, 2)
-
-
-# Patch keys accepted by update_schedule (everything in a create spec except
-# read-only/system fields). "status" is intentionally excluded: status changes
-# go through set_status only.
-_PATCH_KEYS = frozenset({
-    "title", "instructions", "timezone", "frequency",
-    "time", "weekdays", "days_of_month", "month", "day", "minute", "at",
-    "starts_at", "ends_at", "window",
-})
-
-
-__all__ = ["TaskScheduleDependencies", "TaskScheduleService"]
+__all__ = [
+    "CLIENT_INITIALIZER_DEADLINE",
+    "TaskScheduleDependencies",
+    "TaskScheduleService",
+    "_PATCH_KEYS",
+    "_is_exact_status",
+    "format_mutation_output",
+    "has_no_update_change",
+    "is_valid_limit",
+    "is_valid_max_chars",
+    "is_valid_offset",
+    "is_valid_schedule_id",
+    "scrub_mutation_data",
+    "truncate_schedule_for_output",
+    "verify_create_read_back",
+    "verify_status_read_back",
+    "verify_update_read_back",
+]

@@ -89,3 +89,80 @@ def test_metadata_only_and_no_schema_version_change(store):
     with pytest.raises(TypeError):
         claim(store, text='SECRET', x=100)
     assert b'SECRET' not in store.path.read_bytes()
+
+
+def test_empty_account_scope_raises_value_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    monkeypatch.setattr(module, 'account_key_scope', lambda _: ())
+    BrowserActionStore(tmp_path / 'private' / 'operations.sqlite3')
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        'CREATE TABLE browser_actions ('
+        'account_key TEXT, action_id TEXT, chat_id TEXT, response_id TEXT, '
+        'action TEXT, expected_frame_sha256 TEXT, state TEXT, artifact_id TEXT, '
+        'created_at REAL, updated_at REAL, candidate_id TEXT)'
+    )
+    with pytest.raises(ValueError, match='Account identity could not be verified'):
+        module._find_action(conn, 'account-a', 'action_' + 'a' * 25)
+    conn.close()
+
+
+def test_connect_rejects_symlink_db_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    real_db = tmp_path / 'real.sqlite3'
+    real_db.write_bytes(b'')
+    link_db = tmp_path / 'private' / 'operations.sqlite3'
+    link_db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    link_db.symlink_to(real_db)
+    store = BrowserActionStore(link_db)
+    with pytest.raises(OSError):
+        claim(store)
+
+
+def test_connect_rejects_symlink_ancestor_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    real_dir = tmp_path / 'real_private'
+    real_dir.mkdir(mode=0o700)
+    link_dir = tmp_path / 'private'
+    link_dir.symlink_to(real_dir)
+    store = BrowserActionStore(link_dir / 'operations.sqlite3')
+    with pytest.raises(ValueError, match='Refusing to open through symlink directory'):
+        claim(store)
+
+
+def test_claim_migrates_legacy_table_without_candidate_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-a')
+    db_path = tmp_path / 'private' / 'operations.sqlite3'
+    db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with sqlite3.connect(db_path) as db:
+        db.execute('''CREATE TABLE browser_actions (
+            account_key TEXT NOT NULL, action_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL, response_id TEXT NOT NULL, action TEXT NOT NULL,
+            expected_frame_sha256 TEXT NOT NULL, state TEXT NOT NULL,
+            artifact_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            PRIMARY KEY (account_key, action_id))''')
+        db.commit()
+    store = BrowserActionStore(db_path)
+    claimed = claim(store, candidate_id='rc_migrated')
+    assert claimed['new'] is True
+    assert claimed['candidate_id'] == 'rc_migrated'
+
+
+def test_finish_invalid_transitions_and_artifact_conflict(store):
+    action_id = claim(store)['action_id']
+    with pytest.raises(ValueError, match='Invalid action state'):
+        store.finish('account-a', action_id, state='claimed')
+    with pytest.raises(ValueError, match='Artifact requires verified outcome'):
+        store.finish('account-a', action_id, state='dispatched', artifact_id='art_1')
+    assert store.finish('account-a', action_id, state='verified', artifact_id='art_1')
+    assert not store.finish('account-a', action_id, state='dispatched')
+    assert not store.finish('account-a', action_id, state='verified', artifact_id='art_2')
+
+
+def test_read_account_scope_mismatch_rejected(store, monkeypatch):
+    claimed = claim(store)
+    monkeypatch.setattr(module, 'current_account_key', lambda: 'account-b')
+    assert store.read('account-b', claimed['action_id']) is None
+    with pytest.raises(ValueError, match='Account identity could not be verified'):
+        store.read('account-a', claimed['action_id'])

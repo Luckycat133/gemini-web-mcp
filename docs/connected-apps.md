@@ -17,7 +17,7 @@ Google 的 [Connected Apps 使用说明](https://support.google.com/gemini/answe
 
 [Task 说明](https://support.google.com/gemini/answer/17094507?hl=en) 描述了委托执行、工作面板、继续指示及浏览器操作。默认用 Chat 回答、写作、分析和完成受支持的直接 App 请求；需要持续执行、跟踪工作或操作网站的委托再选 Task。Chat 同样能处理多步骤请求、修改 App 数据和运行定时内容。Task 与 Chat scheduled actions 不等同，不能将现有定时操作当作 Task 的实现。
 
-此前界面观察到的 Chat 模型为 3.5 Flash-Lite、3.8 Flash、3.1 Pro 和 4 Argon；Flash 显示低、中、高三个思考级别。以下是当时看到的入口，不代表所有入口均已验证可执行：
+此前界面观察到的 Chat 模型为 3.5 Flash-Lite、3.8 Flash、3.1 Pro 与 4 Helium（原 Argon／Hydrogen 路由已迁至 Helium／Neon／Carbon，旧别名仅在目录仍提供时保留）；Flash 显示低、中、高三个思考级别。以下是当时看到的入口，不代表所有入口均已验证可执行：
 
 | 界面位置 | 观察到的应用 |
 | --- | --- |
@@ -45,7 +45,7 @@ Task 时间计划、显式远程浏览器输入和持久偏好通过 `account-fu
 
 公共 [聊天会话模块](https://www.gstatic.com/bg3/boq-bard-web/islands/assets/useChatSession-Bco4Wfpn.js) 中可见 `remyProcessingState`、步骤与工具事件，以及独立的 Notebook 附件构造。此前检查的工具同意和 TaskConfirmation 结构并未建立完整权限提交合同；包含 ScheduledTask 的结构不能直接当作新 Task 模式。
 
-[WebChannel 编解码](../src/infrastructure/webchannel.py) 和 ProcessSession 的授权握手／响应探测属于独立研究。握手成功、看到 CID 或收到控制帧都不足以证明完成生成；不将未完成的实验描述为生产支持。当前已验证的 Notebook／Task 路径不依赖生产 ProcessSession 适配。
+`gemini_web_core.infrastructure.webchannel` in `gemini-web-core` 和 ProcessSession 的授权握手／响应探测属于独立研究。握手成功、看到 CID 或收到控制帧都不足以证明完成生成；不将未完成的实验描述为生产支持。当前已验证的 Notebook／Task 路径不依赖生产 ProcessSession 适配。
 
 ## 尚待适配的控制
 

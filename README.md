@@ -144,7 +144,7 @@ Key optional gateway environment variables:
 
 ## Install The MCP Server
 
-For this split checkout, install `gemini-web-core` 0.1.2 and `gemini-auto-approver` 0.1.1 alongside MCP from matching local wheels or source checkouts.
+For this split checkout, install `gemini-web-core` (`>=0.1.22,<0.2` in `pyproject.toml`) and `gemini-auto-approver` alongside MCP from matching local wheels or source checkouts.
 
 ```bash
 uv pip install -e ../gemini-auto-approver -e ../gemini-web-core -e '.[all,dev]'

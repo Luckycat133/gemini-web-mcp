@@ -42,6 +42,9 @@ def _static_partial_poll_limit(record: OperationRecord) -> int | None:
     return None
 
 
+_worker_logger = logging.getLogger(__name__)
+
+
 async def _heartbeat(store: OperationStore, operation_id: str, token: str) -> None:
     while store.heartbeat_worker(operation_id, token):
         await asyncio.sleep(10)
@@ -169,8 +172,11 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if (record.state in {"failed", "unavailable", "cancelled"} and not retry_failed_answer) or not record.upstream_chat_id:
                     break
                 await asyncio.sleep(poll_seconds)
-                if record.state != "completed":
-                    await recover_task_job(record, store=store, worker_token=token)
+                latest = store.get(operation_id)
+                if latest is None or not operation_account_matches(latest) or not store.is_worker_owner(operation_id, token):
+                    break
+                if latest.state != "completed":
+                    await recover_task_job(latest, store=store, worker_token=token)
             return
         if kind in {"research", "research_resume", "research_observe"}:
             if kind != "research_observe":
@@ -305,6 +311,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 finalization_cancelled = error
         except Exception:
             cleanup_uncertain = True
+            _worker_logger.debug("Worker heartbeat cleanup check failed for %s", operation_id, exc_info=True)
         try:
             if kind in {"media", "media_resume"} and not store.is_worker_owner(operation_id, token):
                 # A superseded observer must not drain another owner's work.
@@ -314,11 +321,13 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                     reconciled_media_cleanup = True
         except Exception:
             cleanup_uncertain = True
+            _worker_logger.debug("Worker ownership check failed for %s", operation_id, exc_info=True)
         try:
             store.retire_worker(operation_id, token)
         except Exception as error:
             retirement_error = error
             cleanup_uncertain = True
+            _worker_logger.warning("Worker retirement failed for %s: %s", operation_id, type(error).__name__)
         # Only due, unprotected cleanup is eligible. Active operations remain protected.
         try:
             from gemini_web_core.client_wrapper import _cleanup_manager, _drain_due_cleanup, _client_manager, schedule_remote_chat_cleanup
@@ -333,21 +342,21 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                                 store, _cleanup_manager.get_cleanup_observation, schedule_remote_chat_cleanup,
                             )
                         except Exception:
-                            pass
+                            _worker_logger.debug("Cleanup repair failed for %s", operation_id, exc_info=True)
                         await asyncio.wait_for(_drain_due_cleanup(), 20)
             except asyncio.CancelledError as error:
                 finalization_cancelled = error
             except Exception:
-                pass
+                _worker_logger.debug("Cleanup drain failed for %s", operation_id, exc_info=True)
             finally:
                 try:
                     await asyncio.wait_for(_client_manager.reset_async(), 10)
                 except asyncio.CancelledError as error:
                     finalization_cancelled = error
                 except Exception:
-                    pass
+                    _worker_logger.debug("Client reset failed for %s", operation_id, exc_info=True)
         except Exception:
-            pass
+            _worker_logger.debug("Worker teardown cleanup imports failed for %s", operation_id, exc_info=True)
         if pending_error is None:
             if finalization_cancelled is not None:
                 raise finalization_cancelled

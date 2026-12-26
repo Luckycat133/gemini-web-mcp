@@ -21,8 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from mcp import Client, StdioServerParameters, stdio_client
-from mcp_types import CallToolResult
+from .adapters.mcp_sdk import CallToolResult, Client, StdioServerParameters, stdio_client
 from .surfaces.catalogs import FUNCTION_TOOLS
 
 

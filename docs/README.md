@@ -36,6 +36,10 @@
 
 ### 技术文档
 - [技术架构](./architecture.md) - 系统设计
+- [Agent 验证合同](./agent-verification.md) - 产物、接入、工具面、打包与发布验证契约
+- [Connected Apps 与网关](./connected-apps.md) - 分仓 WebChannel 参考与模型观测说明
+- [社区模型证据](./model-community-evidence.md) - 外部社区模型与能力观测记录
+- [会话管理](./web-chat-management.md) - 历史元数据、重命名、置顶、移动与删除边界
 - [开发状态与下一步](./development-status.md) - 已实现、部分完成、live 证据和 owner 决策边界
 - [MCP SDK 与客户端兼容性](./mcp-sdk-compatibility.md) - v2 运行时、协议路径与 SDK v1 维护截止日期
 - [Gemini Web Live Canary](./live-canary.md) - 专用账号 opt-in 探测、脱敏报告与漂移 issue 流程

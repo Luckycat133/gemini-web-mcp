@@ -32,11 +32,10 @@ from .tools.annotations import READ_ONLY_LOCAL
 
 ResponseFormat = Literal["markdown", "json"]
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # 根据环境变量选择加载的工具组
-TOOL_GROUPS = os.environ.get("GEMINI_TOOLS", "core").split(",")
+TOOL_GROUPS = [g.strip() for g in os.environ.get("GEMINI_TOOLS", "core").split(",") if g.strip()]
 
 mcp = MCPServer(
     lifespan=server_lifespan,

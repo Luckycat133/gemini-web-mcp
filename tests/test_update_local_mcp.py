@@ -26,7 +26,7 @@ def _write_plist(path: Path, *, label: str, program_args: list[str]) -> Path:
 def test_reload_launch_agent_uses_bootout_and_bootstrap_when_program_drifted(tmp_path, monkeypatch):
     mod = _load_module()
     label = "com.gemini-auto-approver.watch"
-    studio_bin = "/Users/jack/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
+    studio_bin = "/Users/alice/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
     plist = _write_plist(
         tmp_path / f"{label}.plist",
         label=label,
@@ -41,9 +41,9 @@ def test_reload_launch_agent_uses_bootout_and_bootstrap_when_program_drifted(tmp
             return SimpleNamespace(
                 returncode=0,
                 stdout=(
-                    "\tprogram = /Users/jack/.local/bin/gemini-auto-approve\n"
+                    "\tprogram = /Users/alice/.local/bin/gemini-auto-approve\n"
                     "\targuments = {\n"
-                    "\t\t/Users/jack/.local/bin/gemini-auto-approve\n"
+                    "\t\t/Users/alice/.local/bin/gemini-auto-approve\n"
                     "\t\twatch\n"
                     "\t}\n"
                 ),
@@ -62,7 +62,7 @@ def test_reload_launch_agent_uses_bootout_and_bootstrap_when_program_drifted(tmp
 def test_reload_launch_agent_uses_bootout_and_bootstrap_when_arguments_drifted(tmp_path, monkeypatch):
     mod = _load_module()
     label = "com.gemini-web-mcp.cookie-refresh"
-    studio_bin = "/Users/jack/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
+    studio_bin = "/Users/alice/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
     plist = _write_plist(
         tmp_path / f"{label}.plist",
         label=label,
@@ -101,10 +101,10 @@ def test_reload_launch_agent_kickstarts_when_in_sync_and_skips_one_shot_kickstar
     _write_plist(
         tmp_path / f"{gateway_label}.plist",
         label=gateway_label,
-        program_args=["/Users/jack/.local/bin/gemini-web-gateway", "--port", "18090"],
+        program_args=["/Users/alice/.local/bin/gemini-web-gateway", "--port", "18090"],
     )
     cookie_label = "com.gemini-web-mcp.cookie-refresh"
-    studio_bin = "/Users/jack/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
+    studio_bin = "/Users/alice/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
     _write_plist(
         tmp_path / f"{cookie_label}.plist",
         label=cookie_label,
@@ -119,9 +119,9 @@ def test_reload_launch_agent_kickstarts_when_in_sync_and_skips_one_shot_kickstar
             return SimpleNamespace(
                 returncode=0,
                 stdout=(
-                    "\tprogram = /Users/jack/.local/bin/gemini-web-gateway\n"
+                    "\tprogram = /Users/alice/.local/bin/gemini-web-gateway\n"
                     "\targuments = {\n"
-                    "\t\t/Users/jack/.local/bin/gemini-web-gateway\n"
+                    "\t\t/Users/alice/.local/bin/gemini-web-gateway\n"
                     "\t\t--port\n"
                     "\t\t18090\n"
                     "\t}\n"
@@ -153,7 +153,7 @@ def test_reload_launch_agent_kickstarts_when_in_sync_and_skips_one_shot_kickstar
 def test_reload_launch_agent_retries_bootstrap_once_after_bootout_race(tmp_path, monkeypatch):
     mod = _load_module()
     label = "com.gemini-auto-approver.watch"
-    studio_bin = "/Users/jack/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
+    studio_bin = "/Users/alice/Applications/Gemini Web Studio.app/Contents/MacOS/GeminiWebStudio"
     plist = _write_plist(
         tmp_path / f"{label}.plist",
         label=label,
