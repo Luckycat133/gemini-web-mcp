@@ -80,10 +80,10 @@ def handle_error(exception: Exception) -> dict[str, Any]:
     if "connectionerror" in error_type or "timeouterror" in error_type or "network" in error_str or "timeout" in error_str or "connection refused" in error_str or "timed out" in error_str:
         return ERROR_CODES["NETWORK_ERROR"]
 
-    if "session not found" in error_str or "会话不存在" in error_str:
+    if "session" in error_str or "会话" in error_str:
         return ERROR_CODES["SESSION_NOT_FOUND"]
 
-    if "model not available" in error_str or "model unavailable" in error_str:
+    if "model" in error_str and ("unavailable" in error_str or "not available" in error_str or "不可用" in error_str):
         return ERROR_CODES["MODEL_UNAVAILABLE"]
 
     if "rate limit" in error_str or "quota exceeded" in error_str or "too many requests" in error_str or "rate_limit" in error_str or "limit" in error_str:
