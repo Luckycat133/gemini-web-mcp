@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import signal
 import sys
 import time
 from typing import Any
@@ -363,6 +364,37 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 raise retirement_error
 
 
+def _install_signal_handlers(loop: asyncio.AbstractEventLoop, task: asyncio.Task[Any]) -> list[tuple[int, Any]]:
+    installed: list[tuple[int, Any]] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, task.cancel)
+            installed.append((sig, None))
+        except (NotImplementedError, RuntimeError, ValueError):
+            prev = signal.getsignal(sig)
+
+            def _handler(_signum: int, _frame: Any, target: asyncio.Task[Any] = task) -> None:
+                loop.call_soon_threadsafe(target.cancel)
+
+            try:
+                signal.signal(sig, _handler)
+                installed.append((sig, prev))
+            except (ValueError, OSError):
+                pass
+    return installed
+
+
+def _restore_signal_handlers(loop: asyncio.AbstractEventLoop, installed: list[tuple[int, Any]]) -> None:
+    for sig, prev in installed:
+        try:
+            if prev is None:
+                loop.remove_signal_handler(sig)
+            else:
+                signal.signal(sig, prev)
+        except (NotImplementedError, RuntimeError, ValueError, OSError):
+            pass
+
+
 def main() -> None:
     logging.disable(logging.CRITICAL)
     try:
@@ -371,10 +403,21 @@ def main() -> None:
         payload = json.load(sys.stdin)
         from gemini_web_core.client_manager import isolated_worker_cookie_cache
         with isolated_worker_cookie_cache():
-            asyncio.run(run_worker(payload))
-    except Exception:
+            async def _runner() -> None:
+                current = asyncio.current_task()
+                loop = asyncio.get_running_loop()
+                installed = _install_signal_handlers(loop, current) if current is not None else []
+                try:
+                    await run_worker(payload)
+                finally:
+                    _restore_signal_handlers(loop, installed)
+
+            asyncio.run(_runner())
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         # No prompt, raw response, credential, or exception text may enter a worker log.
-        raise SystemExit(1)
+        raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":
