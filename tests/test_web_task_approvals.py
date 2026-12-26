@@ -1719,6 +1719,8 @@ def test_web_rpc_approval_preserves_conversation_neon_and_auto_model_instead_of_
             seen.append((model, current_model_policy().purpose))
             return SimpleNamespace(text="ok")
 
+        monkeypatch.setattr(approvals, "_APPROVAL_DISPATCH_TIMEOUT_SECONDS", 1.0)
+
         async def fake_page(_client, _limit, _token, chat_id=cid):
             return {"items": [{"chat_id": chat_id, "upstream_status": 5}], "next_page_token": None}
 
