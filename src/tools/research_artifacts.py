@@ -217,6 +217,14 @@ def _create_research_report_artifact(
         if os.path.islink(candidate):
             raise ValueError("Refusing to overwrite symlinked research artifact path.")
         os.replace(tmp_path, candidate)
+        try:
+            dir_fd = os.open(base_dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except BaseException:
         if fd_open:
             try:
@@ -224,7 +232,7 @@ def _create_research_report_artifact(
             except OSError:
                 pass
         try:
-            if os.path.exists(tmp_path):
+            if os.path.lexists(tmp_path):
                 os.unlink(tmp_path)
         except OSError:
             pass
