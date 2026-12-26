@@ -156,7 +156,8 @@ class MCPServer(SDKMCPServer):
             raise ToolError("Tool output could not be verified. Check existing operation status before retrying.")
         return result
 
-    def tool(self, *args: Any, **kwargs: Any) -> Callable[[_CallableT], _CallableT]:
+    def tool(self, *args: Any, structured_output: bool | None = True, **kwargs: Any) -> Callable[[_CallableT], _CallableT]:
+        kwargs.setdefault("structured_output", structured_output)
         return super().tool(*args, **kwargs)
 
 
