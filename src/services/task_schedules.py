@@ -794,7 +794,7 @@ class TaskScheduleService:
             )
         if original_owner is not None and original_owner != owner:
             return self._mutation_failure(
-                data,
+                self._scrub_data(data),
                 DomainErrorCode.AUTH_REQUIRED,
                 "The account changed while initializing the client; no status was changed.",
                 STATUS_ACCOUNT_MISMATCH,
@@ -814,7 +814,7 @@ class TaskScheduleService:
             )
         if self._account_identity() != owner:
             return self._mutation_failure(
-                data,
+                self._scrub_data(data),
                 DomainErrorCode.AUTH_REQUIRED,
                 "The account changed while reading the schedule; no status change was sent.",
                 STATUS_ACCOUNT_MISMATCH,
@@ -1029,7 +1029,7 @@ class TaskScheduleService:
             )
         if original_owner is not None and original_owner != owner:
             return self._mutation_failure(
-                data,
+                self._scrub_data(data),
                 DomainErrorCode.AUTH_REQUIRED,
                 "The account changed while initializing the client; no deletion was sent.",
                 STATUS_ACCOUNT_MISMATCH,
@@ -1050,7 +1050,7 @@ class TaskScheduleService:
             )
         if self._account_identity() != owner:
             return self._mutation_failure(
-                data,
+                self._scrub_data(data),
                 DomainErrorCode.AUTH_REQUIRED,
                 "The account changed while reading the schedule; no deletion was sent.",
                 STATUS_ACCOUNT_MISMATCH,

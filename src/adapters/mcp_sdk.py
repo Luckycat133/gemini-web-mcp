@@ -16,7 +16,7 @@ from mcp import Client, StdioServerParameters, stdio_client
 from mcp.server import MCPServer as SDKMCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import CallToolResult, Icon, ImageContent, InputRequiredResult, TextContent, Tool, ToolAnnotations
+from mcp_types import CallToolResult, ImageContent, InputRequiredResult, TextContent, Tool, ToolAnnotations
 
 
 _CallableT = TypeVar("_CallableT", bound=Callable[..., Any])
@@ -156,35 +156,21 @@ class MCPServer(SDKMCPServer):
             raise ToolError("Tool output could not be verified. Check existing operation status before retrying.")
         return result
 
-    def tool(
-        self,
-        name: str | None = None,
-        title: str | None = None,
-        description: str | None = None,
-        annotations: ToolAnnotations | None = None,
-        icons: list[Icon] | None = None,
-        meta: dict[str, Any] | None = None,
-        structured_output: bool | None = True,
-    ) -> Callable[[_CallableT], _CallableT]:
-        return super().tool(
-            name=name,
-            title=title,
-            description=description,
-            annotations=annotations,
-            icons=icons,
-            meta=meta,
-            structured_output=structured_output,
-        )
+    def tool(self, *args: Any, structured_output: bool | None = True, **kwargs: Any) -> Callable[[_CallableT], _CallableT]:
+        kwargs.setdefault("structured_output", structured_output)
+        return super().tool(*args, **kwargs)
 
 
 __all__ = [
     "CallToolResult",
     "Client",
     "Context",
+    "ImageContent",
+    "InputRequiredResult",
     "MCPServer",
     "StdioServerParameters",
     "TextContent",
-    "ImageContent",
+    "Tool",
     "ToolAnnotations",
     "make_progress_callback",
     "report_tool_progress",
