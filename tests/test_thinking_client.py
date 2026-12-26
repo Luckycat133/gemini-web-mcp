@@ -183,9 +183,9 @@ def test_media_readback_scope_isolated_from_parallel_and_later_chat_after_cancel
     asyncio.run(run())
     assert captured == {
         "c_media": {"current_retry": 0, "close_on_error": False},
-        "c_parallel_chat": {},
-        "c_after_same_task": {},
-        "c_after_inherited": {},
+        "c_parallel_chat": {"close_on_error": False},
+        "c_after_same_task": {"close_on_error": False},
+        "c_after_inherited": {"close_on_error": False},
     }
 
 
