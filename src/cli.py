@@ -598,21 +598,29 @@ _SERVE_MOVED_MESSAGE = (
 )
 
 
+def _cli_facade() -> Any:
+    return sys.modules.get(__name__) or importlib.import_module(__name__)
+
+
 def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
+    facade = _cli_facade()
     if args.command == "serve":
-        print(_SERVE_MOVED_MESSAGE, file=sys.stderr)
+        print(_SERVE_MOVED_MESSAGE, file=getattr(facade, "sys", sys).stderr)
         raise SystemExit(2)
-    with redirect_stdout(sys.stderr):
+    with redirect_stdout(getattr(facade, "sys", sys).stderr):
         if args.command == "approve-tasks":
-            init_startup_infrastructure = globals().get("init_startup_infrastructure") or __getattr__("init_startup_infrastructure")
-            init_startup_infrastructure()
-            return asyncio.run(_run_approve_tasks(watch=bool(args.watch)))
+            init_startup_fn = getattr(facade, "init_startup_infrastructure", None) or __getattr__("init_startup_infrastructure")
+            init_startup_fn()
+            run_approve_fn = getattr(facade, "_run_approve_tasks", _run_approve_tasks)
+            return asyncio.run(run_approve_fn(watch=bool(args.watch)))
         if args.command == "refresh-cookies":
-            cookie_values = _read_cookie_refresh_input() if args.stdin else None
-            return asyncio.run(_run_refresh_cookies(cookie_values))
+            read_input_fn = getattr(facade, "_read_cookie_refresh_input", _read_cookie_refresh_input)
+            cookie_values = read_input_fn() if args.stdin else None
+            run_refresh_fn = getattr(facade, "_run_refresh_cookies", _run_refresh_cookies)
+            return asyncio.run(run_refresh_fn(cookie_values))
         if args.command == "doctor":
-            doctor_payload = globals().get("doctor_payload") or __getattr__("doctor_payload")
-            payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
+            doctor_fn = getattr(facade, "doctor_payload", None) or __getattr__("doctor_payload")
+            payload = doctor_fn(browser=args.browser, validate_browser=args.validate_browser)
             return {
                 "ok": payload.get("overall_status") != "error",
                 "command": label,
@@ -622,13 +630,16 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
                 "error": None,
             }
         tool_name, tool_args = _dispatch_spec(args)
-        return asyncio.run(_call_account_tool(tool_name, tool_args, command_label=label))
+        call_tool_fn = getattr(facade, "_call_account_tool", _call_account_tool)
+        return asyncio.run(call_tool_fn(tool_name, tool_args, command_label=label))
 
 
 def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    load_mcp_env_defaults()
+    facade = _cli_facade()
+    load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)
+    load_env_fn()
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     return _dispatch_args(args, label)
 
@@ -668,8 +679,10 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    facade = _cli_facade()
     compact = bool(args.compact)
-    load_mcp_env_defaults()
+    load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)
+    load_env_fn()
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
     try:
         envelope = _dispatch_args(args, label)
@@ -686,8 +699,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "refresh-cookies" and isinstance(auth_reason, str):
             envelope["error"]["auth_reason"] = auth_reason
     indent = None if compact else 2
-    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, indent=indent) + "\n")
-    sys.stdout.flush()
+    out_stream = getattr(facade, "sys", sys).stdout
+    out_stream.write(json.dumps(envelope, ensure_ascii=False, indent=indent) + "\n")
+    out_stream.flush()
     raise SystemExit(0 if envelope.get("ok") else 1)
 
 

@@ -9,7 +9,14 @@ from typing import Any
 from ..domain import CleanupObservation, CleanupState, OperationState
 from gemini_web_core.infrastructure.account_identity import operation_account_matches
 from gemini_web_core.infrastructure.operation_store import OperationStore
-from .research_helpers import ResearchCleanupPreconditionError, nonempty_identifier, research_chat_id
+from .research_helpers import ResearchCleanupPreconditionError, nonempty_identifier, research_chat_id as _default_research_chat_id
+import sys
+
+
+def _research_attr(name: str, fallback: Any) -> Any:
+    mod = sys.modules.get("src.services.research")
+    return getattr(mod, name, fallback) if mod is not None else fallback
+
 
 RESEARCH_CLEANUP_SOURCE = "gemini_research"
 RESEARCH_DEFERRED_CLEANUP_SECONDS = 1800
@@ -20,7 +27,7 @@ def research_cleanup_checkpoint(
     source: str, schedule_chat_cleanup: Callable[..., Any],
 ) -> str:
     """Persist guard and cleanup queue before sending a research confirmation."""
-    chat_id = research_chat_id(plan=plan, chat=chat, response=response)
+    chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
     if chat_id is None:
         raise ResearchCleanupPreconditionError("No chat ID was observed before confirmation.")
     existing = store.get(operation_id)
@@ -64,7 +71,7 @@ def research_late_cleanup_checkpoint(
     retain_chat: bool, delete_after_seconds: int | None, source: str,
     schedule_chat_cleanup: Callable[..., Any],
 ) -> None:
-    chat_id = research_chat_id(plan=plan, chat=chat, response=response)
+    chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
     if not chat_id or not store.attach_late_chat(operation_id, chat_id):
         return
     existing = store.get(operation_id)
@@ -100,7 +107,7 @@ def make_research_cleanup_checkpoints(
     operation_id = record.operation_id
 
     def attach_observed(plan: Any, chat: Any, response: Any = None) -> None:
-        cid = research_chat_id(plan=plan, chat=chat, response=response)
+        cid = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
         if not cid:
             raise ResearchCleanupPreconditionError("No research chat ID was observed")
         metadata = getattr(response, "metadata", None) or getattr(chat, "metadata", None)

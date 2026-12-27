@@ -11,6 +11,24 @@ from typing import Any
 
 from .adapters.mcp_sdk import CallToolResult, Client
 
+
+def _cli_facade() -> Any:
+    return sys.modules.get("src.cli")
+
+
+def _cli_attr(name: str, default: Any) -> Any:
+    facade = _cli_facade()
+    if facade is not None and name in facade.__dict__:
+        return facade.__dict__[name]
+    return default
+
+
+def _cli_sys() -> Any:
+    facade = _cli_facade()
+    if facade is not None and "sys" in facade.__dict__:
+        return facade.__dict__["sys"]
+    return sys
+
 def _restore_cli_browser_session() -> dict[str, Any] | None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1" or os.environ.get("GEMINI_PSID"):
         return None
@@ -140,7 +158,7 @@ def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str
 
 
 def _read_cookie_refresh_input() -> dict[str, str]:
-    raw = sys.stdin.read(262145)
+    raw = _cli_sys().stdin.read(262145)
     if len(raw) > 262144:
         raise ValueError("Cookie input exceeds the supported size.")
     try:
@@ -236,24 +254,25 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
 
 
 async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, command_label: str) -> dict[str, Any]:
-    restored = _restore_cli_browser_session()
-    import importlib as _importlib
-
-    cli_mod = _importlib.import_module("src.cli")
-    init_startup_infrastructure = getattr(cli_mod, "init_startup_infrastructure")
-    reset_client_async = getattr(cli_mod, "reset_client_async")
-    build_server = getattr(cli_mod, "build_server")
+    restored = _cli_attr("_restore_cli_browser_session", _restore_cli_browser_session)()
+    facade = _cli_facade()
+    init_startup_infrastructure = getattr(facade, "init_startup_infrastructure")
+    reset_client_async = getattr(facade, "reset_client_async")
+    build_server = getattr(facade, "build_server")
     init_startup_infrastructure()
-    _apply_restored_cookie_manager(restored)
+    apply_restored = _cli_attr("_apply_restored_cookie_manager", _apply_restored_cookie_manager)
+    apply_restored(restored)
     server = build_server(full=True)
     clean_args = {key: value for key, value in arguments.items() if value is not None}
     try:
         async with Client(server, mode="auto", cache=None) as client:
             result = await client.call_tool(tool_name, clean_args)
     finally:
-        ok, data, texts, error = _extract_domain_payload(result) if "result" in locals() else (False, None, [], None)
+        extract_payload = _cli_attr("_extract_domain_payload", _extract_domain_payload)
+        ok, data, texts, error = extract_payload(result) if "result" in locals() else (False, None, [], None)
         if ok:
-            _save_cli_browser_session()
+            save_session = _cli_attr("_save_cli_browser_session", _save_cli_browser_session)
+            save_session()
         with suppress(Exception):
             await reset_client_async()
     return {

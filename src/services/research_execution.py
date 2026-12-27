@@ -21,19 +21,26 @@ from .research_helpers import (
     ResearchCleanupPreconditionError,
     _NativeResearchOutcomeUnknown,
     _ResearchPlanRejectedError,
-    _has_ready_research_document,
+    _has_ready_research_document as _default_has_ready_research_document,
     _safe_research_failure_reason,
-    create_deep_research_plan,
-    format_research_query,
-    is_default_deep_research_transport,
-    research_chat_id,
-    research_thinking_scope,
-    research_timed_out_result,
-    start_deep_research_with_recovery,
-    start_fresh_research_chat,
+    create_deep_research_plan as _default_create_deep_research_plan,
+    format_research_query as _default_format_research_query,
+    is_default_deep_research_transport as _default_is_default_deep_research_transport,
+    research_chat_id as _default_research_chat_id,
+    research_thinking_scope as _default_research_thinking_scope,
+    research_timed_out_result as _default_research_timed_out_result,
+    start_deep_research_with_recovery as _default_start_deep_research_with_recovery,
+    start_fresh_research_chat as _default_start_fresh_research_chat,
 )
 
 logger = logging.getLogger(__name__)
+import sys
+
+
+def _research_attr(name: str, fallback: Any) -> Any:
+    mod = sys.modules.get("src.services.research")
+    return getattr(mod, name, fallback) if mod is not None else fallback
+
 
 def native_research_enabled(client: Any) -> bool:
     """Use headless Chrome submission in live sessions so BotGuard attestation passes."""
@@ -55,7 +62,7 @@ def _native_research_model_label(client: Any, requested_model: str, research_mod
     if target in {"flash", "fast", "thinking", "auto"}:
         # Leave Gemini Web's active Deep Research default selector untouched unless explicitly overridden.
         return ""
-    if isinstance(research_model, str) and not is_default_deep_research_transport(research_model):
+    if isinstance(research_model, str) and not _research_attr("is_default_deep_research_transport", _default_is_default_deep_research_transport)(research_model):
         name = research_model
         display = ""
     else:
@@ -178,7 +185,7 @@ async def _run_native_research_start(
             chat_obj,
             plan_obj,
             None,
-            timed_out=research_timed_out_result(
+            timed_out=_research_attr("research_timed_out_result", _default_research_timed_out_result)(
                 operation=operation, operation_id=operation_id, plan=plan_obj, chat=chat_obj,
             ),
             start_attempted=start_attempted,
@@ -254,7 +261,7 @@ async def run_deep_research_start_phase(
         nonlocal observed_chat, checkpointed_chat_id
         if phase != "plan" or early_checkpoint is None:
             return
-        cid = research_chat_id(chat=value, response=value)
+        cid = _research_attr("research_chat_id", _default_research_chat_id)(chat=value, response=value)
         if not cid:
             return
         if observed_chat is not None and observed_chat.cid != cid:
@@ -272,14 +279,14 @@ async def run_deep_research_start_phase(
             checkpointed_chat_id = cid
 
     def safe_chat() -> Any:
-        return observed_chat if observed_chat is not None and research_chat_id(chat=chat) != observed_chat.cid else chat
+        return observed_chat if observed_chat is not None and _research_attr("research_chat_id", _default_research_chat_id)(chat=chat) != observed_chat.cid else chat
 
     def checkpoint_late(done: asyncio.Future[Any]) -> None:
         try:
             output = done.result()
         except BaseException:
             output = None
-        late_id = research_chat_id(plan=plan, chat=chat, response=output)
+        late_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=output)
         if not late_id:
             return
         if late_id == checkpointed_chat_id:
@@ -297,21 +304,21 @@ async def run_deep_research_start_phase(
             )
 
     try:
-        chat = start_fresh_research_chat(client, research_model)
-        scope = research_thinking_scope(client, research_model, resolved_model, thinking_level)
+        chat = _research_attr("start_fresh_research_chat", _default_start_fresh_research_chat)(client, research_model)
+        scope = _research_attr("research_thinking_scope", _default_research_thinking_scope)(client, research_model, resolved_model, thinking_level)
         with scope, observe_cleanup_frames(observe_identity), model_policy_scope("research"):
             phase = "plan"
             plan = await await_before_deadline(
-                create_deep_research_plan(
+                _research_attr("create_deep_research_plan", _default_create_deep_research_plan)(
                     client,
-                    format_research_query(query, requested_model, model_note),
+                    _research_attr("format_research_query", _default_format_research_query)(query, requested_model, model_note),
                     chat=chat,
                     model=research_model,
                 ),
                 timeout=None,
                 on_late=checkpoint_late,
             )
-            if observed_chat is not None and research_chat_id(plan=plan, chat=chat) != observed_chat.cid:
+            if observed_chat is not None and _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat) != observed_chat.cid:
                 raise ResearchCleanupPreconditionError("Research chat identity changed")
             phase = "checkpoint"
             if checkpoint is not None:
@@ -320,7 +327,7 @@ async def run_deep_research_start_phase(
             if claim_confirmation is not None and not claim_confirmation():
                 raise RuntimeError("Research confirmation was already claimed or is unavailable")
             phase = "start"
-            start_output = await start_deep_research_with_recovery(
+            start_output = await _research_attr("start_deep_research_with_recovery", _default_start_deep_research_with_recovery)(
                 client,
                 plan,
                 chat,
@@ -331,7 +338,7 @@ async def run_deep_research_start_phase(
                     chat,
                     plan,
                     start_output,
-                    timed_out=research_timed_out_result(
+                    timed_out=_research_attr("research_timed_out_result", _default_research_timed_out_result)(
                         operation=operation,
                         operation_id=operation_id,
                         plan=plan,
@@ -346,7 +353,7 @@ async def run_deep_research_start_phase(
             safe_chat(),
             plan,
             start_output,
-            timed_out=research_timed_out_result(
+            timed_out=_research_attr("research_timed_out_result", _default_research_timed_out_result)(
                 operation=operation,
                 operation_id=operation_id,
                 plan=plan,
@@ -362,11 +369,11 @@ async def run_deep_research_start_phase(
         # do not synthesize a plan or submit a confirmation.
         output = getattr(chat, "last_output", None) if chat is not None else None
         if (phase == "plan" and _safe_research_failure_reason(error) in {"plan_missing", "research_no_output", "no_output"}
-                and _has_ready_research_document(output)):
+                and _research_attr("_has_ready_research_document", _default__has_ready_research_document)(output)):
             try:
                 if checkpoint is not None:
                     checkpointed_chat_id = checkpoint(None, chat, output)
-                elif not research_chat_id(plan=None, chat=chat, response=output):
+                elif not _research_attr("research_chat_id", _default_research_chat_id)(plan=None, chat=chat, response=output):
                     raise RuntimeError("Ready research document has no recoverable chat ID")
                 return DeepResearchStart(chat, None, output, start_attempted=False)
             except Exception as checkpoint_error:
@@ -377,7 +384,7 @@ async def run_deep_research_start_phase(
     finally:
         active = False
         # Backstop any ID first seen after the pre-confirmation checkpoint.
-        chat_id = research_chat_id(plan=plan, chat=safe_chat(), response=start_output)
+        chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=safe_chat(), response=start_output)
         if chat_id is not None and chat_id != checkpointed_chat_id:
             try:
                 if checkpoint is not None:
