@@ -99,6 +99,8 @@ def _finalize_remote_chat_cleanup(*args, **kwargs):
     return _default_finalize_remote_chat_cleanup(*args, **kwargs)
 
 
+
+finalize_remote_chat_cleanup = _finalize_remote_chat_cleanup
 _CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
