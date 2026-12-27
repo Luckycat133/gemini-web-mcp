@@ -16,7 +16,7 @@ from ..adapters.mcp_sdk import MCPServer, TextContent
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
-    finalize_remote_chat_cleanup,
+    finalize_remote_chat_cleanup as _default_finalize_remote_chat_cleanup,
     get_gemini_client,
     initialize_client,
     schedule_remote_chat_cleanup,
@@ -88,6 +88,16 @@ from .research_artifacts import (  # noqa: F401
 )
 
 logger = logging.getLogger(__name__)
+import sys
+
+def _finalize_remote_chat_cleanup(*args, **kwargs):
+    for mod_name in ("src.tools.research", "src.tools.research_polling"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "finalize_remote_chat_cleanup", None) if mod is not None else None
+        if callable(fn) and fn is not _finalize_remote_chat_cleanup:
+            return fn(*args, **kwargs)
+    return _default_finalize_remote_chat_cleanup(*args, **kwargs)
+
 
 _CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -179,7 +189,7 @@ def register_research_tools(mcp: MCPServer):
             if not start.start_attempted and not retain_chat:
                 store.release_cleanup(operation_id)
                 if cid:
-                    await finalize_remote_chat_cleanup(
+                    await _finalize_remote_chat_cleanup(
                         cid, retain_chat=False, delete_after_seconds=delete_after_seconds,
                         source="gemini_deep_research",
                     )
@@ -228,7 +238,7 @@ def register_research_tools(mcp: MCPServer):
             if state in {OperationState.FAILED, OperationState.CANCELLED} and not retain_chat:
                 store.release_cleanup(operation_id)
                 if data.upstream_chat_id:
-                    cleanup = await finalize_remote_chat_cleanup(
+                    cleanup = await _finalize_remote_chat_cleanup(
                         data.upstream_chat_id, retain_chat=False, delete_after_seconds=delete_after_seconds,
                         source="gemini_deep_research",
                     )

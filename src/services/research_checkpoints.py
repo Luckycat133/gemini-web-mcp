@@ -27,7 +27,8 @@ def research_cleanup_checkpoint(
     source: str, schedule_chat_cleanup: Callable[..., Any],
 ) -> str:
     """Persist guard and cleanup queue before sending a research confirmation."""
-    chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
+    raw_chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
+    chat_id = raw_chat_id if isinstance(raw_chat_id, str) else None
     if chat_id is None:
         raise ResearchCleanupPreconditionError("No chat ID was observed before confirmation.")
     existing = store.get(operation_id)
@@ -71,7 +72,8 @@ def research_late_cleanup_checkpoint(
     retain_chat: bool, delete_after_seconds: int | None, source: str,
     schedule_chat_cleanup: Callable[..., Any],
 ) -> None:
-    chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
+    raw_chat_id = _research_attr("research_chat_id", _default_research_chat_id)(plan=plan, chat=chat, response=response)
+    chat_id = raw_chat_id if isinstance(raw_chat_id, str) else None
     if not chat_id or not store.attach_late_chat(operation_id, chat_id):
         return
     existing = store.get(operation_id)

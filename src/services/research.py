@@ -54,6 +54,7 @@ from .research_helpers import (
     resolve_model_name as resolve_model_name,
     result_from_exception as result_from_exception,
     ResearchCleanupPreconditionError,
+    _ResearchPlanRejectedError as _ResearchPlanRejectedError,
     _ResearchPlanRejection,
     _capability_unavailable,
     _failure_from_exception,

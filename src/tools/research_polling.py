@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from ..adapters import TextContent, append_artifact_block, attach_domain_result, domain_text
 from gemini_web_core.client_wrapper import (
-    finalize_remote_chat_cleanup,
+    finalize_remote_chat_cleanup as _default_finalize_remote_chat_cleanup,
     get_gemini_client,
     initialize_client,
 )
@@ -27,6 +27,16 @@ from .research_artifacts import (
 )
 
 logger = logging.getLogger(__name__)
+import sys
+
+def _finalize_remote_chat_cleanup(*args, **kwargs):
+    for mod_name in ("src.tools.research", "src.tools.research_polling"):
+        mod = sys.modules.get(mod_name)
+        fn = getattr(mod, "finalize_remote_chat_cleanup", None) if mod is not None else None
+        if callable(fn) and fn is not _finalize_remote_chat_cleanup:
+            return fn(*args, **kwargs)
+    return _default_finalize_remote_chat_cleanup(*args, **kwargs)
+
 
 _CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -48,7 +58,7 @@ async def _save_and_present_research(
         return domain_text(DomainResult.failure(DomainErrorCode.INTERNAL_ERROR,
             "Research metadata could not be read back."), "研究元数据尚未验证。")
     result = await OperationService(store, get_gemini_client, initialize_client,
-        finalize_remote_chat_cleanup).save_report(record, upstream.final_output.deep_research_document)
+        _finalize_remote_chat_cleanup).save_report(record, upstream.final_output.deep_research_document)
     data = result.data
     if data is None:
         return domain_text(result, "无法验证研究报告或其账号。", use_result_data=True)

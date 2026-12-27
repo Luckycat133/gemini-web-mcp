@@ -33,8 +33,9 @@ from .research_helpers import (
     start_fresh_research_chat as _default_start_fresh_research_chat,
 )
 
-logger = logging.getLogger(__name__)
 import sys
+
+logger = logging.getLogger(__name__)
 
 
 def _research_attr(name: str, fallback: Any) -> Any:
@@ -369,7 +370,7 @@ async def run_deep_research_start_phase(
         # do not synthesize a plan or submit a confirmation.
         output = getattr(chat, "last_output", None) if chat is not None else None
         if (phase == "plan" and _safe_research_failure_reason(error) in {"plan_missing", "research_no_output", "no_output"}
-                and _research_attr("_has_ready_research_document", _default__has_ready_research_document)(output)):
+                and _research_attr("_has_ready_research_document", _default_has_ready_research_document)(output)):
             try:
                 if checkpoint is not None:
                     checkpointed_chat_id = checkpoint(None, chat, output)

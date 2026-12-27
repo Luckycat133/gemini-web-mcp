@@ -338,7 +338,6 @@ async def _save_response(
                 response,
                 retain_chat=record.retain_chat,
                 delete_after_seconds=0 if not record.retain_chat else record.delete_after_seconds,
-                reschedule_pending=True,
                 source=f"{record.operation}:completed_deferred",
             )
         if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
