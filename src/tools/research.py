@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import re
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Literal
