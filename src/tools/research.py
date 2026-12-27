@@ -10,7 +10,6 @@ import re
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
@@ -651,7 +650,7 @@ def register_research_tools(mcp: MCPServer):
 
 
 
-from .research_polling import (
+from .research_polling import (  # noqa: E402
     _fetch_deep_research_immersive_report as _fetch_deep_research_immersive_report,
     _has_ready_research_report as _has_ready_research_report,
     _is_research_completion_message as _is_research_completion_message,

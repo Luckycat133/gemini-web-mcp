@@ -5,65 +5,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
-from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
+from ..adapters import TextContent, append_artifact_block, attach_domain_result, domain_text
 from gemini_web_core.client_wrapper import (
-    cleanup_due_remote_chats,
     finalize_remote_chat_cleanup,
     get_gemini_client,
     initialize_client,
-    schedule_remote_chat_cleanup,
-    schedule_remote_chat_cleanup_from_response,
 )
-from gemini_web_core.constants import resolve_model_name
 from ..domain import (
-    ArtifactResultData,
-    ArtifactState,
-    CleanupObservation,
-    CleanupState,
     DomainErrorCode,
     DomainResult,
-    DomainWarning,
-    LongOperationData,
-    OperationState,
-    new_operation_id,
 )
-from gemini_web_core.infrastructure.account_identity import operation_account_matches
 from gemini_web_core.infrastructure.operation_store import OperationStore
-from ..services import (
-    artifact_exception_result,
-    artifact_from_local_path,
-    artifact_result,
-    artifact_save_failure_result,
-)
 from gemini_web_core.services.model_policy import model_policy_scope
-from ..services.research import (
-    RESEARCH_DEFERRED_CLEANUP_SECONDS,
-    ResearchRequest,
-    _failure_from_exception as _research_failure_from_exception,
-    format_research_query as _format_research_query,
-    has_native_research_api as _has_native_research_api,
-    make_research_cleanup_checkpoints,
-    operation_state_from_upstream as _operation_state_from_upstream,
-    research_chat_id as _research_chat_id,
-    research_domain_result as _research_domain_result,
-    research_operation_data as _research_operation_data,
-    research_start_outcome_unknown as _research_start_outcome_unknown,
-    research_timed_out_result as _research_timed_out_result,
-    research_unknown_result as _research_unknown_result,
-    resolve_deep_research_transport_model as _resolve_deep_research_transport_model,
-    run_deep_research_start_phase as _run_deep_research_start_phase,
-)
-from ..services.research_reports import resolve_research_report
 from .research_artifacts import (
-    _create_research_report_artifact,
+    _title_from_markdown,
     _format_deep_research_result,
-    _format_research_report_actions,
-    _format_research_report_artifact,
-    _render_research_artifact,
 )
 
 logger = logging.getLogger(__name__)

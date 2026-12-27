@@ -5,12 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
-import fcntl
 import logging
-import os
-from pathlib import Path
-import re
-import stat
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,13 +15,20 @@ from gemini_web_core.constants import (
 )
 from gemini_web_core.client_manager import ClientAuthenticationRequired
 from ..domain import ArtifactKind, ArtifactState, result_from_exception
-from gemini_web_core.domain.results import classify_exception
 from gemini_web_core.infrastructure.account_identity import current_account_key, operation_account_matches
 from gemini_web_core.infrastructure.rpc_contracts import (
     VideoTransportChanged, WebWorkflowTransportChanged, read_completed_empty_media_turn, read_completed_music_failure_turn,
 )
 from ..tools.utils import validate_image_paths
-from .artifacts import is_response_queued, observed_backend_from_response, response_chat_id
+from .artifacts import is_response_queued, observed_backend_from_response
+from .media_jobs_helpers import (
+    _LostMediaLease as _LostMediaLease,
+    _checkpoint_impl as _checkpoint,
+    _matching_response_impl as _matching_response,
+    _media_account_lock_impl as _media_account_lock,
+    _rate_limited_read_impl as _rate_limited_read,
+    _unknown_impl as _unknown,
+)
 from gemini_web_core.services.client_timeouts import client_readback_scope
 from gemini_web_core.services.deadlines import await_before_deadline
 from .media_generation import (
@@ -36,7 +38,6 @@ from .media_generation import (
 from .media_inputs import MediaSourceUnavailable, source_image_upload
 from .media_cleanup import reconcile_owned_media_cleanup
 from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
-from gemini_web_core.services.model_policy import model_selection_from_response
 from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
 from .native_media_generation import NativeMediaGenerationError, native_media_enabled, read_native_media_response
 from gemini_web_core.services.web_context_transport import fetch_workflow_turn
@@ -72,135 +73,7 @@ _REJECTIONS = {"UPSTREAM_LIMIT_EXCEEDED": "upstream_limit_message_observed",
                "UPSTREAM_REJECTED": "upstream_media_error_card_observed"}
 
 
-@asynccontextmanager
-async def _media_account_lock(store: Any, *, account_key: str | None, media_type: str):
-    """Serialize per-account video/music slots so concurrent calls do not collide upstream."""
-    store_path = getattr(store, "path", None)
-    if media_type not in {"image", "video", "music"} or not account_key or not isinstance(store_path, (str, Path)):
-        yield
-        return
-    lock_dir = Path(store_path).resolve().parent / "locks"
-    for ancestor in reversed((lock_dir, *lock_dir.parents)):
-        if ancestor != lock_dir and os.path.islink(ancestor):
-            raise ValueError(f"Refusing to open lock through symlink directory: {ancestor}")
-    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock_path = lock_dir / f"media_{re.sub(r'[^a-zA-Z0-9_.-]', '_', account_key)}_{media_type}.lock"
-    if os.path.islink(lock_path):
-        raise ValueError(f"Refusing to open symlink lock file: {lock_path}")
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(lock_path, flags, 0o600)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Refusing to open non-regular lock file: {lock_path}")
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                await asyncio.sleep(0.05)
-        yield
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(fd)
-
-
-class _LostMediaLease(RuntimeError):
-    pass
-
-
-def _checkpoint(store: Any, operation_id: str, token: str, response: Any) -> None:
-    record = store.get(operation_id) if hasattr(store, "get") else None
-    account_changed = record is not None and not operation_account_matches(record)
-    cid = response_chat_id(response) or ""
-    metadata: Any = getattr(response, "metadata", ())
-    rid = metadata[1] if isinstance(metadata, (list, tuple)) and len(metadata) > 1 else ""
-    try:
-        rcid = getattr(response, "rcid", "")
-    except (IndexError, AttributeError):
-        rcid = ""
-    if not rcid and isinstance(metadata, (list, tuple)) and len(metadata) > 2:
-        rcid = metadata[2]
-    selection = model_selection_from_response(response)
-    selected: dict[str, Any] = {"selected_model": selection.effective_model} if selection is not None else {}
-    if getattr(response, "_mcp_native_media", False) is True:
-        selected["native_submission"] = True
-        if account_changed:
-            checkpointed = bool(cid and store.checkpoint_media(
-                operation_id, worker_token=token, chat_id=cid, native_submission=True,
-            ))
-            attach = getattr(store, "attach_late_chat", None)
-            if cid and not checkpointed and callable(attach):
-                try:
-                    attach(operation_id, cid)
-                except Exception:
-                    pass
-            raise _LostMediaLease()
-    if cid and not store.checkpoint_media(
-        operation_id, worker_token=token, chat_id=cid, response_id=rid or None, candidate_id=rcid or None,
-        **selected,
-    ):
-        # A replacement worker may have taken the lease while the original
-        # SDK request was still receiving its first CID. Save only the opaque
-        # ID under the existing protected operation; never schedule under a
-        # different account or replace a conflicting identity.
-        attach = getattr(store, "attach_late_chat", None)
-        if callable(attach):
-            try:
-                attach(operation_id, cid)
-            except Exception:
-                pass
-        raise _LostMediaLease()
-    if account_changed:
-        # Preserve the old client's observed CID under its original account,
-        # but never schedule deletion under the newly selected account.
-        raise _LostMediaLease()
-
-
-def _unknown(
-    store: Any, operation_id: str, token: str, *, code: str | None = None, queued: bool = False,
-    phase: str = "media_outcome_unverified",
-) -> None:
-    current = store.get(operation_id) if hasattr(store, "get") else None
-    if (current is not None and getattr(current, "phase", None) == "native_media_submitted"
-            and current.upstream_chat_id and not current.upstream_response_id):
-        phase = "native_media_submitted"
-    store.finish_worker(operation_id, worker_token=token, state="queued" if queued else "partial", phase=phase,
-                        verification_status="not_observed", error_code=code)
-
-
-def _rate_limited_read(error: Exception, record: Any, *, store: Any, token: str) -> bool:
-    """Preserve throttling so the original worker can back off without releasing cleanup."""
-    if classify_exception(error).error_code != "RATE_LIMITED":
-        return False
-    if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
-        _unknown(store, record.operation_id, token, phase="media_readback_rate_limited", code="RATE_LIMITED")
-    return True
-
-
-def _matching_response(history: Any, cid: str, rid: str, rcid: str) -> Any | None:
-    for turn in getattr(history, "turns", ()) or ():
-        response = getattr(turn, "model_output", None)
-        if getattr(turn, "role", None) != "model" or response is None:
-            continue
-        metadata: Any = getattr(response, "metadata", ())
-        if len(metadata) < 2 or metadata[0] != cid or metadata[1] != rid:
-            continue
-        for index, candidate in enumerate(getattr(response, "candidates", ()) or ()):
-            if getattr(candidate, "rcid", None) != rcid:
-                continue
-            copy = getattr(response, "model_copy", None)
-            if callable(copy):
-                return copy(update={"chosen": index})
-            return SimpleNamespace(metadata=metadata, candidates=response.candidates, chosen=index, rcid=rcid,
-                                   text=getattr(candidate, "text", ""),
-                                   images=getattr(candidate, "generated_images", ()),
-                                   videos=getattr(candidate, "generated_videos", ()),
-                                   media=getattr(candidate, "generated_media", ()))
-    return None
+_media_account_lock = asynccontextmanager(_media_account_lock)
 
 
 def _recover_exact_chat_response(history: Any, cid: str, expected_rid: str | None = None) -> Any | None:

@@ -1,11 +1,13 @@
 """Shared chat application service for the primary and compact MCP adapters."""
 
 from __future__ import annotations
+from .chat_helpers import CleanupStrategy as CleanupStrategy
+from .chat_helpers import SessionMessageRequest as SessionMessageRequest
+from .chat_helpers import StartSessionRequest as StartSessionRequest
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from typing import Any, cast
+from typing import Any
 
 from ..domain import (
     CleanupObservation,
@@ -14,13 +16,8 @@ from ..domain import (
     DomainErrorCode,
     DomainResult,
     DomainWarning,
-    OperationState,
-    SessionLifecycleState,
-    StreamCollectionMetadata,
     cleanup_observation_for_policy,
-    is_valid_remote_chat_id,
 )
-from gemini_web_core.session_manager import SessionData, SessionOperationResult
 from gemini_web_core.constants import DEFAULT_SESSION_MAX_AGE_SECONDS, is_generation_failure_reply
 from .artifacts import extract_response_artifacts
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
@@ -29,18 +26,15 @@ from gemini_web_core.services.streams import StreamTextAccumulator
 from gemini_web_core.services.model_policy import model_policy_scope, model_selection_from_response
 
 
-
 from .chat_helpers import (
     ChatOperationData,
     ChatRequest,
     ChatServiceDependencies,
-    CleanupStrategy,
-    SessionMessageRequest,
-    StartSessionRequest,
     _FrameCleanup,
 )
 
 from .chat_sessions import _ChatSessionMixin
+
 
 class ChatService(_ChatSessionMixin):
     """Own request construction and execution below both MCP presentation layers."""
@@ -50,8 +44,11 @@ class ChatService(_ChatSessionMixin):
 
     @staticmethod
     def _account_failure() -> DomainResult[ChatOperationData]:
-        return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "The conversation account could not be verified.",
-                                    verification_status="account_mismatch_or_unbound")
+        return DomainResult.failure(
+            DomainErrorCode.AUTH_REQUIRED,
+            "The conversation account could not be verified.",
+            verification_status="account_mismatch_or_unbound",
+        )
 
     async def generate(self, request: ChatRequest) -> DomainResult[ChatOperationData]:
         normalized_model = self._dependencies.normalize_model(request.model)
@@ -64,19 +61,29 @@ class ChatService(_ChatSessionMixin):
             request,
             effective_model=effective_model,
         )
-        observer = _FrameCleanup(self, retain_chat=request.retain_chat,
-                                 delay=(request.delete_after_seconds if request.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
+        observer = _FrameCleanup(
+            self,
+            retain_chat=request.retain_chat,
+            delay=(
+                request.delete_after_seconds
+                if request.retain_chat
+                else max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0)
+            ),
+            source=request.cleanup_source,
+            owner=owner,
+            hold_in_flight=True,
+        )
         factory = getattr(type(client), "create_cleanup_chat", None)
         chat = factory(client) if callable(factory) else None
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
+
         def late_response(done: Any) -> None:
             if not done.cancelled() and done.exception() is None:
                 observer.observe(done.result())
             observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
+
         generation_cancelled = False
         try:
             for attempt in range(2):
@@ -91,7 +98,8 @@ class ChatService(_ChatSessionMixin):
                         with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
                             try:
                                 response = await await_before_deadline(
-                                    client.generate_content(**request_kwargs), timeout=None,
+                                    client.generate_content(**request_kwargs),
+                                    timeout=None,
                                     on_late=late_response,
                                 )
                             except asyncio.CancelledError:
@@ -110,8 +118,11 @@ class ChatService(_ChatSessionMixin):
                                 return self._account_failure()
                             continue
                     raise
-                if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None))
-                        and not extract_response_artifacts(response)):
+                if (
+                    attempt == 0
+                    and is_generation_failure_reply(getattr(response, "text", None))
+                    and not extract_response_artifacts(response)
+                ):
                     try:
                         if self._dependencies.account_key_provider() == owner:
                             await self._finalize_one_shot(response, request, expected_account=owner)
@@ -123,19 +134,30 @@ class ChatService(_ChatSessionMixin):
             if self._dependencies.account_key_provider() == owner:
                 scheduled = await self._finalize_one_shot(response, request, expected_account=owner)
             else:
-                scheduled = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=self._response_chat_id(response),
-                                               source=request.cleanup_source)
+                scheduled = CleanupObservation(
+                    state=CleanupState.FAILED,
+                    upstream_chat_id=self._response_chat_id(response),
+                    source=request.cleanup_source,
+                )
             if self._dependencies.account_key_provider() != owner:
-                scheduled = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=self._response_chat_id(response),
-                                               source=request.cleanup_source)
-            if self._dependencies.account_key_provider() == owner and isinstance(scheduled, CleanupObservation) and scheduled.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}:
+                scheduled = CleanupObservation(
+                    state=CleanupState.FAILED,
+                    upstream_chat_id=self._response_chat_id(response),
+                    source=request.cleanup_source,
+                )
+            if (
+                self._dependencies.account_key_provider() == owner
+                and isinstance(scheduled, CleanupObservation)
+                and scheduled.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}
+            ):
                 observer.failed.add(self._response_chat_id(response) or "")
             completed = True
         finally:
             if chat is not None:
                 observer.observe(chat)
             if not generation_cancelled and (
-                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
+                not completed or observer.failed or self._dependencies.account_key_provider() != owner
+            ):
                 observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -179,14 +201,20 @@ class ChatService(_ChatSessionMixin):
         responses: list[Any] = []
         collector = StreamTextAccumulator()
         known_responses: dict[str, Any] = {}
-        observer = _FrameCleanup(self, retain_chat=request.retain_chat,
-                                 delay=max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0),
-                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
+        observer = _FrameCleanup(
+            self,
+            retain_chat=request.retain_chat,
+            delay=max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0),
+            source=request.cleanup_source,
+            owner=owner,
+            hold_in_flight=True,
+        )
         factory = getattr(type(client), "create_cleanup_chat", None)
         chat = factory(client) if callable(factory) else None
         if chat is not None:
             request_kwargs["chat"] = chat
         completed = False
+
         async def collect_stream() -> None:
             async for response in client.generate_content_stream(**request_kwargs):
                 responses.append(response)
@@ -215,15 +243,19 @@ class ChatService(_ChatSessionMixin):
                     with observe_cleanup_frames(observer.observe):
                         with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
                             try:
-                                await await_before_deadline(collect_stream(), timeout=None,
-                                                            on_late=late_stream)
+                                await await_before_deadline(collect_stream(), timeout=None, on_late=late_stream)
                             except asyncio.CancelledError:
                                 current = asyncio.current_task()
                                 generation_cancelled = current is not None and current.cancelling() > 0
                                 raise
                     break
                 except Exception as error:
-                    if attempt == 0 and not observer.registered and not responses and not isinstance(error, TimeoutError):
+                    if (
+                        attempt == 0
+                        and not observer.registered
+                        and not responses
+                        and not isinstance(error, TimeoutError)
+                    ):
                         from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
 
                         if is_transient_error(error) or await try_auto_refresh_auth(error):
@@ -244,26 +276,36 @@ class ChatService(_ChatSessionMixin):
                     if self._dependencies.account_key_provider() == owner:
                         scheduled = await self._finalize_one_shot(cleanup_response, request, expected_account=owner)
                     else:
-                        scheduled = CleanupObservation(state=CleanupState.FAILED,
-                                                       upstream_chat_id=self._response_chat_id(cleanup_response),
-                                                       source=request.cleanup_source)
+                        scheduled = CleanupObservation(
+                            state=CleanupState.FAILED,
+                            upstream_chat_id=self._response_chat_id(cleanup_response),
+                            source=request.cleanup_source,
+                        )
                     if self._dependencies.account_key_provider() != owner:
-                        scheduled = CleanupObservation(state=CleanupState.FAILED,
-                                                       upstream_chat_id=self._response_chat_id(cleanup_response),
-                                                       source=request.cleanup_source)
+                        scheduled = CleanupObservation(
+                            state=CleanupState.FAILED,
+                            upstream_chat_id=self._response_chat_id(cleanup_response),
+                            source=request.cleanup_source,
+                        )
                     remote_chat_id, cleanup = self._scheduled_cleanup(
-                        scheduled, fallback_chat_id=self._response_chat_id(cleanup_response),
-                        retain_chat=request.retain_chat, source=request.cleanup_source,
+                        scheduled,
+                        fallback_chat_id=self._response_chat_id(cleanup_response),
+                        retain_chat=request.retain_chat,
+                        source=request.cleanup_source,
                     )
-                    if (self._dependencies.account_key_provider() == owner and
-                            cleanup.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}):
+                    if self._dependencies.account_key_provider() == owner and cleanup.state in {
+                        CleanupState.FAILED,
+                        CleanupState.INVALID_ID,
+                        CleanupState.NOT_APPLICABLE,
+                    }:
                         observer.failed.add(remote_chat_id or "")
                 completed = final_response is not None
         finally:
             if chat is not None:
                 observer.observe(chat)
             if not generation_cancelled and (
-                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
+                not completed or observer.failed or self._dependencies.account_key_provider() != owner
+            ):
                 observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
         if observer.failed:
             raise RuntimeError("Conversation cleanup could not be persisted.")
@@ -274,12 +316,17 @@ class ChatService(_ChatSessionMixin):
                 "Gemini returned no response frames; completion and the effective model could not be verified.",
                 requested_backend=request.model,
                 verification_status="upstream_response_missing",
-                details={"service": "chat", "lifecycle": ConversationLifecycleMetadata.stateless(
-                    upstream_chat_id=observed_id, retain_chat=request.retain_chat,
-                    delete_after_seconds=request.delete_after_seconds,
-                    cleanup=cleanup_observation_for_policy(observed_id, retain_chat=request.retain_chat,
-                                                          source=request.cleanup_source),
-                )},
+                details={
+                    "service": "chat",
+                    "lifecycle": ConversationLifecycleMetadata.stateless(
+                        upstream_chat_id=observed_id,
+                        retain_chat=request.retain_chat,
+                        delete_after_seconds=request.delete_after_seconds,
+                        cleanup=cleanup_observation_for_policy(
+                            observed_id, retain_chat=request.retain_chat, source=request.cleanup_source
+                        ),
+                    ),
+                },
             )
         return self._reply_result(
             ChatOperationData(
@@ -301,7 +348,6 @@ class ChatService(_ChatSessionMixin):
             )
         )
 
-
     async def _prepare_client(self) -> Any:
         client = self._dependencies.client_provider()
         try:
@@ -321,11 +367,18 @@ class ChatService(_ChatSessionMixin):
         return client
 
     async def _finalize_one_shot(
-        self, response: Any, request: ChatRequest, *, expected_account: str,
+        self,
+        response: Any,
+        request: ChatRequest,
+        *,
+        expected_account: str,
     ) -> CleanupObservation | str | None:
         finalize = self._dependencies.finalize_response_cleanup
-        kwargs = dict(retain_chat=request.retain_chat, delete_after_seconds=request.delete_after_seconds,
-                      source=request.cleanup_source)
+        kwargs = dict(
+            retain_chat=request.retain_chat,
+            delete_after_seconds=request.delete_after_seconds,
+            source=request.cleanup_source,
+        )
         if finalize is not None:
             return await finalize(response, expected_account=expected_account, **kwargs)
         return self._dependencies.schedule_response_cleanup(response, **kwargs)
@@ -352,8 +405,6 @@ class ChatService(_ChatSessionMixin):
         return request_kwargs
 
     @staticmethod
-
-    @staticmethod
     def _reply_result(
         data: ChatOperationData,
         *,
@@ -367,9 +418,19 @@ class ChatService(_ChatSessionMixin):
             data = replace(data, effective_model=selection.effective_model, model_selection=selection)
             details["model_selection"] = selection
             if selection.fallback_reason:
-                warnings.append(DomainWarning(code="model_fallback", message="Verified Flash quota exhaustion selected Flash-Lite for this new request."))
+                warnings.append(
+                    DomainWarning(
+                        code="model_fallback",
+                        message="Verified Flash quota exhaustion selected Flash-Lite for this new request.",
+                    )
+                )
             if not selection.thinking_selectable:
-                warnings.append(DomainWarning(code="thinking_unavailable", message="Thinking strength is fixed in quota fallback; the requested strength was not applied."))
+                warnings.append(
+                    DomainWarning(
+                        code="thinking_unavailable",
+                        message="Thinking strength is fixed in quota fallback; the requested strength was not applied.",
+                    )
+                )
         final_text = getattr(data.response, "text", None) or data.stream_text
         if is_generation_failure_reply(final_text) and not extract_response_artifacts(data.response):
             return DomainResult.failure(

@@ -156,7 +156,8 @@ def register_web_task_tools(mcp: MCPServer) -> None:
             if result.data is not None:
                 result = replace(result, data=replace(result.data, pre_read_task=None, post_read_task=None))
         elif action == 'list_schedules':
-            result = await _schedule_service().list_schedules(limit=limit, offset=offset, max_chars=max_chars)
+            schedule_svc = cast(Any, _schedule_service())
+            result = await schedule_svc.list_schedules(limit=limit, offset=offset, max_chars=max_chars)
         elif action == 'get_schedule':
             result = await _schedule_service().get_schedule(schedule_id or '', max_chars=max_chars)
         elif action == 'create_schedule':

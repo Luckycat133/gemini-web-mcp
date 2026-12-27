@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 import asyncio
-import importlib
 import json
 import os
-from pathlib import Path
 import sys
 from typing import Any
 
@@ -94,7 +93,10 @@ def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str
     ]
     structured: dict[str, Any] | None = None
     try:
-        parsed = __getattr__("domain_result_from_call")(result)
+        import importlib as _importlib
+
+        cli_mod = _importlib.import_module("src.cli")
+        parsed = getattr(cli_mod, "domain_result_from_call")(result)
         if isinstance(parsed, dict):
             structured = parsed
     except Exception:
@@ -137,11 +139,110 @@ def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str
     return True, None, texts, None
 
 
+def _read_cookie_refresh_input() -> dict[str, str]:
+    raw = sys.stdin.read(262145)
+    if len(raw) > 262144:
+        raise ValueError("Cookie input exceeds the supported size.")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        raise ValueError("Cookie input must be a cookie-name/value JSON object.") from None
+    if (not isinstance(value, dict) or not value.get("__Secure-1PSID")
+            or not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())):
+        raise ValueError("Cookie input must contain string names and values, including __Secure-1PSID.")
+    return value
+
+
+async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> dict[str, Any]:
+    from gemini_web_core.client_manager import (
+        ClientAuthenticationRequired,
+        ClientRateLimited,
+        _configured_browser_profile,
+        _load_verified_browser_session_cache,
+        _save_verified_browser_session_cache,
+        _verified_browser_session_cache_path,
+        get_cookie_manager,
+    )
+
+    manager = get_cookie_manager()
+    previous = _load_verified_browser_session_cache(allow_stale=True)
+    cookie_info = manager.get_cookie()
+    expected_psid = (os.environ.get("GEMINI_PSID") or getattr(cookie_info, "psid", "")
+                     or (previous[0].get("__Secure-1PSID", "") if previous else ""))
+    if cookie_values is not None:
+        if expected_psid and cookie_values.get("__Secure-1PSID") != expected_psid:
+            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+        profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip() or "Default"
+        discovery = await manager._verify_cookie_candidates([(f"browser_stdin:{profile}", cookie_values)])
+    else:
+        discovery = await asyncio.to_thread(
+            manager.discover_browser_cookies, expected_psid=expected_psid or None, **_configured_browser_profile(),
+        )
+    cookies = discovery.cookies
+    if not cookies:
+        if discovery.reason == "BROWSER_COOKIE_RATE_LIMITED":
+            raise ClientRateLimited()
+        raise ClientAuthenticationRequired(auth_reason=discovery.reason or "BROWSER_COOKIE_AUTH_UNVERIFIED")
+    if expected_psid and cookies.get("__Secure-1PSID") != expected_psid:
+        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+    bound_psid = expected_psid or cookies["__Secure-1PSID"]
+
+    def external_owner_current() -> bool:
+        environment_psid = os.environ.get("GEMINI_PSID", "")
+        current_cache = _load_verified_browser_session_cache(allow_stale=True)
+        cache_psid = current_cache[0].get("__Secure-1PSID", "") if current_cache else ""
+        return all(not value or value == bound_psid for value in (environment_psid, cache_psid))
+
+    def owner_current() -> bool:
+        current_psid = getattr(manager.get_cookie(), "psid", "")
+        return (not current_psid or current_psid == bound_psid) and external_owner_current()
+
+    if not owner_current():
+        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+    source = discovery.source or "browser_refresh"
+    saved = _save_verified_browser_session_cache(cookies, source, guard=owner_current)
+    if not saved:
+        if not owner_current():
+            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+        raise OSError("The verified browser session cache could not be updated.")
+    cache_path = _verified_browser_session_cache_path()
+    published = _load_verified_browser_session_cache()
+    if cache_path is None or published is None or published != (cookies, source):
+        raise OSError("The verified browser session cache could not be updated.")
+    if not manager.update_cookie(cookies["__Secure-1PSID"], cookies.get("__Secure-1PSIDTS", ""),
+                                 source=source, extra_cookies=cookies, notify=False,
+                                 expected_psid=bound_psid, guard=external_owner_current):
+        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+    if not owner_current():
+        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
+    os.environ["GEMINI_PSID"] = cookies["__Secure-1PSID"]
+    if cookies.get("__Secure-1PSIDTS"):
+        os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
+    else:
+        os.environ.pop("GEMINI_PSIDTS", None)
+    return {
+        "ok": True,
+        "command": "refresh-cookies",
+        "tool": None,
+        "data": {
+            "source": source,
+            "cache_path": str(cache_path) if cache_path is not None else None,
+            "cache_exists": bool(cache_path is not None and cache_path.is_file()),
+            "verified": True,
+        },
+        "text": None,
+        "error": None,
+    }
+
+
 async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, command_label: str) -> dict[str, Any]:
     restored = _restore_cli_browser_session()
-    init_startup_infrastructure = __getattr__("init_startup_infrastructure") if "init_startup_infrastructure" not in globals() else globals()["init_startup_infrastructure"]
-    reset_client_async = __getattr__("reset_client_async") if "reset_client_async" not in globals() else globals()["reset_client_async"]
-    build_server = __getattr__("build_server") if "build_server" not in globals() else globals()["build_server"]
+    import importlib as _importlib
+
+    cli_mod = _importlib.import_module("src.cli")
+    init_startup_infrastructure = getattr(cli_mod, "init_startup_infrastructure")
+    reset_client_async = getattr(cli_mod, "reset_client_async")
+    build_server = getattr(cli_mod, "build_server")
     init_startup_infrastructure()
     _apply_restored_cookie_manager(restored)
     server = build_server(full=True)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import redirect_stdout, suppress
+from contextlib import redirect_stdout
 import importlib
 import json
 import os
@@ -13,7 +13,15 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from . import __version__
-from .adapters.mcp_sdk import CallToolResult, Client
+from .cli_session import (
+    _apply_restored_cookie_manager as _apply_restored_cookie_manager,
+    _call_account_tool as _call_account_tool,
+    _extract_domain_payload as _extract_domain_payload,
+    _read_cookie_refresh_input as _read_cookie_refresh_input,
+    _restore_cli_browser_session as _restore_cli_browser_session,
+    _run_refresh_cookies as _run_refresh_cookies,
+    _save_cli_browser_session as _save_cli_browser_session,
+)
 
 if TYPE_CHECKING:
     from gemini_web_core.client_wrapper import init_startup_infrastructure as _type_init_startup_infrastructure
@@ -106,15 +114,6 @@ def _parse_json_object(value: str) -> dict[str, Any]:
         raise argparse.ArgumentTypeError("Expected a JSON object.")
     return parsed
 
-
-
-from .cli_session import (
-    _apply_restored_cookie_manager as _apply_restored_cookie_manager,
-    _call_account_tool as _call_account_tool,
-    _extract_domain_payload as _extract_domain_payload,
-    _restore_cli_browser_session as _restore_cli_browser_session,
-    _save_cli_browser_session as _save_cli_browser_session,
-)
 
 def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     cmd = args.command
@@ -661,104 +660,6 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
         "command": "approve-tasks",
         "tool": None,
         "data": summary,
-        "text": None,
-        "error": None,
-    }
-
-
-def _read_cookie_refresh_input() -> dict[str, str]:
-    raw = sys.stdin.read(262145)
-    if len(raw) > 262144:
-        raise ValueError("Cookie input exceeds the supported size.")
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        raise ValueError("Cookie input must be a cookie-name/value JSON object.") from None
-    if (not isinstance(value, dict) or not value.get("__Secure-1PSID")
-            or not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())):
-        raise ValueError("Cookie input must contain string names and values, including __Secure-1PSID.")
-    return value
-
-
-async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> dict[str, Any]:
-    from gemini_web_core.client_manager import (
-        ClientAuthenticationRequired,
-        ClientRateLimited,
-        _configured_browser_profile,
-        _load_verified_browser_session_cache,
-        _save_verified_browser_session_cache,
-        _verified_browser_session_cache_path,
-        get_cookie_manager,
-    )
-
-    manager = get_cookie_manager()
-    previous = _load_verified_browser_session_cache(allow_stale=True)
-    cookie_info = manager.get_cookie()
-    expected_psid = (os.environ.get("GEMINI_PSID") or getattr(cookie_info, "psid", "")
-                     or (previous[0].get("__Secure-1PSID", "") if previous else ""))
-    if cookie_values is not None:
-        if expected_psid and cookie_values.get("__Secure-1PSID") != expected_psid:
-            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-        profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip() or "Default"
-        discovery = await manager._verify_cookie_candidates([(f"browser_stdin:{profile}", cookie_values)])
-    else:
-        discovery = await asyncio.to_thread(
-            manager.discover_browser_cookies, expected_psid=expected_psid or None, **_configured_browser_profile(),
-        )
-    cookies = discovery.cookies
-    if not cookies:
-        if discovery.reason == "BROWSER_COOKIE_RATE_LIMITED":
-            raise ClientRateLimited()
-        raise ClientAuthenticationRequired(auth_reason=discovery.reason or "BROWSER_COOKIE_AUTH_UNVERIFIED")
-    if expected_psid and cookies.get("__Secure-1PSID") != expected_psid:
-        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-    bound_psid = expected_psid or cookies["__Secure-1PSID"]
-
-    def external_owner_current() -> bool:
-        environment_psid = os.environ.get("GEMINI_PSID", "")
-        current_cache = _load_verified_browser_session_cache(allow_stale=True)
-        cache_psid = current_cache[0].get("__Secure-1PSID", "") if current_cache else ""
-        return all(not value or value == bound_psid for value in (environment_psid, cache_psid))
-
-    def owner_current() -> bool:
-        current_psid = getattr(manager.get_cookie(), "psid", "")
-        return (not current_psid or current_psid == bound_psid) and external_owner_current()
-
-    if not owner_current():
-        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-    source = discovery.source or "browser_refresh"
-    # The candidate probe verifies this exact jar and user/model status without
-    # falling back to the old SDK cache. Keep the old cache until publication.
-    saved = _save_verified_browser_session_cache(cookies, source, guard=owner_current)
-    if not saved:
-        if not owner_current():
-            raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-        raise OSError("The verified browser session cache could not be updated.")
-    cache_path = _verified_browser_session_cache_path()
-    published = _load_verified_browser_session_cache()
-    if cache_path is None or published is None or published != (cookies, source):
-        raise OSError("The verified browser session cache could not be updated.")
-    if not manager.update_cookie(cookies["__Secure-1PSID"], cookies.get("__Secure-1PSIDTS", ""),
-                                 source=source, extra_cookies=cookies, notify=False,
-                                 expected_psid=bound_psid, guard=external_owner_current):
-        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-    if not owner_current():
-        raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
-    os.environ["GEMINI_PSID"] = cookies["__Secure-1PSID"]
-    if cookies.get("__Secure-1PSIDTS"):
-        os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
-    else:
-        os.environ.pop("GEMINI_PSIDTS", None)
-    return {
-        "ok": True,
-        "command": "refresh-cookies",
-        "tool": None,
-        "data": {
-            "source": source,
-            "cache_path": str(cache_path) if cache_path is not None else None,
-            "cache_exists": bool(cache_path is not None and cache_path.is_file()),
-            "verified": True,
-        },
         "text": None,
         "error": None,
     }

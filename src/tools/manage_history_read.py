@@ -1,19 +1,18 @@
 """History read helpers and registration for manage_history."""
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: E402
 
-import logging
-from typing import Any
+import logging  # noqa: E402
+from collections.abc import Callable, Coroutine  # noqa: E402
+from typing import Any, Literal  # noqa: E402
 
-from gemini_web_core.infrastructure.rpc_contracts import (
-    RawRPCData as _RawRPCData,
+from gemini_web_core.infrastructure.rpc_contracts import (  # noqa: E402
     get_contract,
 )
-from gemini_web_core.services.history import (
+from gemini_web_core.services.history import (  # noqa: E402
     bind_account_read_client,
     chat_to_dict,
     clamp_int,
-    delete_chat_result,
     export_chat_result,
     format_chat_export_markdown,
     list_chats_result,
@@ -21,19 +20,18 @@ from gemini_web_core.services.history import (
     read_chat_result,
     search_chats_result,
 )
-from .annotations import (
-    DESTRUCTIVE_REMOTE,
+from ..adapters import MCPServer, TextContent, attach_domain_result, domain_text, exception_text  # noqa: E402
+ResponseFormat = Literal["markdown", "json"]
+from .annotations import (  # noqa: E402
     READS_PRIVATE_REMOTE,
 )
-from .manage_common import _ensure_client, _json_reply, _m
-from .manage_history_scan import (
+from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
+from .manage_history_scan import (  # noqa: E402
     _collect_notebook_chat_sources,
-    _fetch_conversation_metadata_source,
-    _fetch_conversation_metadata_sources,
-    _fetch_remy_goal_conversation_refs,
     _format_scan_history_markdown,
     _merge_conversation_source_items,
     _summarize_scan_sources,
+    CONVERSATION_HISTORY_FILTERS,
 )
 
 logger = logging.getLogger(__name__)

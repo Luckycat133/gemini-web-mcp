@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..domain import CleanupObservation, CleanupState, OperationState
+from gemini_web_core.infrastructure.account_identity import operation_account_matches
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from .research_helpers import ResearchCleanupPreconditionError, nonempty_identifier, research_chat_id
 

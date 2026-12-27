@@ -5,73 +5,32 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 from gemini_web_core.constants import gemini_4_model_family
-from ..domain import (
-    CleanupObservation,
-    CleanupState,
-    DomainErrorCode,
-    DomainResult,
-    DomainWarning,
-    LongOperationData,
-    OperationState,
-    new_operation_id,
-)
-from gemini_web_core.infrastructure.account_identity import operation_account_matches
-from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
-from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
-from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
-from gemini_web_core.services.deadlines import await_before_deadline, consume_finished_task
+from gemini_web_core.services.deadlines import await_before_deadline
 from gemini_web_core.services.model_policy import model_policy_scope
 from .research_checkpoints import (
-    RESEARCH_CLEANUP_SOURCE,
     RESEARCH_DEFERRED_CLEANUP_SECONDS,
-    ResearchCleanupCheckpoints,
-    make_research_cleanup_checkpoints,
-    research_cleanup_checkpoint,
-    research_late_cleanup_checkpoint,
 )
 from .research_helpers import (
     DeepResearchStart,
     ResearchCleanupPreconditionError,
     _NativeResearchOutcomeUnknown,
     _ResearchPlanRejectedError,
-    _ResearchPlanRejection,
-    _capability_unavailable,
-    _failure_from_exception,
     _has_ready_research_document,
-    _input_rejected,
-    _safe_failure_logger,
     _safe_research_failure_reason,
     create_deep_research_plan,
     format_research_query,
-    has_native_research_api,
-    is_capability_probe_false_negative,
     is_default_deep_research_transport,
-    is_research_refusal_reply,
-    nonempty_identifier,
-    null_scope,
-    operation_state_from_upstream,
-    read_existing_research_plan,
     research_chat_id,
-    research_domain_result,
-    research_operation_data,
-    research_start_outcome_unknown,
     research_thinking_scope,
     research_timed_out_result,
-    research_unknown_result,
-    resolve_deep_research_transport_model,
-    resolve_model_name,
-    result_from_exception,
     start_deep_research_with_recovery,
     start_fresh_research_chat,
-    upstream_state,
 )
 
 logger = logging.getLogger(__name__)

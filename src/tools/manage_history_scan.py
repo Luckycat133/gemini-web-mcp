@@ -11,17 +11,51 @@ from gemini_web_core.infrastructure.rpc_contracts import (
 )
 from gemini_web_core.services.history import (
     clamp_int,
-    list_chats_result,
-    paginate_items,
-    search_chats_result,
 )
 from ..services.notebooks import (
     fetch_notebook_chats as fetch_notebook_chats_service,
 )
-from .annotations import READS_PRIVATE_REMOTE
-from .manage_common import _ensure_client, _json_reply, _m
+from .manage_common import _m
 
 logger = logging.getLogger(__name__)
+
+CONVERSATION_HISTORY_FILTERS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "ui_recent",
+        "filter": [False, None, True],
+        "description": "Main Gemini Web recent conversation history bucket.",
+    },
+    {
+        "name": "ui_pinned",
+        "filter": [True, None, True],
+        "description": "Main Gemini Web pinned conversation history bucket.",
+    },
+    {
+        "name": "recent_p3_true",
+        "filter": [False, None, True, None, True],
+        "description": "Recent bucket with the frontend P3 metadata flag set true.",
+    },
+    {
+        "name": "pinned_p3_true",
+        "filter": [True, None, True, None, True],
+        "description": "Pinned bucket with the frontend P3 metadata flag set true.",
+    },
+    {
+        "name": "recent_p3_false",
+        "filter": [False, None, True, None, False],
+        "description": "Recent bucket variant used by frontend refill paths after history mutations.",
+    },
+    {
+        "name": "pinned_p3_false",
+        "filter": [True, None, True, None, False],
+        "description": "Pinned bucket variant used by frontend refill paths after history mutations.",
+    },
+    {
+        "name": "recent_field3_false_p3_true",
+        "filter": [False, None, False, None, True],
+        "description": "Recent bucket with the frontend field-3 boolean disabled and P3 set true.",
+    },
+)
 
 async def _fetch_conversation_metadata_source(
     client,
@@ -404,3 +438,7 @@ def _conversation_metadata_payload(
     return str(_m()._conversation_history_payload([pinned, None, True], page_size, next_page_token))
 
 
+
+
+def _register_history_scan_tools(*args, **kwargs):
+    return None

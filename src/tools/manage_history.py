@@ -1,34 +1,35 @@
 """Split manage tools: manage_history.py."""
 
-
-from ..adapters import attach_domain_result, domain_text, exception_text
+from ..adapters import domain_text, exception_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
 from collections.abc import Coroutine
 from typing import Any, Callable, Literal, TypeVar
 import logging
 
 from ..domain import DomainErrorCode, DomainResult
-from gemini_web_core.infrastructure.rpc_contracts import (
-    RawRPCData as _RawRPCData,
-    get_contract,
-)
 from gemini_web_core.services.history import (
-    bind_account_read_client, chat_to_dict,
-    clamp_int,
     delete_chat_result,
-    export_chat_result,
-    format_chat_export_markdown,
-    list_chats_result,
-    paginate_items,
-    read_chat_result,
-    search_chats_result,
-)
-from ..services.notebooks import (
-    fetch_notebook_chats as fetch_notebook_chats_service,
 )
 from .annotations import (
     DESTRUCTIVE_REMOTE,
     READS_PRIVATE_REMOTE,
+)
+from .manage_common import _ensure_client, _m
+from .manage_history_read import (
+    _fetch_recent_conversation_metadata as _fetch_recent_conversation_metadata,
+    _register_history_read_tools as _register_history_read_tools,
+    _register_history_scan_tools as _register_history_scan_tools,
+)
+from .manage_history_scan import (
+    _collect_notebook_chat_sources as _collect_notebook_chat_sources,
+    _conversation_metadata_payload as _conversation_metadata_payload,
+    _fetch_conversation_metadata_source as _fetch_conversation_metadata_source,
+    _fetch_conversation_metadata_sources as _fetch_conversation_metadata_sources,
+    _fetch_notebook_chats as _fetch_notebook_chats,
+    _fetch_remy_goal_conversation_refs as _fetch_remy_goal_conversation_refs,
+    _format_scan_history_markdown as _format_scan_history_markdown,
+    _merge_conversation_source_items as _merge_conversation_source_items,
+    _summarize_scan_sources as _summarize_scan_sources,
 )
 
 # TypeVar for the @_tool decorator: preserves the wrapped function's declared
@@ -36,7 +37,6 @@ from .annotations import (
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 logger = logging.getLogger(__name__)
-
 
 
 ResponseFormat = Literal["markdown", "json"]
@@ -112,31 +112,15 @@ CONVERSATION_HISTORY_FILTERS: tuple[dict[str, Any], ...] = (
     },
 )
 
-from .manage_common import _ensure_client, _json_reply, _m  # noqa: E402
-
-
-from .manage_history_scan import (
-    _collect_notebook_chat_sources as _collect_notebook_chat_sources,
-    _conversation_metadata_payload as _conversation_metadata_payload,
-    _fetch_conversation_metadata_source as _fetch_conversation_metadata_source,
-    _fetch_conversation_metadata_sources as _fetch_conversation_metadata_sources,
-    _fetch_notebook_chats as _fetch_notebook_chats,
-    _fetch_remy_goal_conversation_refs as _fetch_remy_goal_conversation_refs,
-    _format_scan_history_markdown as _format_scan_history_markdown,
-    _merge_conversation_source_items as _merge_conversation_source_items,
-    _register_history_scan_tools as _register_history_scan_tools,
-    _summarize_scan_sources as _summarize_scan_sources,
-)
-from .manage_history_read import (
-    _fetch_recent_conversation_metadata as _fetch_recent_conversation_metadata,
-    _register_history_read_tools as _register_history_read_tools,
-)
 
 
 def _register_history_facade_tools(
-    mcp: MCPServer, enabled_tool_names: set[str],
-    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]], *,
-    default_response_format: HistoryResponseFormat = "markdown", default_max_chars_per_turn: int = 4000,
+    mcp: MCPServer,
+    enabled_tool_names: set[str],
+    tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]],
+    *,
+    default_response_format: HistoryResponseFormat = "markdown",
+    default_max_chars_per_turn: int = 4000,
 ) -> None:
     _tool = _m()._conditional_tool_decorator(mcp, enabled_tool_names)
 
@@ -167,47 +151,58 @@ def _register_history_facade_tools(
         from ..adapters.history import compact_history_content
 
         transport_format = "json" if response_format == "compact" else response_format
+
         def present(content: list[TextContent]) -> list[TextContent]:
             return compact_history_content(action, content) if response_format == "compact" else content
 
         if action == "list":
-            return present(await tool_functions["gemini_list_chats"](limit=limit, offset=offset, response_format=transport_format))
+            return present(
+                await tool_functions["gemini_list_chats"](limit=limit, offset=offset, response_format=transport_format)
+            )
         if action == "scan":
-            return present(await tool_functions["gemini_scan_chat_history_sources"](
-                limit=limit,
-                offset=offset,
-                max_items_per_source=max_items_per_source,
-                page_size=page_size,
-                max_pages_per_source=max_pages_per_source,
-                include_notebook_chats=include_notebook_chats,
-                include_remy_goals=include_remy_goals,
-                response_format=transport_format,
-            ))
+            return present(
+                await tool_functions["gemini_scan_chat_history_sources"](
+                    limit=limit,
+                    offset=offset,
+                    max_items_per_source=max_items_per_source,
+                    page_size=page_size,
+                    max_pages_per_source=max_pages_per_source,
+                    include_notebook_chats=include_notebook_chats,
+                    include_remy_goals=include_remy_goals,
+                    response_format=transport_format,
+                )
+            )
         if action == "search":
-            return present(await tool_functions["gemini_search_chats"](
-                query=query,
-                limit=limit,
-                offset=offset,
-                scan_turns=scan_turns,
-                turns_per_chat=turns_per_chat,
-                max_chars_per_turn=max_chars_per_turn,
-                response_format=transport_format,
-            ))
+            return present(
+                await tool_functions["gemini_search_chats"](
+                    query=query,
+                    limit=limit,
+                    offset=offset,
+                    scan_turns=scan_turns,
+                    turns_per_chat=turns_per_chat,
+                    max_chars_per_turn=max_chars_per_turn,
+                    response_format=transport_format,
+                )
+            )
         if action == "read":
-            return present(await tool_functions["gemini_read_chat"](
-                chat_id=chat_id,
-                limit=limit,
-                response_format=transport_format,
-                max_chars_per_turn=max_chars_per_turn,
-            ))
+            return present(
+                await tool_functions["gemini_read_chat"](
+                    chat_id=chat_id,
+                    limit=limit,
+                    response_format=transport_format,
+                    max_chars_per_turn=max_chars_per_turn,
+                )
+            )
         if action == "export":
-            return present(await tool_functions["gemini_export_chat"](
-                chat_id=chat_id,
-                response_format=transport_format,
-                limit=limit,
-                max_chars_per_turn=max_chars_per_turn,
-                include_metadata=include_metadata,
-            ))
+            return present(
+                await tool_functions["gemini_export_chat"](
+                    chat_id=chat_id,
+                    response_format=transport_format,
+                    limit=limit,
+                    max_chars_per_turn=max_chars_per_turn,
+                    include_metadata=include_metadata,
+                )
+            )
         return [TextContent(type="text", text=f"❌ 不支持的 history action: {action}")]
 
     @_tool("gemini_delete_chat", DESTRUCTIVE_REMOTE)
@@ -219,8 +214,10 @@ def _register_history_facade_tools(
             return init_err
         current_owner = _m().current_account_key()
         if not current_owner or (owner and current_owner != owner):
-            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                               "Gemini account changed or is unavailable.")
+            return domain_text(
+                DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
+                "Gemini account changed or is unavailable.",
+            )
         owner = current_owner
 
         try:
@@ -247,8 +244,10 @@ def _register_history_facade_tools(
             return domain_text(result, text, use_result_data=True)
         except Exception as e:
             if _m().current_account_key() != owner:
-                return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
-                                   "Gemini account changed or is unavailable.")
+                return domain_text(
+                    DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
+                    "Gemini account changed or is unavailable.",
+                )
             return exception_text(
                 e,
                 logger=logger,
@@ -256,3 +255,4 @@ def _register_history_facade_tools(
                 prefix="❌ 删除失败",
                 preserve_message=True,
             )
+

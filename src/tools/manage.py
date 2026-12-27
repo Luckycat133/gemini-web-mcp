@@ -486,6 +486,7 @@ def register_manage_tools(mcp: MCPServer, layers: list[str] | set[str] | tuple[s
     _register_model_tools(mcp, enabled_tool_names, tool_functions)
     _register_gem_tools(mcp, enabled_tool_names)
 
+from ..adapters.mcp_results import attach_domain_result as attach_domain_result  # noqa: E402
 from .manage_history import (  # noqa: E402
     CONVERSATION_HISTORY_FILTERS as CONVERSATION_HISTORY_FILTERS,
     READS_PRIVATE_REMOTE as READS_PRIVATE_REMOTE,
@@ -499,18 +500,7 @@ from .manage_history import (  # noqa: E402
     _format_scan_history_markdown as _format_scan_history_markdown,
     _merge_conversation_source_items as _merge_conversation_source_items,
     _summarize_scan_sources as _summarize_scan_sources,
-    attach_domain_result as attach_domain_result,
-    bind_account_read_client as bind_account_read_client,
-    chat_to_dict as chat_to_dict,
-    clamp_int as clamp_int,
     delete_chat_result as delete_chat_result,
-    export_chat_result as export_chat_result,
-    fetch_notebook_chats_service as fetch_notebook_chats_service,
-    format_chat_export_markdown as format_chat_export_markdown,
-    list_chats_result as list_chats_result,
-    paginate_items as paginate_items,
-    read_chat_result as read_chat_result,
-    search_chats_result as search_chats_result,
 )
 
 from .manage_account import (  # noqa: E402

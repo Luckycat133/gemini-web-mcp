@@ -6,17 +6,14 @@ shared ChatService/SearchService/UnderstandService/ResearchService instead of
 keeping a second copy of request construction, parsing, or persistence.
 """
 
-import logging
-import re
-from pathlib import Path
-from typing import Annotated, Any, Literal, Optional
-from urllib.parse import urlsplit
+import logging  # noqa: E402
+import re  # noqa: E402
+from typing import Any, Literal, Optional  # noqa: E402
 
-from pydantic import Field
+from pydantic import Field  # noqa: E402
 
-from .. import __version__
-from ..adapters import (
-    Context,
+from .. import __version__  # noqa: E402
+from ..adapters import (  # noqa: E402
     MCPServer,
     TextContent,
     append_artifact_block,
@@ -24,10 +21,8 @@ from ..adapters import (
     domain_error_boundary,
     domain_failure_text,
     domain_text,
-    make_progress_callback,
-    report_tool_progress,
 )
-from gemini_web_core.client_wrapper import (
+from gemini_web_core.client_wrapper import (  # noqa: E402
     cleanup_due_remote_chats,
     create_session,
     finalize_remote_chat_cleanup_from_response,
@@ -42,10 +37,10 @@ from gemini_web_core.client_wrapper import (
     send_session_message_stream,
     server_lifespan,
 )
-from gemini_web_core.constants import normalize_model_alias, resolve_model_name
-from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
-from ..services.search import response_evidence
-from ..services import (
+from gemini_web_core.constants import normalize_model_alias, resolve_model_name  # noqa: E402
+from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState  # noqa: E402
+from ..services.search import response_evidence  # noqa: E402
+from ..services import (  # noqa: E402
     DEFAULT_MAX_RESULTS,
     MAX_UNDERSTAND_INPUTS,
     ChatOperationData,
@@ -59,19 +54,16 @@ from ..services import (
     SearchOperationData,
     SearchRequest,
     SearchService,
-    SessionMessageRequest,
-    StartSessionRequest,
     UnderstandImageRequest,
     UnderstandInput,
-    UnderstandInputKind,
     UnderstandOperationData,
     UnderstandRequest,
     UnderstandService,
     observed_backend_from_response,
 )
-from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
-from ..adapters.artifacts import omit_saved_preview
-from ..tools.utils import parse_response
+from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE  # noqa: E402
+from ..adapters.artifacts import omit_saved_preview  # noqa: E402
+from ..tools.utils import parse_response  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -462,7 +454,7 @@ async def _start_research(request: ResearchRequest, *, background: bool) -> Doma
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query must not be blank.",
                                     verification_status="input_rejected")
     if background:
-        from ..services.background import submit_research
+        from ..services.background import submit_research  # noqa: E402
 
         return await submit_research(request)
     return await _research_service.start(request)
@@ -497,8 +489,8 @@ async def gemini_research(
         if not operation_id or not operation_id.strip():
             result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "operation_id is required.")
         else:
-            from gemini_web_core.infrastructure.operation_store import OperationStore
-            from ..services.operations import OperationService
+            from gemini_web_core.infrastructure.operation_store import OperationStore  # noqa: E402
+            from ..services.operations import OperationService  # noqa: E402
             service = OperationService(OperationStore(), get_gemini_client, initialize_client,
                                        finalize_remote_chat_cleanup)
             result = await (service.get_status(operation_id) if action == "status" else service.get_result(operation_id))
@@ -527,7 +519,7 @@ async def gemini_research(
 
 
 
-from .assist_tools import (
+from .assist_tools import (  # noqa: E402
     _IMAGE_EXTS as _IMAGE_EXTS,
     _LEAN_MODEL as _LEAN_MODEL,
     _LEAN_THINKING as _LEAN_THINKING,
