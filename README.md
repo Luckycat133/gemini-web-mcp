@@ -15,6 +15,7 @@
   <a href="https://www.gnu.org/licenses/agpl-3.0.html"><img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg"></a>
   <a href="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp"><img alt="Glama MCP Server" src="https://glama.ai/mcp/servers/Luckycat133/gemini-web-mcp/badges/score.svg"></a>
   <a href="docs/changelog.md"><img alt="Verified" src="https://img.shields.io/badge/tests-CI%20verified-1F8A70"></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-luckycat133-gemini-web-mcp-75f20281"><img src="https://mcp-index.tensorblock.co/v1/servers/github-luckycat133-gemini-web-mcp-75f20281/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p align="center">
