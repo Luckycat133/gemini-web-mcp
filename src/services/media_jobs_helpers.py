@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -56,9 +57,17 @@ async def _media_account_lock_impl(store: Any, *, account_key: str | None, media
         os.close(fd)
 
 
+def _operation_account_matches(record: Any) -> bool:
+    mod = sys.modules.get("src.services.media_jobs")
+    fn = getattr(mod, "operation_account_matches", None) if mod is not None else None
+    if callable(fn):
+        return bool(fn(record))
+    return bool(operation_account_matches(record))
+
+
 def _checkpoint_impl(store: Any, operation_id: str, token: str, response: Any) -> None:
     record = store.get(operation_id) if hasattr(store, "get") else None
-    account_changed = record is not None and not operation_account_matches(record)
+    account_changed = record is not None and not _operation_account_matches(record)
     cid = response_chat_id(response) or ""
     metadata: Any = getattr(response, "metadata", ())
     rid = metadata[1] if isinstance(metadata, (list, tuple)) and len(metadata) > 1 else ""
@@ -114,7 +123,7 @@ def _rate_limited_read_impl(error: Exception, record: Any, *, store: Any, token:
     """Preserve throttling so the original worker can back off without releasing cleanup."""
     if classify_exception(error).error_code != "RATE_LIMITED":
         return False
-    if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
+    if _operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
         _unknown_impl(store, record.operation_id, token, phase="media_readback_rate_limited", code="RATE_LIMITED")
     return True
 
