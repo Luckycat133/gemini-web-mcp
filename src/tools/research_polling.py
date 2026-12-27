@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import asyncio
 import logging
 import re
@@ -27,7 +29,6 @@ from .research_artifacts import (
 )
 
 logger = logging.getLogger(__name__)
-import sys
 
 def _finalize_remote_chat_cleanup(*args, **kwargs):
     for mod_name in ("src.tools.research", "src.tools.research_polling"):

@@ -88,7 +88,6 @@ from .research_artifacts import (  # noqa: F401
 )
 
 logger = logging.getLogger(__name__)
-import sys
 
 def _finalize_remote_chat_cleanup(*args, **kwargs):
     for mod_name in ("src.tools.research", "src.tools.research_polling"):
