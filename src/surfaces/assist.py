@@ -854,16 +854,11 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             "list_actions", "webpage", "infographic", "quiz", "flashcards", "audio_overview", "custom_app",
         ] | None = None,
         output_dir: str = "generated_media/research_artifacts",
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
+        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 240,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:
-        """Start Deep Research and wait for the report (or derive artifacts from operation_id).
-
-        Pass `query` to start Deep Research and get its operation handle.
-        Use `wait_seconds` to observe this operation or resume via `get-operation`.
-        Pass `operation_id` + `report_action` (with blank query) to list or create derivatives.
-        """
+        """Run Deep Research or create report derivatives from operation_id."""
         if report_action is not None:
             if query.strip() or retain_chat:
                 return _reject_ask(

@@ -198,17 +198,13 @@ def register_lean_operation_tool(mcp: MCPServer) -> None:
     @domain_error_boundary("get-operation", logger)
     async def get_operation(
         operation_id: str,
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
+        wait_seconds: Annotated[int | None, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = None,
         status_only: bool = False,
         include_text: bool = True,
         ctx: Context | None = None,
     ) -> list[TextContent]:
-        """Check status or recover verified outputs for a saved operation_id.
-
-        Never repeats generation. Use status_only=true for metadata status, or pass
-        wait_seconds (0-300) to wait for and download verified media/research/task artifacts.
-        """
-        if status_only and wait_seconds > 0:
+        """Check status or recover verified outputs for a saved operation_id."""
+        if status_only and wait_seconds is not None and wait_seconds > 0:
             invalid: DomainResult[OperationReadData] = DomainResult.failure(
                 DomainErrorCode.INVALID_ARGUMENT,
                 "status_only=true cannot be combined with wait_seconds > 0.",
@@ -216,13 +212,14 @@ def register_lean_operation_tool(mcp: MCPServer) -> None:
             return _present(invalid, compact=True)
         if status_only:
             return _present(await _service().get_status(operation_id), compact=True)
-        if wait_seconds:
+        effective_wait = 120 if wait_seconds is None else wait_seconds
+        if effective_wait > 0:
             progress_cb = make_progress_callback(ctx)
             service = _service()
             result = await (
-                service.get_result(operation_id, wait_seconds=wait_seconds, on_progress=progress_cb)
+                service.get_result(operation_id, wait_seconds=effective_wait, on_progress=progress_cb)
                 if progress_cb is not None
-                else service.get_result(operation_id, wait_seconds=wait_seconds)
+                else service.get_result(operation_id, wait_seconds=effective_wait)
             )
             return _present(result, include_text=include_text, compact=True)
         return _present(await _service().get_result(operation_id), include_text=include_text, compact=True)

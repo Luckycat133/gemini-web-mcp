@@ -414,11 +414,13 @@ async def maintain_background_operations() -> None:
             return
 
 
-TASK_UNCOLLECTED_RELEASE_SECONDS = 24 * 60 * 60
+TASK_UNCOLLECTED_RELEASE_SECONDS = 30 * 60
+MEDIA_UNCOLLECTED_RELEASE_SECONDS = int(os.environ.get("GEMINI_MEDIA_UNCOLLECTED_RELEASE_SECONDS", str(30 * 60)))
+_UNCOLLECTED_TERMINAL_STATES = frozenset({"completed", "failed", "partial", "timed_out", "cancelled", "unavailable"})
 
 
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
-    """Repair cleanup scheduling without releasing unresolved media protection."""
+    """Repair cleanup scheduling and release stale uncollected non-retained operations."""
     account = current_account_key()
     if not account:
         return 0
@@ -429,23 +431,25 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
         if not operation_account_matches(record) or not record.upstream_chat_id:
             continue
         cid = record.upstream_chat_id
-        # One-shot non-retained Tasks whose caller never returned to read the
-        # answer must not stay cleanup-protected forever; RemoteChatCleanupManager
+        age = now - (record.updated_at or record.created_at)
+        # Non-retained operations whose caller never returned to collect the
+        # result must not stay cleanup-protected forever; RemoteChatCleanupManager
         # still verifies schedule guards before any deletion.
         if (
-            record.operation == "gemini_run_task"
-            and not record.retain_chat
+            not record.retain_chat
             and record.cleanup_protected
-            and record.state in {"completed", "failed"}
-            and record.phase in {"task_completed", "task_failed"}
             and not worker_active(record, now=now)
-            and (now - (record.updated_at or record.created_at)) >= TASK_UNCOLLECTED_RELEASE_SECONDS
+            and record.state in _UNCOLLECTED_TERMINAL_STATES
+            and (bool(record.media_type) or record.operation in {"gemini_research", "gemini_run_task"})
+            and record.phase not in {"media_readback_error", "media_identity_incomplete", "media_readback_unverified"}
         ):
-            store.release_cleanup(record.operation_id)
-            schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,
-                     source=f"{record.operation}:uncollected_expired")
-            repaired += 1
-            continue
+            ttl = MEDIA_UNCOLLECTED_RELEASE_SECONDS if record.media_type else TASK_UNCOLLECTED_RELEASE_SECONDS
+            if age >= ttl:
+                store.release_cleanup(record.operation_id)
+                schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,
+                         source=f"{record.operation}:uncollected_expired")
+                repaired += 1
+                continue
         try:
             if (record.media_type
                     and (record.cleanup_protected or store.is_cleanup_protected(cid))):

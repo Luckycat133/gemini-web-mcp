@@ -460,7 +460,7 @@ def test_cleanup_due_remote_chats_with_explicit_client_skips_init(monkeypatch):
     assert result == 3
     name, args, kwargs = fake.calls[0]
     assert name == "cleanup_due_chats"
-    assert kwargs == {"client": client}
+    assert kwargs == {"client": client, "max_items": None, "time_budget_seconds": None, "allow_init": True}
 
 
 def test_cleanup_due_remote_chats_with_none_client_fetches_and_inits(monkeypatch):

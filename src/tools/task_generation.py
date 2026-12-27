@@ -28,18 +28,11 @@ def register_lean_task_tool(mcp: MCPServer) -> None:
         operation_id: str | None = None,
         input_id: str | None = None,
         input_option_id: str | None = None,
-        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 0,
+        wait_seconds: Annotated[int, Field(ge=0, le=MAX_RESULT_WAIT_SECONDS)] = 60,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:
-        """Start or reply to a background Gemini Task and return its operation handle.
-
-        Use `ask-gemini` for Q&A or multimodal file/URL analysis; use `run-task` for
-        multi-step background browser/app tasks. Use `get-operation` with the original
-        handle. Optional `wait_seconds` waits for updates while the Task continues.
-        For `input_required`,
-        resend with original `operation_id`, `input_id`, `input_option_id`, and prompt.
-        """
+        """Start or reply to a Gemini Task and wait for updates."""
         result = await submit_task({
             "prompt": prompt, "model": model, "thinking_level": thinking_level,
             "notebook_ids": notebook_ids,

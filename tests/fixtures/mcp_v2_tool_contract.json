@@ -217,37 +217,37 @@
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "4dd3f7ef9714b811923923ee6b9bb0b075e7abcddfbc4fbea469a3550ea3f3ae",
+        "input_schema_sha256": "0c0b864d7b0f4ee8220144166c31f68e3a9e688150a453f99b73a5c068161be7",
         "name": "generate-image",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "0dae4484416267731983acaaf860a2131422c81e9f87d1ea473fa48a162c0a80",
+        "input_schema_sha256": "908806db00497ea3bffe17ec587964f9365339b121200ab441851f7967e932d8",
         "name": "generate-music",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "19b240669273734e71b085ebdfd7e9c7d44707799d3bb9cb3b066a4076250d57",
+        "input_schema_sha256": "21e4dcb4542c4beaf84925d6d172be369adca712b4a43e31215cbcc33b9859de",
         "name": "generate-video",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "da2530b8e83bb5435774eeb2b005607d6113ddc4c04e91e8c051e5766660cfc8",
+        "input_schema_sha256": "2145c25d47a0d1c0594acf67b1f41c38bbae81603e8865fd13138b788ae6ac5d",
         "name": "get-operation",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "fed06db9beff048c26e353a2f862e5e7d4cb5cdcdcee9ee5f882a26a6a8fef4a",
+        "input_schema_sha256": "803cf121fcbb5c32bd582440e2534b5fe2684751c17e6d25401a2d692533370e",
         "name": "run-research",
         "output_schema_sha256": null
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "e2197997d7ccbe86fc38cb89ddf32af25b0dacbe3ed0ef3c9cd14e1ed5b77f6a",
+        "input_schema_sha256": "f77ed04ae1a2fc22f63e73d482f872c3b5eacace1c9b4e622e7d219b3562eb41",
         "name": "run-task",
         "output_schema_sha256": null
       }

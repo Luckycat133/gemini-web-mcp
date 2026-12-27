@@ -71,7 +71,7 @@ def test_function_catalog_and_safety_annotations(full):
         assert tools["run-task"].annotations.destructive_hint is True
         assert tools["run-task"].input_schema["properties"]["model"]["default"] == "helium"
         assert tools["run-task"].input_schema["properties"]["thinking_level"]["default"] == "medium"
-        assert tools["run-task"].input_schema["properties"]["wait_seconds"]["default"] == 0
+        assert tools["run-task"].input_schema["properties"]["wait_seconds"]["default"] == 60
         assert "timeout_seconds" not in tools["run-task"].input_schema["properties"]
         assert "model" not in tools["generate-video"].input_schema["properties"]
         assert "duration_seconds" in tools["generate-video"].input_schema["properties"]
@@ -414,13 +414,14 @@ def test_function_split_media_tools_return_handles_and_allow_optional_observatio
                         assert "timeout_seconds" not in schema.input_schema["properties"]
                         assert schema.annotations.read_only_hint is False
                         if not full:
-                            assert schema.input_schema["properties"]["wait_seconds"]["default"] == 0
+                            expected_wait = {"generate-image": 120, "generate-music": 180, "generate-video": 240}.get(schema.name, 120)
+                            assert schema.input_schema["properties"]["wait_seconds"]["default"] == expected_wait
         async with Client(function.mcp, mode="auto", cache=None) as client:
-            image = await client.call_tool("generate-image", {"prompt": "landscape", "aspect_ratio": "16:9"})
+            image = await client.call_tool("generate-image", {"prompt": "landscape", "aspect_ratio": "16:9", "wait_seconds": 0})
             music = await client.call_tool("generate-music", {
-                "prompt": "folk tune", "duration": "short", "genre": "acoustic",
+                "prompt": "folk tune", "duration": "short", "genre": "acoustic", "wait_seconds": 0,
             })
-            video = await client.call_tool("generate-video", {"prompt": "waves", "duration_seconds": 10})
+            video = await client.call_tool("generate-video", {"prompt": "waves", "duration_seconds": 10, "wait_seconds": 0})
             for result in (image, music, video):
                 assert domain_result_from_call(result)["data"]["state"] == "accepted"
             await client.call_tool("generate-music", {"prompt": "observe", "wait_seconds": 5})

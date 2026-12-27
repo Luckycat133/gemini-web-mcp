@@ -450,7 +450,8 @@ async def _save_response(
         return
     if not operation_account_matches(record) or not store.release_media_cleanup(record.operation_id, worker_token=token):
         return
-    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
+    from contextlib import suppress
+    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response, schedule_remote_chat_cleanup_from_response
 
     try:
         cleanup = await finalize_remote_chat_cleanup_from_response(
@@ -458,7 +459,18 @@ async def _save_response(
             source=f"{record.operation}:completed", client=client,
         )
     except Exception:
-        # Local metadata is already durable and the cleanup queue remains available.
+        # Local metadata is already durable; schedule deferred cleanup and mark completed.
+        with suppress(Exception):
+            schedule_remote_chat_cleanup_from_response(
+                response,
+                retain_chat=record.retain_chat,
+                delete_after_seconds=0 if not record.retain_chat else record.delete_after_seconds,
+                reschedule_pending=True,
+                source=f"{record.operation}:completed_deferred",
+            )
+        if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
+            store.finish_worker(record.operation_id, worker_token=token, state="completed", phase="completed",
+                                verification_status="local_artifact_verified")
         return
     if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
         store.update_cleanup(record.operation_id, cleanup.state.value)
