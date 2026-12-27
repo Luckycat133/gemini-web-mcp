@@ -51,7 +51,7 @@ def test_recovery_tools_are_explicit_read_only_and_preserve_reports(monkeypatch,
 
 def test_recovery_failure_does_not_claim_report_ready(monkeypatch):
     class Service:
-        async def get_result(self, operation_id):
+        async def get_result(self, operation_id, wait_seconds=None, on_progress=None):
             return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Unknown operation handle.")
 
     monkeypatch.setattr(operations, "_service", Service)
@@ -77,7 +77,7 @@ def test_unified_operation_returns_text_and_artifact_once(monkeypatch, mode, ope
     )
 
     class Service:
-        async def get_result(self, operation_id):
+        async def get_result(self, operation_id, wait_seconds=None, on_progress=None):
             return DomainResult.success(OperationReadData(
                 operation_id, operation, OperationState.COMPLETED,
                 False, operation == "gemini_research", "artifact_verified", artifacts=(artifact,), **{body_field: body},
@@ -189,7 +189,7 @@ def test_file_only_operation_result_keeps_verified_artifact_without_report_previ
     )
 
     class Service:
-        async def get_result(self, operation_id):
+        async def get_result(self, operation_id, wait_seconds=None, on_progress=None):
             return DomainResult.success(OperationReadData(
                 operation_id, "gemini_research", OperationState.COMPLETED, False, True,
                 "research_artifact_verified", report="Full verified report text.", artifacts=(artifact,),

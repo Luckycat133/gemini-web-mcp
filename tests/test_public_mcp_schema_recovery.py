@@ -67,7 +67,14 @@ def test_all_public_tools_enforce_input_and_match_output_contract(monkeypatch, m
                 properties = current.input_schema["properties"]
                 assert "timeout_seconds" not in properties
                 if name.startswith(("run-", "generate-")):
-                    assert properties["wait_seconds"]["default"] == 0
+                    expected_default = {
+                        "run-task": 60,
+                        "generate-image": 120,
+                        "generate-music": 180,
+                        "generate-video": 240,
+                        "run-research": 240,
+                    }[name]
+                    assert properties["wait_seconds"]["default"] == expected_default
                 Draft202012Validator.check_schema(current.input_schema)
                 assert current.output_schema is None
                 input_validator = Draft202012Validator(current.input_schema)
@@ -121,7 +128,10 @@ def test_elapsed_observation_is_not_a_tool_error(monkeypatch, mode):
     assert HANDLE in result.content[0].text
     assert "Use the same operation ID" in result.content[0].text
     assert domain_result_from_call(result)["data"]["continuation_possible"] is True
-    get_result.assert_awaited_once_with(HANDLE)
+    get_result.assert_awaited_once()
+    call_args, call_kwargs = get_result.await_args
+    assert call_args == (HANDLE,)
+    assert call_kwargs["wait_seconds"] == 120
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

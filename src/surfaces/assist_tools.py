@@ -377,7 +377,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             "list_actions", "webpage", "infographic", "quiz", "flashcards", "audio_overview", "custom_app",
         ] | None = None,
         output_dir: str = "generated_media/research_artifacts",
-        wait_seconds: Annotated[int, Field(ge=0, le=300)] = 0,
+        wait_seconds: Annotated[int, Field(ge=0, le=300)] = 240,
         retain_chat: bool = False,
         ctx: Context | None = None,
     ) -> list[TextContent]:

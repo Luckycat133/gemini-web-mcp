@@ -162,20 +162,11 @@ async def generate_image(
     source_artifact_id: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = 0,
+    wait_seconds: _MediaWait = 120,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate a new image (or GIF) or edit/transform existing images.
-
-    Accepts optional `resolution` (`"1K"` or `"2K"` for static images) and
-    `output_format` (`"image"` or `"gif"`; GIF disables resolution and only
-    allows `"16:9"`/`"9:16"`). Pass local `image_paths` (edit sources or
-    style/character references) or `source_operation_id` (+ optional
-    `source_artifact_id`) to iterate on a prior generated image. Returns an
-    operation handle immediately. Use `get-operation` to resume, or pass
-    `wait_seconds` to observe progress in this call.
-    """
+    """Generate or edit an image/GIF from prompt or reference images."""
     is_op_edit = source_operation_id is not None
     return await _submit(
         prompt=prompt, media_type="image", model="helium", thinking_level="standard",
@@ -201,18 +192,11 @@ async def generate_video(
     video_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = 0,
+    wait_seconds: _MediaWait = 240,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate or edit a video via Gemini Omni (10s/15s, 16:9/9:16, video/gif).
-
-    Supports single `image_path` or up to 5 reference photos via `image_paths`
-    (10s only), or `video_path` to edit/remix an existing local video clip
-    (disables duration/aspect/format overrides). Returns an operation handle
-    immediately. Use `get-operation` to resume, or pass `wait_seconds` to
-    observe progress in this call.
-    """
+    """Generate or edit a video/GIF via Gemini Omni (10s/15s, 16:9/9:16)."""
     return await _submit(
         prompt=prompt, media_type="video", model="helium", thinking_level="standard",
         image_path=image_path, image_paths=image_paths, video_path=video_path,
@@ -233,16 +217,11 @@ async def generate_music(
     image_path: str | None = None,
     output_dir: str | None = None,
     filename: str | None = None,
-    wait_seconds: _MediaWait = 0,
+    wait_seconds: _MediaWait = 180,
     retain_chat: bool = False,
     ctx: Context | None = None,
 ) -> list[TextContent]:
-    """Generate music or songs via Lyria 3.5 (short/standard, instrumental/vocals/auto, 18 genres).
-
-    Accepts an optional `image_path` photo reference for photo-to-music scoring.
-    Returns an operation handle immediately. Use `get-operation` to resume, or
-    pass `wait_seconds` to observe progress in this call.
-    """
+    """Generate music or songs via Lyria 3.5 (optional photo ref)."""
     return await _submit(
         prompt=prompt, media_type="music", model="helium", thinking_level="standard",
         image_path=image_path, output_dir=output_dir, filename=filename,
