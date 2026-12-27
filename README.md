@@ -43,7 +43,7 @@ Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as
 
 Current version is `0.25.39`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
-Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Auto, Helium, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
+Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (note: the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` has been retired and moved to the standalone `gemini-web-gateway` package). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
 `ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `helium` (`4 Helium`, keeping legacy `hydrogen` aliases) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `helium`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
 
@@ -101,13 +101,15 @@ The two roles are intentionally separate: `gemini-web-mcp` is for tool use; `gem
 The runtime skill bundle is released on ClawHub under MIT-0. The MCP server source and the
 repository-development skill remain [AGPL-3.0-only](LICENSE).
 
-## Local Anthropic / OpenAI HTTP Gateway (`gemini-web-cli serve`)
+## Local Anthropic / OpenAI HTTP Gateway (Moved to `gemini-web-gateway`)
 
-Expose your signed-in Gemini Web session as a local Anthropic (`/v1/messages`) and OpenAI (`/v1/chat/completions`, `/v1/models`, `/v1/images/generations`) API server for Claude Code, Cherry Studio, OpenWebUI, LobeChat, ChatBox, or any OpenAI/Anthropic SDK:
+> **Retired command:** `gemini-web-cli serve` is no longer part of `gemini-web-mcp`. The local Anthropic (`/v1/messages`) and OpenAI (`/v1/chat/completions`, `/v1/models`, `/v1/images/generations`) HTTP gateway moved to the standalone **`gemini-web-gateway`** package.
+
+Expose your signed-in Gemini Web session via `gemini-web-gateway` for Claude Code, Cherry Studio, OpenWebUI, LobeChat, ChatBox, or any OpenAI/Anthropic SDK:
 
 ```bash
-uvx --from 'gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-web-cli serve --host 127.0.0.1 --port 18090
+uvx --from 'gemini-web-gateway @ git+https://github.com/Luckycat133/gemini-web-gateway@main' \
+  gemini-web-gateway --host 127.0.0.1 --port 18090
 ```
 
 Connect **Claude Code** (Anthropic API):

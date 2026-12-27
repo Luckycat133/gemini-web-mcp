@@ -13,10 +13,17 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Literal
-from urllib.parse import urlsplit
+from typing import Any, Literal, cast
 
 from gemini_web_core.constants import resolve_thinking_level_id
+from .native_media_browser_helpers import (
+    _allowed_media_url_impl as _allowed_media_url_helper,
+    _gemini_path_impl as _gemini_path,
+    _is_point_dict_impl as _is_point_dict_helper,
+    _observe_generation_impl as _observe_generation_helper,
+    _settle_menu_point_impl as _settle_menu_point_helper,
+    _status_items_impl as _status_items,
+)
 from ..services.media_generation import MUSIC_GENRES
 from gemini_web_core.infrastructure.task_approval_browser import (
     TaskApprovalBrowserUnavailable, _DevToolsPipe, _chrome_executable, _cookie_parameters, _open_browser, _ready_context,
@@ -79,22 +86,10 @@ class _Attempt:
                                       self.submitted, self.stage, error_message)
 
 
-def _gemini_path(url: str) -> str | None:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.netloc != "gemini.google.com" or parsed.fragment:
-        return None
-    return parsed.path
 
 
 def _allowed_media_url(url: str) -> bool:
-    if len(url) > 8192 or any(ord(char) <= 32 or ord(char) == 127 for char in url):
-        return False
-    if _BLOB_URL.fullmatch(url):
-        return True
-    parsed = urlsplit(url)
-    host = parsed.hostname or ""
-    return (parsed.scheme == "https" and parsed.netloc == host and not parsed.fragment
-            and (host == "googleusercontent.com" or host.endswith(".googleusercontent.com")))
+    return _allowed_media_url_helper(url, _BLOB_URL)
 
 
 class _VideoIntroAcknowledged(Exception):
@@ -211,31 +206,21 @@ class _Composer:
 
     @staticmethod
     def _is_point_dict(value: Any) -> bool:
-        return isinstance(value, dict) and all(
-            type(value.get(axis)) in (int, float) and math.isfinite(value[axis]) and value[axis] >= 0
-            for axis in ("x", "y")
-        )
+        return _is_point_dict_helper(value)
 
     async def _settle_menu_point(self, action: str, initial: Any, **values: Any) -> Any:
         """Wait until an animated popup menu target's {x, y} stabilizes within <2px (bounded)."""
-        if action not in _ANIMATED_MENU_ACTIONS or not self._is_point_dict(initial):
-            return initial
-        latest = initial
-        prev_x, prev_y = float(initial["x"]), float(initial["y"])
-        for _ in range(_MENU_SETTLE_MAX_POLLS):
-            settle_delay = max(0.0, min(_MENU_SETTLE_INTERVAL, _POLL_INTERVAL, _UI_TIMEOUT / 20.0))
-            await asyncio.sleep(settle_delay)
-            current = await self.evaluate(action, **values)
-            if not current:
-                return None
-            if not self._is_point_dict(current):
-                return current
-            latest = current
-            cur_x, cur_y = float(current["x"]), float(current["y"])
-            if abs(cur_x - prev_x) < _MENU_SETTLE_TOLERANCE_PX and abs(cur_y - prev_y) < _MENU_SETTLE_TOLERANCE_PX:
-                return current
-            prev_x, prev_y = cur_x, cur_y
-        return latest
+        return await _settle_menu_point_helper(
+            self,
+            action,
+            initial,
+            poll_interval=_POLL_INTERVAL,
+            ui_timeout=_UI_TIMEOUT,
+            settle_interval=_MENU_SETTLE_INTERVAL,
+            tolerance_px=_MENU_SETTLE_TOLERANCE_PX,
+            max_polls=_MENU_SETTLE_MAX_POLLS,
+            **values,
+        )
 
     async def wait(self, action: str, **values: Any) -> Any:
         async with asyncio.timeout(_UI_TIMEOUT):
@@ -552,59 +537,15 @@ class _Composer:
                 await self.evaluate("clear_blob")
 
 
-def _status_items(status: Any, key: str) -> list[dict[str, Any]]:
-    value = status.get(key) if isinstance(status, dict) else None
-    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-        raise TaskApprovalBrowserUnavailable("The exact media response could not be read.")
-    return value
-
-
 async def _observe_generation(composer: _Composer, attempt: _Attempt, baseline: Any,
                               on_chat: Callable[[str], Awaitable[None]] | None) -> NativeMediaObservation:
-    already_present = {item.get("url") for item in _status_items(baseline, "media")}
-    old_signals = {(item.get("id"), item.get("code")) for item in _status_items(baseline, "signals")}
-    while True:
-        path = _gemini_path(await composer.url())
-        chat = _CHAT_PATH.fullmatch(path or "")
-        if chat:
-            identity = "c_" + chat.group(1)
-            if attempt.chat_id is None:
-                attempt.chat_id = identity
-                if on_chat is not None:
-                    await on_chat(identity)
-                    composer.require_account()
-            elif attempt.chat_id != identity:
-                raise TaskApprovalBrowserUnavailable("The native media conversation changed.")
-        elif path not in ("/app", "/app/") or attempt.chat_id is not None:
-            raise TaskApprovalBrowserUnavailable("The native media conversation could not be verified.")
-        status = await composer.evaluate("status")
-        ready: dict[str, dict[str, Any]] = {}
-        if attempt.chat_id:
-            for item in _status_items(status, "media"):
-                url = item.get("url")
-                if (item.get("kind") == composer.kind and item.get("ready") is True and isinstance(url, str)
-                        and url not in already_present and _allowed_media_url(url)):
-                    ready[url] = item
-        if ready:
-            assets = []
-            for url, item in ready.items():
-                content, mime_type = await composer.read_blob(url) if _BLOB_URL.fullmatch(url) else (None, item.get("mime_type"))
-                assets.append({"kind": composer.kind, "url": url, "mime_type": mime_type,
-                               "width": item.get("width"), "height": item.get("height"), "duration": item.get("duration"),
-                               "content": content, "byte_size": len(content) if content is not None else None})
-            return attempt.result("ready", media=tuple(assets))
-        for item in _status_items(status, "signals"):
-            code = item.get("code")
-            if (code in {"UPSTREAM_LIMIT_EXCEEDED", "UPSTREAM_REJECTED"}
-                    or (code == "ARTIFACT_NOT_RETURNED" and composer.kind == "music")) \
-                    and (item.get("id"), code) not in old_signals:
-                msg = item.get("message")
-                return attempt.result(
-                    "rejected",
-                    error_code=code,
-                    error_message=msg if isinstance(msg, str) and msg.strip() else None,
-                )
-        await asyncio.sleep(_POLL_INTERVAL)
+    return cast(
+        NativeMediaObservation,
+        await _observe_generation_helper(
+            composer, attempt, baseline, on_chat,
+            chat_path_pattern=_CHAT_PATH, blob_url_pattern=_BLOB_URL, failures=_FAILURES,
+        ),
+    )
 
 
 async def run_native_media_browser(kind: Literal["music", "video"], prompt: str, model_label: str,

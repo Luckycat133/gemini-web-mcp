@@ -18,14 +18,12 @@ from .artifacts import (
     observed_backend_from_response,
     response_chat_id,
 )
+from .chat_helpers import CleanupStrategy, SessionMessageRequest, StartSessionRequest
 from .chat import (
     ChatOperationData,
     ChatRequest,
     ChatService,
     ChatServiceDependencies,
-    CleanupStrategy,
-    SessionMessageRequest,
-    StartSessionRequest,
 )
 from gemini_web_core.services.lifecycle import ConversationLifecycleService, LifecycleResetAllData
 from .research import (
