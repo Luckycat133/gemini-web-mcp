@@ -18,10 +18,12 @@ import asyncio
 import logging
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
+import uuid
 
 from gemini_web_core.constants import (
     gemini_4_model_family, is_research_refusal_reply, resolve_model_name,
@@ -88,18 +90,167 @@ class _ResearchPlanRejectedError(RuntimeError):
         self.cid = cid
 
 
+def research_scope_current(store: OperationStore, record: Any, worker_token: str | None = None) -> bool:
+    """Fence the original account, observed identity and exact lease at each boundary."""
+    if not operation_account_matches(record):
+        return False
+    current = store.get(record.operation_id)
+    if (current is None or current.operation != record.operation or current.account_key != record.account_key
+            or any(getattr(record, field, None) not in (None, getattr(current, field, None))
+                   for field in ("upstream_chat_id", "upstream_response_id", "upstream_candidate_id", "upstream_operation_id"))
+            or not operation_account_matches(record)):
+        return False
+    return worker_token is None or bool(store.is_worker_owner(record.operation_id, worker_token))
+
+
+def research_scope_failure() -> DomainResult[Any]:
+    return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
+                                verification_status="account_mismatch_or_unbound")
+
+
+@asynccontextmanager
+async def inline_research_lease(store: OperationStore, operation_id: str) -> AsyncIterator[str | None]:
+    """Use the same durable lease as detached workers for an in-process caller."""
+    token = uuid.uuid4().hex
+    if not store.claim_worker(operation_id, token):
+        yield None
+        return
+
+    async def heartbeat() -> None:
+        while store.heartbeat_worker(operation_id, token):
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(heartbeat())
+    try:
+        yield token
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+        store.retire_worker(operation_id, token)
+
+
+def claim_research_confirmation(
+    store: OperationStore, record: Any, *, expected_phase: str, worker_token: str | None,
+) -> bool:
+    fields = ("operation", "account_key", "upstream_chat_id", "upstream_response_id",
+              "upstream_candidate_id", "upstream_operation_id")
+
+    def ready(phase: str) -> bool:
+        current = store.get(record.operation_id)
+        return bool(current is not None and research_scope_current(store, record, worker_token)
+                    and all(getattr(current, key) == getattr(record, key) for key in fields)
+                    and current.phase == phase and current.cleanup_protected and current.upstream_chat_id
+                    and current.state not in {"completed", "failed", "unavailable", "cancelled"})
+
+    if not ready(expected_phase):
+        return False
+    claimed = store.claim_research_confirmation(record.operation_id, expected_phase=expected_phase)
+    # An uncertain durable claim stays consumed. Never send its confirmation
+    # if the original account, turn, terminal state or lease changed while committing.
+    return bool(claimed and ready("confirmation_requested"))
+
+
+def research_response_matches_chat(response: Any, chat_id: str) -> bool:
+    """Reject contradictory explicit identities; older bound clients may omit metadata."""
+    explicit = nonempty_identifier(getattr(response, "cid", None))
+    metadata = getattr(response, "metadata", None)
+    observed = nonempty_identifier(metadata[0]) if isinstance(metadata, (list, tuple)) and metadata else None
+    return explicit in (None, chat_id) and observed in (None, chat_id)
+
+
+def _research_checkpoint_metadata(plan: Any, chat: Any, response: Any, cid: str) -> tuple | list:
+    """Prefer the exact structured plan turn, then other bound observations."""
+    for value in (plan, response, chat):
+        metadata = getattr(value, "metadata", None)
+        if isinstance(metadata, (list, tuple)) and len(metadata) >= 3 and metadata[0] == cid:
+            if all(nonempty_identifier(item) for item in metadata[:3]):
+                return metadata
+    for value in (plan, response, chat):
+        metadata = getattr(value, "metadata", None)
+        if isinstance(metadata, (list, tuple)) and metadata and metadata[0] == cid:
+            return metadata
+    return ()
+
+
+def _schedule_research_protection(
+    store: OperationStore, record: Any, cid: str, *, retain_chat: bool, delete_after_seconds: int | None,
+    source: str, schedule_chat_cleanup: Callable[..., Any], worker_token: str | None,
+) -> None:
+    if not research_scope_current(store, record, worker_token):
+        raise ResearchCleanupPreconditionError("Research cleanup owner changed.")
+    cleanup = schedule_chat_cleanup(
+        cid, retain_chat=retain_chat,
+        delete_after_seconds=(delete_after_seconds if retain_chat else
+                              max(RESEARCH_DEFERRED_CLEANUP_SECONDS, delete_after_seconds or 0)),
+        source=source, _owner_account=record.account_key,
+    )
+    expected = CleanupState.RETAINED if retain_chat else CleanupState.PENDING
+    if (not isinstance(cleanup, CleanupObservation) or cleanup.state is not expected
+            or cleanup.upstream_chat_id != cid or not research_scope_current(store, record, worker_token)):
+        raise ResearchCleanupPreconditionError("Research cleanup policy could not be persisted.")
+
+
+async def finalize_terminal_research(
+    store: OperationStore, record: Any, result: DomainResult[LongOperationData], *,
+    source: str, finalize_chat_cleanup: Callable[..., Awaitable[Any]] | None, worker_token: str | None,
+) -> DomainResult[LongOperationData]:
+    """Release only a definitively failed original operation; never retarget cleanup."""
+    if not research_scope_current(store, record, worker_token):
+        return research_scope_failure()
+    if record.retain_chat:
+        return result
+    try:
+        current = store.get(record.operation_id)
+        if current is None or not research_scope_current(store, record, worker_token):
+            return research_scope_failure()
+        if current.cleanup_protected:
+            store.release_cleanup(record.operation_id)
+        if not research_scope_current(store, record, worker_token):
+            return research_scope_failure()
+        cid = current.upstream_chat_id
+        if result.data is not None and result.data.upstream_chat_id not in (None, cid):
+            raise ResearchCleanupPreconditionError("Research cleanup identity changed.")
+        if cid and finalize_chat_cleanup is not None:
+            cleanup = await finalize_chat_cleanup(cid, retain_chat=False,
+                delete_after_seconds=current.delete_after_seconds, source=source, expected_account=current.account_key)
+            if not research_scope_current(store, record, worker_token):
+                return research_scope_failure()
+            if not isinstance(cleanup, CleanupObservation) or cleanup.upstream_chat_id not in (None, cid):
+                raise ResearchCleanupPreconditionError("Research cleanup observation belongs to another chat.")
+            store.update_cleanup(record.operation_id, cleanup.state.value)
+            if result.data is not None:
+                result = replace(result, data=replace(result.data, cleanup=cleanup,
+                    continuation_possible=cleanup.state.value not in {"completed", "already_completed"}))
+    except Exception:
+        if not research_scope_current(store, record, worker_token):
+            return research_scope_failure()
+        result = replace(result, warnings=(*result.warnings, DomainWarning(
+            code="cleanup_unverified", message="Research chat cleanup was not verified.")))
+    return result if research_scope_current(store, record, worker_token) else research_scope_failure()
+
+
 def research_cleanup_checkpoint(
     store: OperationStore, operation_id: str, plan: Any, chat: Any, *,
     response: Any = None, retain_chat: bool, delete_after_seconds: int | None,
-    source: str, schedule_chat_cleanup: Callable[..., Any],
+    source: str, schedule_chat_cleanup: Callable[..., Any], worker_token: str | None = None,
 ) -> str:
     """Persist guard and cleanup queue before sending a research confirmation."""
     chat_id = research_chat_id(plan=plan, chat=chat, response=response)
     if chat_id is None:
         raise ResearchCleanupPreconditionError("No chat ID was observed before confirmation.")
     existing = store.get(operation_id)
+    if existing is None or not research_scope_current(store, existing, worker_token):
+        raise ResearchCleanupPreconditionError("Research cleanup owner changed.")
+    plan_id = nonempty_identifier(getattr(plan, "research_id", None))
+    if existing.upstream_operation_id and plan_id and existing.upstream_operation_id != plan_id:
+        raise ResearchCleanupPreconditionError("Research plan identity changed.")
+    if existing.state in {"completed", "failed", "unavailable", "cancelled"}:
+        raise ResearchCleanupPreconditionError("The original research is already terminal.")
     if not store.attach_late_chat(operation_id, chat_id):
         raise ResearchCleanupPreconditionError("Research cleanup protection is unavailable")
+    if not research_scope_current(store, existing, worker_token):
+        raise ResearchCleanupPreconditionError("Research cleanup owner changed.")
     if existing is not None and (existing.phase not in {"created", "plan_created", "chat_observed", "plan_outcome_unverified"}
                                  or (existing.phase == "plan_outcome_unverified" and not plan)):
         checkpoint_state, checkpoint_phase, checkpoint_verification = (
@@ -112,51 +263,41 @@ def research_cleanup_checkpoint(
     store.update(
         operation_id, state=checkpoint_state, phase=checkpoint_phase,
         upstream_chat_id=chat_id,
-        upstream_operation_id=nonempty_identifier(getattr(plan, "research_id", None)),
+        upstream_operation_id=plan_id,
         verification_status=checkpoint_verification,
     )
-    metadata = getattr(response, "metadata", None) or getattr(chat, "metadata", None)
+    metadata = _research_checkpoint_metadata(plan, chat, response, chat_id)
     if (existing is not None and existing.account_key and isinstance(metadata, (list, tuple))
             and len(metadata) >= 3 and metadata[0] == chat_id
             and all(isinstance(value, str) and value.strip() for value in metadata[:3])):
         store.bind_research_turn(operation_id, account_key=existing.account_key, chat_id=chat_id,
                                  response_id=metadata[1], candidate_id=metadata[2])
-    cleanup = schedule_chat_cleanup(
-        chat_id, retain_chat=retain_chat,
-        delete_after_seconds=(delete_after_seconds if retain_chat else
-            max(RESEARCH_DEFERRED_CLEANUP_SECONDS, delete_after_seconds or 0)),
-        source=source,
-    )
-    expected = CleanupState.RETAINED if retain_chat else CleanupState.PENDING
-    if not isinstance(cleanup, CleanupObservation) or cleanup.state is not expected:
-        raise ResearchCleanupPreconditionError("Research cleanup policy could not be persisted.")
+    _schedule_research_protection(store, existing, chat_id, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, source=source, schedule_chat_cleanup=schedule_chat_cleanup,
+        worker_token=worker_token)
     return chat_id
 
 
 def research_late_cleanup_checkpoint(
     store: OperationStore, operation_id: str, plan: Any, chat: Any, *, response: Any = None,
     retain_chat: bool, delete_after_seconds: int | None, source: str,
-    schedule_chat_cleanup: Callable[..., Any],
+    schedule_chat_cleanup: Callable[..., Any], worker_token: str | None = None,
 ) -> None:
     chat_id = research_chat_id(plan=plan, chat=chat, response=response)
     if not chat_id or not store.attach_late_chat(operation_id, chat_id):
         return
     existing = store.get(operation_id)
-    metadata = getattr(response, "metadata", None) or getattr(chat, "metadata", None)
+    if existing is None or not research_scope_current(store, existing, worker_token):
+        return
+    metadata = _research_checkpoint_metadata(plan, chat, response, chat_id)
     if (existing is not None and existing.account_key and isinstance(metadata, (list, tuple))
             and len(metadata) >= 3 and metadata[0] == chat_id
             and all(isinstance(value, str) and value.strip() for value in metadata[:3])):
         store.bind_research_turn(operation_id, account_key=existing.account_key, chat_id=chat_id,
                                  response_id=metadata[1], candidate_id=metadata[2])
-    cleanup = schedule_chat_cleanup(
-        chat_id, retain_chat=retain_chat,
-        delete_after_seconds=(delete_after_seconds if retain_chat else
-                              max(RESEARCH_DEFERRED_CLEANUP_SECONDS, delete_after_seconds or 0)),
-        source=source,
-    )
-    expected = CleanupState.RETAINED if retain_chat else CleanupState.PENDING
-    if not isinstance(cleanup, CleanupObservation) or cleanup.state is not expected:
-        raise ResearchCleanupPreconditionError("Late research cleanup policy could not be persisted.")
+    _schedule_research_protection(store, existing, chat_id, retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds, source=source, schedule_chat_cleanup=schedule_chat_cleanup,
+        worker_token=worker_token)
 
 
 @dataclass(frozen=True)
@@ -164,6 +305,8 @@ class ResearchCleanupCheckpoints:
     checkpoint: Callable[..., str]
     late_checkpoint: Callable[..., None]
     early_checkpoint: Callable[[Any], None]
+    claim_confirmation: Callable[[], bool]
+    can_continue: Callable[[], bool]
 
 
 def make_research_cleanup_checkpoints(
@@ -172,13 +315,16 @@ def make_research_cleanup_checkpoints(
 ) -> ResearchCleanupCheckpoints:
     """Bind early and late identities to the operation's account and cleanup guard."""
     operation_id = record.operation_id
+    bound_record = record
+
+    def own_scope() -> bool:
+        return research_scope_current(store, bound_record, worker_token)
 
     def attach_observed(plan: Any, chat: Any, response: Any = None) -> None:
         cid = research_chat_id(plan=plan, chat=chat, response=response)
-        if not cid:
-            raise ResearchCleanupPreconditionError("No research chat ID was observed")
-        metadata = getattr(response, "metadata", None) or getattr(chat, "metadata", None)
-        values = metadata if isinstance(metadata, (list, tuple)) and metadata and metadata[0] == cid else ()
+        if not cid or not all(research_response_matches_chat(value, cid) for value in (plan, chat, response)):
+            raise ResearchCleanupPreconditionError("Research chat identity changed or was not observed")
+        values = _research_checkpoint_metadata(plan, chat, response, cid)
         rid = nonempty_identifier(values[1]) if len(values) > 1 else None
         rcid = nonempty_identifier(values[2]) if len(values) > 2 else None
         if not record.account_key or not store.attach_research_observation(
@@ -187,29 +333,38 @@ def make_research_cleanup_checkpoints(
             raise ResearchCleanupPreconditionError("Research identity could not be durably bound")
 
     def checkpoint(plan: Any, chat: Any, response: Any = None) -> str:
+        nonlocal bound_record
         attach_observed(plan, chat, response)
-        if (not operation_account_matches(record)
-                or (worker_token is not None and not store.is_worker_owner(operation_id, worker_token))):
-            raise ResearchCleanupPreconditionError("Operation account changed")
-        return research_cleanup_checkpoint(
+        if not own_scope():
+            raise ResearchCleanupPreconditionError("Operation account or identity changed")
+        cid = research_cleanup_checkpoint(
             store, operation_id, plan, chat, response=response, retain_chat=retain_chat,
             delete_after_seconds=delete_after_seconds, source=source, schedule_chat_cleanup=schedule_chat_cleanup,
+            worker_token=worker_token,
         )
+        current = store.get(operation_id)
+        if current is None or current.upstream_chat_id != cid or not own_scope():
+            raise ResearchCleanupPreconditionError("The original research checkpoint changed")
+        bound_record = current
+        return cid
 
     def late_checkpoint(plan: Any, chat: Any, response: Any = None) -> None:
         attach_observed(plan, chat, response)
-        if (not operation_account_matches(record)
-                or (worker_token is not None and not store.is_worker_owner(operation_id, worker_token))):
+        if not research_scope_current(store, record, worker_token):
             return
         research_late_cleanup_checkpoint(
             store, operation_id, plan, chat, response=response, retain_chat=retain_chat,
             delete_after_seconds=delete_after_seconds, source=source, schedule_chat_cleanup=schedule_chat_cleanup,
+            worker_token=worker_token,
         )
 
     def early_checkpoint(observed: Any) -> None:
         checkpoint(None, observed, None)
 
-    return ResearchCleanupCheckpoints(checkpoint, late_checkpoint, early_checkpoint)
+    def claim_confirmation() -> bool:
+        return claim_research_confirmation(store, bound_record, expected_phase="plan_created", worker_token=worker_token)
+
+    return ResearchCleanupCheckpoints(checkpoint, late_checkpoint, early_checkpoint, claim_confirmation, own_scope)
 
 
 @dataclass(frozen=True)
@@ -286,6 +441,47 @@ class ResearchService:
         if not operation_account_matches(record):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
                                         verification_status="account_mismatch_or_unbound")
+        recoverable_plan = bool(record.phase == "plan_outcome_unverified" and record.upstream_chat_id
+                                and record.cleanup_protected and record.requested_model and record.thinking_level)
+        if worker_token is None and (created or recoverable_plan):
+            async with inline_research_lease(store, operation_id) as token:
+                current = store.get(operation_id)
+                if current is None or not operation_account_matches(current):
+                    return research_scope_failure()
+                if token is not None:
+                    result = await self._start_record(store, current, created and current.phase == "created", request, query, token)
+                else:
+                    # A duplicate request cannot steal an active worker's plan.
+                    result = self._existing_result(current)
+            return result if research_scope_current(store, record) else research_scope_failure()
+        return await self._start_record(store, record, created, request, query, worker_token)
+
+    @staticmethod
+    def _existing_result(record: Any) -> DomainResult[LongOperationData]:
+        if not operation_account_matches(record):
+            return research_scope_failure()
+        data = LongOperationData(
+            operation=record.operation, state=OperationState(record.state),
+            operation_id=record.operation_id, upstream_chat_id=record.upstream_chat_id,
+            upstream_operation_id=record.upstream_operation_id,
+            continuation_possible=bool(record.upstream_chat_id and record.state not in {"failed", "cancelled", "unavailable"}),
+            report_available=False,
+        )
+        existing = research_domain_result(data)
+        return replace(existing, meta=replace(existing.meta, verification_status=record.verification_status),
+            warnings=(*existing.warnings, DomainWarning(code="operation_already_exists",
+                message="The handle was already claimed; no new research was started.")))
+
+    async def _start_record(self, store: OperationStore, record: Any, created: bool, request: ResearchRequest,
+                            query: str, worker_token: str | None) -> DomainResult[LongOperationData]:
+        operation_id = record.operation_id
+        if not research_scope_current(store, record, worker_token):
+            return research_scope_failure()
+        if record.operation != request.operation:
+            return _input_rejected("operation_id is already used by a different operation.")
+        request = replace(request, model=record.requested_model or request.model,
+            thinking_level=record.thinking_level or request.thinking_level, retain_chat=record.retain_chat,
+            delete_after_seconds=record.delete_after_seconds)
         if not created:
             recoverable_plan = bool(
                 record.phase == "plan_outcome_unverified" and record.upstream_chat_id and record.cleanup_protected
@@ -298,43 +494,31 @@ class ResearchService:
                 )
             if record.operation != request.operation:
                 return _input_rejected("operation_id is already used by a different operation.")
-            if recoverable_plan:
-                return await self._resume_existing_plan(store, record)
-            data = LongOperationData(
-                operation=record.operation, state=OperationState(record.state),
-                operation_id=record.operation_id, upstream_chat_id=record.upstream_chat_id,
-                upstream_operation_id=record.upstream_operation_id,
-                continuation_possible=bool(record.upstream_chat_id),
-                report_available=False,
-            )
-            existing = research_domain_result(data)
-            return replace(
-                existing,
-                meta=replace(existing.meta, verification_status=record.verification_status),
-                warnings=(*existing.warnings, DomainWarning(
-                    code="operation_already_exists",
-                    message="The handle was already claimed; no new research was started.",
-                )),
-            )
+            if recoverable_plan and worker_token is not None:
+                return await self._resume_existing_plan(store, record, worker_token=worker_token)
+            return self._existing_result(record)
 
         try:
-            client = await self._prepare_client(record)
+            client = await self._prepare_client(store, record, worker_token)
         except Exception as error:
+            if not research_scope_current(store, record, worker_token):
+                return research_scope_failure()
             result = _failure_from_exception(error, request, operation_id=operation_id, failure_phase="initialization")
             store.update(operation_id, state=result.meta.operation_state.value, phase="initialization_failed",
                          verification_status=result.meta.verification_status)
-            if operation_account_matches(record):
+            if research_scope_current(store, record, worker_token):
                 store.release_cleanup(operation_id)
-            return result
+            return result if research_scope_current(store, record, worker_token) else research_scope_failure()
 
-        if not operation_account_matches(record):
+        if not research_scope_current(store, record, worker_token):
             return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
                                         verification_status="account_mismatch_or_unbound")
         if not has_native_research_api(client):
             store.update(operation_id, state=OperationState.UNAVAILABLE.value, phase="capability_unavailable",
                          verification_status="capability_not_available")
-            store.release_cleanup(operation_id)
-            return _capability_unavailable(request)
+            if research_scope_current(store, record, worker_token):
+                store.release_cleanup(operation_id)
+            return _capability_unavailable(request) if research_scope_current(store, record, worker_token) else research_scope_failure()
 
         research_model, model_note = resolve_deep_research_transport_model(request.model, client)
 
@@ -361,19 +545,28 @@ class ResearchService:
             checkpoint=checkpoints.checkpoint,
             late_checkpoint=checkpoints.late_checkpoint,
             early_checkpoint=checkpoints.early_checkpoint,
-            claim_confirmation=lambda: operation_account_matches(record)
-                and (worker_token is None or store.is_worker_owner(operation_id, worker_token))
-                and store.claim_research_confirmation(operation_id, expected_phase="plan_created"),
+            claim_confirmation=checkpoints.claim_confirmation,
+            can_continue=checkpoints.can_continue,
         )
-        if (not operation_account_matches(record)
-                or (worker_token is not None and not store.is_worker_owner(operation_id, worker_token))):
-            return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
-                                        verification_status="account_mismatch_or_unbound")
+        if not checkpoints.can_continue():
+            return research_scope_failure()
+        current = store.get(operation_id)
+        if current is None:
+            return research_scope_failure()
+        if current.state in {"completed", "failed", "unavailable", "cancelled"}:
+            return self._existing_result(current)
+        observed_cid = current.upstream_chat_id
+        if observed_cid and not all(research_response_matches_chat(value, observed_cid)
+                                    for value in (start.plan, start.chat, start.start_output)):
+            return research_unknown_result(record.operation, operation_id, None, SimpleNamespace(cid=observed_cid))
         if start.timed_out is not None:
             result = start.timed_out
         elif start.error is not None:
             if research_start_outcome_unknown(start):
                 result = research_unknown_result(request.operation, operation_id, start.plan, start.chat)
+                if isinstance(start.error, ResearchCleanupPreconditionError):
+                    result = _failure_from_exception(start.error, request, operation_id=operation_id,
+                        plan=start.plan, chat=start.chat, failure_phase=start.failure_phase)
             else:
                 result = _failure_from_exception(
                     start.error, request, operation_id=operation_id, plan=start.plan, chat=start.chat,
@@ -396,9 +589,14 @@ class ResearchService:
         assert result.data is not None
         try:
             store.update(
-                operation_id, state=result.data.state.value,
-                phase=("plan_outcome_unverified"
-                       if start.failure_phase == "plan" and
+                operation_id, state=(OperationState.PARTIAL.value
+                    if _has_ready_research_document(start.start_output) or (
+                        isinstance(start.error, ResearchCleanupPreconditionError) and research_start_outcome_unknown(start))
+                    else result.data.state.value),
+                phase=("confirmation_requested"
+                       if current.phase == "confirmation_requested" and start.error is not None
+                       else "plan_outcome_unverified"
+                       if start.failure_phase in {"plan", "checkpoint"} and not start.start_attempted and
                        (research_start_outcome_unknown(start) or start.timed_out is not None)
                        else "start_returned"),
                 upstream_chat_id=result.data.upstream_chat_id,
@@ -413,6 +611,8 @@ class ResearchService:
                 data=result.data,
                 verification_status="operation_not_persisted",
             )
+        if not research_scope_current(store, record, worker_token):
+            return research_scope_failure()
         if start.error is None and start.timed_out is None and _has_ready_research_document(start.start_output):
             from .operations import OperationService
             current = store.get(operation_id)
@@ -436,76 +636,58 @@ class ResearchService:
             or (start.error is None and start.timed_out is None
                 and result.data.state in {OperationState.FAILED, OperationState.CANCELLED})
         )
-        if definitely_failed and not request.retain_chat and operation_account_matches(record):
-            try:
-                store.release_cleanup(operation_id)
-                if result.data.upstream_chat_id and self._dependencies.finalize_chat_cleanup is not None:
-                    cleanup = await self._dependencies.finalize_chat_cleanup(
-                        result.data.upstream_chat_id, retain_chat=False,
-                        delete_after_seconds=request.delete_after_seconds, source=request.cleanup_source,
-                    )
-                    store.update_cleanup(operation_id, cleanup.state.value)
-                    result = replace(result, data=replace(
-                        result.data, cleanup=cleanup,
-                        continuation_possible=cleanup.state.value not in {"completed", "already_completed"},
-                    ))
-            except Exception:
-                logger.exception("Failed to finalize research cleanup")
-                result = replace(result, warnings=(*result.warnings, DomainWarning(
-                    code="cleanup_unverified", message="Research chat cleanup was not verified.",
-                )))
-        return result
+        if definitely_failed:
+            return await finalize_terminal_research(store, record, result, source=request.cleanup_source,
+                finalize_chat_cleanup=self._dependencies.finalize_chat_cleanup, worker_token=worker_token)
+        return result if research_scope_current(store, record, worker_token) else research_scope_failure()
 
-    async def _resume_existing_plan(self, store: OperationStore, record: Any) -> DomainResult[LongOperationData]:
-        """Confirm an observed original plan once, without submitting its query again."""
-        if not operation_account_matches(record):
-            return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
-                                        verification_status="account_mismatch_or_unbound")
+    async def _resume_existing_plan(self, store: OperationStore, record: Any, *,
+                                    worker_token: str) -> DomainResult[LongOperationData]:
+        """Confirm a verified unclaimed plan once, then checkpoint any ready report."""
+        def owns() -> bool:
+            return research_scope_current(store, record, worker_token)
+
+        if not owns():
+            return research_scope_failure()
         original = research_unknown_result(record.operation, record.operation_id, None,
                                            SimpleNamespace(cid=record.upstream_chat_id))
         try:
-            async def prepare_and_read() -> tuple[Any, Any]:
-                client = await self._prepare_client(record)
-                if not operation_account_matches(record):
-                    return client, None
-                return client, await read_existing_research_plan(client, record.upstream_chat_id)
-
-            client, plan = await prepare_and_read()
+            client = await self._prepare_client(store, record, worker_token)
+            if not owns():
+                return research_scope_failure()
+            plan = await read_existing_research_plan(client, record.upstream_chat_id)
+            if not owns():
+                return research_scope_failure()
             if plan is None:
                 return original
             if isinstance(plan, _ResearchPlanRejection):
                 cid, rid, rcid = plan.metadata
-                if (not operation_account_matches(record) or not record.account_key
-                        or not store.reject_research_turn(record.operation_id, account_key=record.account_key,
-                                                          chat_id=cid, response_id=rid, candidate_id=rcid)):
+                # A rejection is only authoritative for an already bound turn.
+                if (not record.account_key or not store.reject_research_turn(record.operation_id,
+                        account_key=record.account_key, chat_id=cid, response_id=rid, candidate_id=rcid)):
                     return original
-                cleanup = None
-                if self._dependencies.finalize_chat_cleanup is not None and operation_account_matches(record):
-                    try:
-                        cleanup = await self._dependencies.finalize_chat_cleanup(
-                            cid, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
-                            source=record.operation,
-                        )
-                        if operation_account_matches(record):
-                            store.update_cleanup(record.operation_id, cleanup.state.value)
-                    except Exception:
-                        pass
+                if not owns():
+                    return research_scope_failure()
                 data = LongOperationData(operation=record.operation, state=OperationState.FAILED,
-                                         operation_id=record.operation_id, upstream_chat_id=cid,
-                                         cleanup=cleanup, error_code="UPSTREAM_REJECTED")
-                return DomainResult.failure(DomainErrorCode.UPSTREAM_REJECTED, "The research plan request was rejected.",
-                                            data=data, operation_state=OperationState.FAILED,
-                                            verification_status="research_rejection_observed")
+                    operation_id=record.operation_id, upstream_chat_id=cid,
+                    continuation_possible=False, error_code="UPSTREAM_REJECTED")
+                rejected = DomainResult.failure(DomainErrorCode.UPSTREAM_REJECTED,
+                    "The research plan request was rejected.", data=data, operation_state=OperationState.FAILED,
+                    verification_status="research_rejection_observed")
+                return await finalize_terminal_research(store, record, rejected, source=record.operation,
+                    finalize_chat_cleanup=self._dependencies.finalize_chat_cleanup, worker_token=worker_token)
+
             metadata = getattr(plan, "metadata", None)
             if (not isinstance(metadata, (list, tuple)) or len(metadata) < 3
+                    or not all(isinstance(value, str) and value.strip() for value in metadata[:3])
                     or metadata[0] != record.upstream_chat_id
                     or getattr(plan, "cid", None) != record.upstream_chat_id
                     or (record.upstream_response_id and metadata[1] != record.upstream_response_id)
-                    or (record.upstream_candidate_id and metadata[2] != record.upstream_candidate_id)):
+                    or (record.upstream_candidate_id and metadata[2] != record.upstream_candidate_id)
+                    or (record.upstream_operation_id and getattr(plan, "research_id", None)
+                        and record.upstream_operation_id != plan.research_id)):
                 return original
             model, _note = resolve_deep_research_transport_model(record.requested_model, client)
-            # A fallback unspecified model cannot prove preservation of the
-            # original selection, so do not confirm on that basis.
             if is_default_deep_research_transport(model):
                 return original
             registry = getattr(client, "_model_registry", None)
@@ -520,46 +702,107 @@ class ResearchService:
             if not any(model is item for item in registry.values()):
                 return original
             chat = client.start_chat(metadata=list(plan.metadata), cid=plan.cid, model=model)
+            if not owns():
+                return research_scope_failure()
+            if not record.account_key or not store.bind_research_turn(record.operation_id,
+                    account_key=record.account_key, chat_id=metadata[0], response_id=metadata[1],
+                    candidate_id=metadata[2]):
+                return original
+            if not owns():
+                return research_scope_failure()
+            bound = store.get(record.operation_id)
+            if (bound is None or bound.phase != "plan_outcome_unverified" or not owns()
+                    or (bound.upstream_chat_id, bound.upstream_response_id, bound.upstream_candidate_id) != tuple(metadata[:3])):
+                return original if owns() else research_scope_failure()
+            research_id = nonempty_identifier(getattr(plan, "research_id", None))
+            if research_id and bound.upstream_operation_id not in (None, research_id):
+                return original
+            if research_id and bound.upstream_operation_id is None:
+                store.update(record.operation_id, state=bound.state, phase=bound.phase,
+                             upstream_operation_id=research_id, verification_status=bound.verification_status)
+                bound = store.get(record.operation_id)
+                if bound is None or bound.upstream_operation_id != research_id or not owns():
+                    return original if owns() else research_scope_failure()
+            # The earlier worker can have crashed between the guarded CID and
+            # queue registration. Independently prove that exact policy again.
+            _schedule_research_protection(store, bound, metadata[0], retain_chat=record.retain_chat,
+                delete_after_seconds=record.delete_after_seconds, source=record.operation,
+                schedule_chat_cleanup=self._dependencies.schedule_chat_cleanup, worker_token=worker_token)
         except Exception:
-            return original
+            return original if owns() else research_scope_failure()
 
-        # A crash after this commit is intentionally not retried: it may have
-        # sent the confirmation even when its response was lost.
-        if not operation_account_matches(record):
-            return original
-        if not store.claim_research_confirmation(record.operation_id, expected_phase="plan_outcome_unverified"):
+        if not claim_research_confirmation(store, bound, expected_phase="plan_outcome_unverified",
+                                           worker_token=worker_token):
+            if not research_scope_current(store, bound, worker_token):
+                return research_scope_failure()
+            current = store.get(record.operation_id)
+            if current is not None and current.state in {"completed", "failed", "unavailable", "cancelled"}:
+                return self._existing_result(current)
             return original
         try:
             with research_thinking_scope(client, model, self._dependencies.resolve_model(record.requested_model),
                                          record.thinking_level), model_policy_scope("research"):
-                output = await start_deep_research_with_recovery(
-                    client, plan, chat,
-                )
-            if not operation_account_matches(record):
+                output = await start_deep_research_with_recovery(client, plan, chat,
+                    account_matches=lambda: research_scope_current(store, bound, worker_token))
+            if not research_scope_current(store, bound, worker_token):
+                return research_scope_failure()
+            current = store.get(record.operation_id)
+            if current is None:
+                return research_scope_failure()
+            if current.state in {"completed", "failed", "unavailable", "cancelled"}:
+                return self._existing_result(current)
+            if not research_response_matches_chat(output, record.upstream_chat_id):
                 return original
-            state = (OperationState.COMPLETED if _has_ready_research_document(output)
-                     else operation_state_from_upstream(getattr(output, "state", None)))
-            if getattr(output, "timeout_during_start", False):
+            ready = _has_ready_research_document(output)
+            state = OperationState.COMPLETED if ready else operation_state_from_upstream(getattr(output, "state", None))
+            if getattr(output, "timeout_during_start", False) or state is OperationState.COMPLETED and not ready:
                 state = OperationState.PARTIAL
             data = research_operation_data(state, operation=record.operation, operation_id=record.operation_id,
                                            plan=plan, chat=chat, response=output)
-            store.update(record.operation_id, state=data.state.value, phase="confirmation_returned",
-                         upstream_chat_id=data.upstream_chat_id, upstream_operation_id=data.upstream_operation_id,
-                         verification_status="report_observed" if data.report_available else "start_outcome_unverified")
+            if not data.upstream_operation_id:
+                data = replace(data, upstream_operation_id=bound.upstream_operation_id)
+            store.update(record.operation_id, state=OperationState.PARTIAL.value if ready else data.state.value,
+                         phase="confirmation_returned",
+                         upstream_chat_id=record.upstream_chat_id, upstream_operation_id=data.upstream_operation_id,
+                         verification_status="report_observed" if ready else "start_outcome_unverified")
+            if not owns():
+                return research_scope_failure()
             result = research_domain_result(data)
+            if ready:
+                from .operations import OperationService
+                current = store.get(record.operation_id)
+                if current is None or not owns():
+                    return research_scope_failure()
+                saved = await OperationService(store, self._dependencies.client_provider,
+                    self._dependencies.client_initializer, self._dependencies.finalize_chat_cleanup,
+                    worker_token=worker_token).save_report(current, output.deep_research_document)
+                saved_data = saved.data
+                result = DomainResult(ok=saved.ok,
+                    data=(replace(data, state=saved_data.state, report_available=saved_data.report_available,
+                                  cleanup=saved_data.cleanup, continuation_possible=not saved_data.report_available)
+                          if saved_data is not None else None),
+                    error=saved.error, warnings=saved.warnings, meta=saved.meta)
+            elif state in {OperationState.FAILED, OperationState.CANCELLED}:
+                result = await finalize_terminal_research(store, record, result, source=record.operation,
+                    finalize_chat_cleanup=self._dependencies.finalize_chat_cleanup, worker_token=worker_token)
+            if not owns():
+                return research_scope_failure()
             return replace(result, warnings=(*result.warnings, DomainWarning(
-                code="operation_already_exists", message="The saved plan was confirmed; the new query was ignored.",
-            )))
+                code="operation_already_exists", message="The saved plan was confirmed; the new query was ignored.")))
         except Exception:
-            return original
+            return original if owns() else research_scope_failure()
 
-    async def _prepare_client(self, record: Any) -> Any:
-        client = self._dependencies.client_provider()
+    async def _prepare_client(self, store: OperationStore, record: Any, worker_token: str | None) -> Any:
         await self._dependencies.client_initializer()
-        if not operation_account_matches(record):
+        if not research_scope_current(store, record, worker_token):
             raise ResearchCleanupPreconditionError("Operation account changed during initialization")
+        # Initialization can replace the session/client. Never use the stale
+        # object obtained before its account was verified.
+        client = self._dependencies.client_provider()
+        if not research_scope_current(store, record, worker_token):
+            raise ResearchCleanupPreconditionError("Operation account changed during client acquisition")
         await self._dependencies.cleanup_due_remote_chats(client)
-        if not operation_account_matches(record):
+        if not research_scope_current(store, record, worker_token):
             raise ResearchCleanupPreconditionError("Operation account changed during initialization")
         return client
 
@@ -639,6 +882,7 @@ async def _run_native_research_start(
     checkpoint: Callable[[Any, Any, Any], str] | None = None,
     early_checkpoint: Callable[[Any], None] | None = None,
     claim_confirmation: Callable[[], bool] | None = None,
+    can_continue: Callable[[], bool] = lambda: True,
 ) -> DeepResearchStart:
     from gemini_web_core.client_manager import get_extra_cookies
     from gemini_web_core.infrastructure.account_identity import current_account_key
@@ -648,6 +892,14 @@ async def _run_native_research_start(
     raw_client_cookies = getattr(client, "cookies", None)
     client_cookie_map = dict(raw_client_cookies.items()) if raw_client_cookies is not None and hasattr(raw_client_cookies, "items") else {}
     cookies = {**dict(get_extra_cookies()), **client_cookie_map}
+
+    def owns() -> bool:
+        return bool(can_continue() and expected_account and current_account_key() == expected_account
+                    and cookies.get("__Secure-1PSID") == os.environ.get("GEMINI_PSID"))
+
+    if not owns():
+        return DeepResearchStart(None, error=ResearchCleanupPreconditionError(
+            "Research browser account could not be verified."), failure_phase="chat_setup")
     model_label = _native_research_model_label(client, requested_model, research_model)
     observed_cid: str | None = None
     checkpointed_cid: str | None = None
@@ -663,18 +915,20 @@ async def _run_native_research_start(
         nonlocal checkpointed_cid, start_attempted
         chat_obj = SimpleNamespace(cid=cid, metadata=[cid])
         plan_obj = SimpleNamespace(cid=cid, title=None, metadata=[cid], research_id=None)
+        if not owns():
+            return False
         if checkpoint is not None:
             checkpointed_cid = checkpoint(plan_obj, chat_obj, None)
         start_attempted = True
         if claim_confirmation is not None and not claim_confirmation():
             return False
-        return True
+        return owns()
 
     obs = await run_native_research_browser(
         query,
         model_label,
         cookies,
-        account_matches=lambda: bool(expected_account and current_account_key() == expected_account),
+        account_matches=owns,
         thinking_level=thinking_level,
         on_chat=on_chat,
         claim_confirmation=claim_confirm,
@@ -762,6 +1016,7 @@ async def run_deep_research_start_phase(
     late_checkpoint: Callable[[Any, Any, Any], None] | None = None,
     early_checkpoint: Callable[[Any], None] | None = None,
     claim_confirmation: Callable[[], bool] | None = None,
+    can_continue: Callable[[], bool] = lambda: True,
 ) -> DeepResearchStart:
     """Run the shared Deep Research plan/start phases for both surfaces.
 
@@ -788,6 +1043,7 @@ async def run_deep_research_start_phase(
             checkpoint=checkpoint,
             early_checkpoint=early_checkpoint,
             claim_confirmation=claim_confirmation,
+            can_continue=can_continue,
         )
 
     chat = None
@@ -846,7 +1102,11 @@ async def run_deep_research_start_phase(
             )
 
     try:
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed before chat preparation")
         chat = start_fresh_research_chat(client, research_model)
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed before plan creation")
         scope = research_thinking_scope(client, research_model, resolved_model, thinking_level)
         with scope, observe_cleanup_frames(observe_identity), model_policy_scope("research"):
             phase = "plan"
@@ -856,6 +1116,7 @@ async def run_deep_research_start_phase(
                     format_research_query(query, requested_model, model_note),
                     chat=chat,
                     model=research_model,
+                    can_continue=can_continue,
                 ),
                 timeout=None,
                 on_late=checkpoint_late,
@@ -863,6 +1124,8 @@ async def run_deep_research_start_phase(
             if observed_chat is not None and research_chat_id(plan=plan, chat=chat) != observed_chat.cid:
                 raise ResearchCleanupPreconditionError("Research chat identity changed")
             phase = "checkpoint"
+            if not can_continue():
+                raise ResearchCleanupPreconditionError("Research scope changed after plan creation")
             if checkpoint is not None:
                 checkpointed_chat_id = checkpoint(plan, chat, None)
             start_attempted = True
@@ -874,6 +1137,7 @@ async def run_deep_research_start_phase(
                 plan,
                 chat,
                 on_late=checkpoint_late,
+                account_matches=can_continue,
             )
             if getattr(start_output, "timeout_during_start", False):
                 return DeepResearchStart(
@@ -951,7 +1215,7 @@ async def run_deep_research_start_phase(
 def _has_ready_research_document(response: Any) -> bool:
     document = getattr(response, "deep_research_document", None)
     content = getattr(document, "content", None)
-    return bool(getattr(document, "ready", False)) and isinstance(content, str) and bool(content.strip())
+    return getattr(document, "ready", False) is True and isinstance(content, str) and bool(content.strip())
 
 
 def research_thinking_scope(
@@ -1069,7 +1333,7 @@ def research_operation_data(
     report_text = getattr(document, "content", "") if document else ""
     report_available = (
         state is OperationState.COMPLETED
-        and bool(getattr(document, "ready", False))
+        and getattr(document, "ready", False) is True
         and isinstance(report_text, str)
         and bool(report_text.strip())
     )
@@ -1088,12 +1352,12 @@ def research_operation_data(
 
 
 def research_start_outcome_unknown(start: DeepResearchStart) -> bool:
-    if isinstance(start.error, _NativeResearchOutcomeUnknown):
+    if isinstance(start.error, _NativeResearchOutcomeUnknown) or (start.error is not None and start.start_attempted):
         return True
     return bool(
         start.error is not None
         and not isinstance(start.error, _ResearchPlanRejectedError)
-        and start.failure_phase == "plan"
+        and (start.failure_phase == "plan" or isinstance(start.error, ResearchCleanupPreconditionError))
         and research_chat_id(plan=start.plan, chat=start.chat, response=start.start_output)
     )
 
@@ -1216,10 +1480,15 @@ async def read_existing_research_plan(client: Any, cid: str):
     return DeepResearchPlan(**payload)
 
 
-async def create_deep_research_plan(client: Any, query: str, chat: Any, model: Any):
+async def create_deep_research_plan(client: Any, query: str, chat: Any, model: Any, *,
+                                    can_continue: Callable[[], bool] = lambda: True):
+    if not can_continue():
+        raise ResearchCleanupPreconditionError("Research scope changed before plan submission")
     try:
         return await client.create_deep_research_plan(query, chat=chat, model=model)
     except Exception as e:
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed during plan submission") from None
         cid = research_chat_id(chat=chat)
         last_output = getattr(chat, "last_output", None)
         last_text = getattr(last_output, "text", None)
@@ -1236,6 +1505,8 @@ async def create_deep_research_plan(client: Any, query: str, chat: Any, model: A
                 and not _has_ready_research_document(last_output)):
             try:
                 recovered = await read_existing_research_plan(client, cid)
+                if not can_continue():
+                    raise ResearchCleanupPreconditionError("Research scope changed during plan recovery")
                 if isinstance(recovered, _ResearchPlanRejection):
                     chat.metadata = list(recovered.metadata)
                     chat.cid, chat.rid, chat.rcid = recovered.metadata[:3]
@@ -1244,7 +1515,7 @@ async def create_deep_research_plan(client: Any, query: str, chat: Any, model: A
                     chat.metadata = list(recovered.metadata)
                     chat.cid, chat.rid, chat.rcid = recovered.metadata[:3]
                     return recovered
-            except _ResearchPlanRejectedError:
+            except (_ResearchPlanRejectedError, ResearchCleanupPreconditionError):
                 raise
             except Exception:
                 logger.warning("Research plan readback could not be verified")
@@ -1254,9 +1525,15 @@ async def create_deep_research_plan(client: Any, query: str, chat: Any, model: A
         ):
             raise
 
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed before capability fallback")
         logger.warning("Deep Research capability probe failed; trying direct research request")
         await client._deep_research_preflight()
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed before direct plan submission")
         output = await client._collect_research_output(chat, query)
+        if not can_continue():
+            raise ResearchCleanupPreconditionError("Research scope changed during direct plan submission")
         plan = getattr(output, "deep_research_plan", None)
         if not plan:
             raise
@@ -1283,7 +1560,10 @@ def start_fresh_research_chat(client: Any, model: Any):
 async def start_deep_research_with_recovery(
     client: Any, plan: Any, chat: Any,
     on_late: Callable[[asyncio.Future[Any]], None] | None = None,
+    account_matches: Callable[[], bool] = lambda: True,
 ):
+    if not account_matches():
+        raise ResearchCleanupPreconditionError("Operation account changed before research confirmation")
     try:
         return await await_before_deadline(
             client.start_deep_research(plan, chat=chat),
@@ -1294,8 +1574,14 @@ async def start_deep_research_with_recovery(
         logger.warning("Deep Research start response was lost; reading the original chat")
         latest = None
         cid = getattr(chat, "cid", None) or getattr(plan, "cid", None)
+        if not account_matches():
+            raise ResearchCleanupPreconditionError("Operation account changed after research confirmation")
         if cid and hasattr(client, "fetch_latest_chat_response"):
             latest = await client.fetch_latest_chat_response(cid)
+        if not account_matches():
+            raise ResearchCleanupPreconditionError("Operation account changed during research readback")
+        if latest is not None and cid and not research_response_matches_chat(latest, cid):
+            latest = None
         return latest or SimpleNamespace(text="", timeout_during_start=True)
 
 

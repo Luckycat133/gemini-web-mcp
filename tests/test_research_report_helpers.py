@@ -1258,7 +1258,7 @@ def test_deep_research_uses_wait_for_deep_research_by_chat_when_plan_lacks_resea
 
     schedule_calls = []
     from src.domain import CleanupObservation, CleanupState
-    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source):
+    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source, _owner_account=None):
         schedule_calls.append({"cid": cid, "retain_chat": retain_chat,
                                "delete_after_seconds": delete_after_seconds, "source": source})
         return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
@@ -1281,7 +1281,8 @@ def test_deep_research_uses_wait_for_deep_research_by_chat_when_plan_lacks_resea
     )
     wait_by_chat_calls = []
 
-    async def fake_wait_by_chat(*, client, plan, chat, start_output, poll_interval):
+    async def fake_wait_by_chat(*, client, plan, chat, start_output, poll_interval, can_continue):
+        assert can_continue()
         wait_by_chat_calls.append({
             "client": client, "plan": plan, "chat": chat,
             "start_output": start_output, "poll_interval": poll_interval,

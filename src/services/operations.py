@@ -20,7 +20,8 @@ from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, pars
 from .media_cleanup import has_verified_owned_cleanup
 from .media_storage import media_artifact_signature, read_verified_media_artifacts
 from .research_result_storage import (
-    RESEARCH_OPERATIONS, RESEARCH_REPORT_PREVIEW_CHARS, ResearchResultUnavailable, load_research_result, save_research_result,
+    RESEARCH_OPERATIONS, RESEARCH_REPORT_PREVIEW_CHARS, ResearchResultUnavailable, load_research_result,
+    recover_research_result, save_research_result,
 )
 from gemini_web_core.services.deadlines import await_before_deadline
 
@@ -71,8 +72,32 @@ class OperationService:
         self.worker_token = worker_token
 
     def _research_access(self, record: OperationRecord) -> bool:
-        return operation_account_matches(record) and (
-            self.worker_token is None or self.store.is_worker_owner(record.operation_id, self.worker_token))
+        from .research import research_scope_current
+        return research_scope_current(self.store, record, self.worker_token)
+
+    def _terminal_research_result(self, record: OperationRecord) -> DomainResult[OperationReadData] | None:
+        """A definitive stop is not a reason to inspect private chat history."""
+        if record.state not in {"failed", "cancelled", "unavailable"}:
+            return None
+        cleanup = (CleanupObservation(state=CleanupState(record.cleanup_state), upstream_chat_id=record.upstream_chat_id)
+                   if record.cleanup_state in {state.value for state in CleanupState} else None)
+        data = OperationReadData(
+            operation_id=record.operation_id, operation=record.operation, state=OperationState(record.state),
+            continuation_possible=False, report_available=False, verification_status=record.verification_status,
+            cleanup=cleanup, error_code=record.error_code, upstream_chat_id=record.upstream_chat_id,
+            upstream_operation_id=record.upstream_operation_id,
+        )
+        if record.phase == "plan_rejected" and record.error_code == "UPSTREAM_REJECTED":
+            return DomainResult.failure(DomainErrorCode.UPSTREAM_REJECTED,
+                "The original research request was rejected.", data=data, operation_state=data.state,
+                verification_status=record.verification_status)
+        return _operation_read_result(data)
+
+    def _research_terminal_now(self, record: OperationRecord) -> DomainResult[OperationReadData] | None:
+        if not self._research_access(record):
+            return _account_mismatch()
+        current = self.store.get(record.operation_id)
+        return self._terminal_research_result(current) if current is not None else _account_mismatch()
 
     async def save_report(
         self, record: OperationRecord, document: Any, *, include_report: bool = True,
@@ -82,16 +107,20 @@ class OperationService:
         if not self._research_access(record):
             return _account_mismatch()
         try:
-            save_research_result(self.store, record, document)
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
+            save_research_result(self.store, record, document, worker_token=self.worker_token)
             current = self.store.get(record.operation_id)
-            if current is None or not self._research_access(current):
+            if current is None or not self._research_access(record):
                 return _account_mismatch()
             saved = load_research_result(self.store, current, include_text=include_report)
             if saved is None:
                 raise ResearchResultUnavailable("The report was not saved.")
-        except (ResearchResultUnavailable, OSError, UnicodeError, ValueError):
-            if not self._research_access(record):
-                return _account_mismatch()
+        except (ResearchResultUnavailable, OSError, UnicodeError, ValueError, TypeError, KeyError):
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
             return self._report_partial(record, "research_artifact_not_saved")
         return await self._saved_report(current, saved, include_report=include_report,
                                         read_limit=read_limit, client_ready=True)
@@ -166,6 +195,22 @@ class OperationService:
                                 return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                                     "A saved media artifact is missing or no longer matches its verification.",
                                     verification_status="local_artifact_unavailable")
+                        if (on_progress is not None and record.operation in RESEARCH_OPERATIONS
+                                and data is not None and data.artifacts):
+                            stopped = self._research_terminal_now(record)
+                            if stopped is not None:
+                                return stopped
+                            try:
+                                current = self.store.get(record.operation_id)
+                                if current is None:
+                                    return _account_mismatch()
+                                refreshed_report = load_research_result(self.store, current, include_text=False)
+                                if refreshed_report is None or refreshed_report[0] != data.artifacts[0]:
+                                    raise ResearchResultUnavailable("The saved report changed during progress.")
+                            except (ResearchResultUnavailable, OSError, UnicodeError, ValueError, TypeError, KeyError):
+                                if not self._research_access(record):
+                                    return _account_mismatch()
+                                return self._report_partial(record, "research_artifact_unverified")
                         return result
             if not operation_account_matches(record):
                 return _account_mismatch()
@@ -241,25 +286,23 @@ class OperationService:
             return await self._read_media(record, include_artifacts=include_report)
         if not self._research_access(record):
             return _account_mismatch()
-        if record.state == "failed" and record.phase == "plan_rejected" and record.error_code == "UPSTREAM_REJECTED":
-            cleanup = (CleanupObservation(state=CleanupState(record.cleanup_state), upstream_chat_id=record.upstream_chat_id)
-                       if record.cleanup_state in {state.value for state in CleanupState} else None)
-            data = OperationReadData(
-                operation_id=record.operation_id, operation=record.operation, state=OperationState.FAILED,
-                continuation_possible=False, report_available=False,
-                verification_status=record.verification_status, cleanup=cleanup, error_code=record.error_code,
-            )
-            return DomainResult.failure(
-                DomainErrorCode.UPSTREAM_REJECTED, "The original research request was rejected.",
-                data=data, operation_state=OperationState.FAILED, verification_status=record.verification_status,
-            )
+        stopped = self._terminal_research_result(record)
+        if stopped is not None:
+            return stopped
         try:
             saved_report = (load_research_result(self.store, record, include_text=include_report)
                             if record.operation in RESEARCH_OPERATIONS else None)
-        except (ResearchResultUnavailable, OSError, UnicodeError):
-            if not operation_account_matches(record):
-                return _account_mismatch()
-            return self._report_partial(record, "research_artifact_unverified")
+            if saved_report is None and include_report and record.operation in RESEARCH_OPERATIONS:
+                saved_report = recover_research_result(self.store, record, include_text=True,
+                                                       worker_token=self.worker_token)
+                if saved_report is not None:
+                    current = self.store.get(record.operation_id)
+                    if current is None or not self._research_access(record):
+                        return _account_mismatch()
+                    record = current
+        except (ResearchResultUnavailable, OSError, UnicodeError, ValueError, TypeError, KeyError):
+            stopped = self._research_terminal_now(record)
+            return stopped if stopped is not None else self._report_partial(record, "research_artifact_unverified")
         if saved_report is not None:
             return await self._saved_report(record, saved_report, include_report=include_report)
         if not record.upstream_chat_id:
@@ -297,9 +340,14 @@ class OperationService:
             await self.client_initializer()
             if not self._research_access(record):
                 return _account_mismatch()
-            running = await _research_running_observed(self.client_provider(), record.upstream_chat_id or "")
-            if not self._research_access(record):
-                return _account_mismatch()
+            client = self.client_provider()
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
+            running = await _research_running_observed(client, record.upstream_chat_id or "")
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
             state = OperationState.RUNNING if running else OperationState.PARTIAL
             verification = "upstream_running_observed" if running else "progress_unverified"
             if running:
@@ -457,12 +505,63 @@ class OperationService:
         cleanup = (CleanupObservation(state=CleanupState(record.cleanup_state), upstream_chat_id=record.upstream_chat_id)
                    if record.cleanup_state in {state.value for state in CleanupState} else None)
         removed = record.cleanup_state in {CleanupState.COMPLETED.value, CleanupState.ALREADY_COMPLETED.value}
+        awaiting_cleanup = (include_report and not removed and not record.retain_chat
+            and (record.cleanup_protected or record.cleanup_state != CleanupState.PENDING.value)
+            and self.finalize_chat_cleanup is not None)
+        # A detached worker and two foreground reads must not each release
+        # the same protection and reset an already applied deletion deadline.
+        cleanup_lease_unavailable = False
+        if awaiting_cleanup and self.worker_token is None and record.operation in RESEARCH_OPERATIONS:
+            from .research import inline_research_lease
+            result = None
+            async with inline_research_lease(self.store, record.operation_id) as token:
+                if token is not None:
+                    current = self.store.get(record.operation_id)
+                    if current is None or not self._research_access(record):
+                        return _account_mismatch()
+                    result = await OperationService(self.store, self.client_provider, self.client_initializer,
+                        self.finalize_chat_cleanup, worker_token=token)._saved_report(
+                            _observe_owned_cleanup(current), saved, include_report=include_report,
+                            read_limit=read_limit, client_ready=client_ready)
+                else:
+                    cleanup_lease_unavailable = True
+            if not self._research_access(record):
+                return _account_mismatch()
+            if result is not None:
+                if result.data is not None and result.data.report_available:
+                    try:
+                        final = load_research_result(self.store, record, include_text=False)
+                        if final is None or final[0] != artifact:
+                            raise ResearchResultUnavailable("The report changed while retiring cleanup ownership.")
+                    except (ResearchResultUnavailable, OSError, UnicodeError, ValueError, TypeError, KeyError):
+                        if not self._research_access(record):
+                            return _account_mismatch()
+                        return self._report_partial(record, "research_artifact_unverified")
+                return result
+
+        def verified_same(*, with_text: bool = False) -> tuple[Any, str | None]:
+            try:
+                verified = load_research_result(self.store, record, include_text=with_text)
+            except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+                raise ResearchResultUnavailable("The original saved report changed.") from error
+            if verified is None or verified[0] != artifact:
+                raise ResearchResultUnavailable("The original saved report changed.")
+            return verified
+
         reread_after_cleanup = False
         if include_report and not removed:
             if record.retain_chat:
                 cleanup = CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=record.upstream_chat_id)
-                self.store.update_cleanup(record.operation_id, cleanup.state.value)
+                if record.cleanup_state != CleanupState.RETAINED.value:
+                    if not self._research_access(record):
+                        return _account_mismatch()
+                    self.store.update_cleanup(record.operation_id, cleanup.state.value)
                 reread_after_cleanup = True
+            elif cleanup_lease_unavailable:
+                warnings.append(DomainWarning(code="cleanup_pending", message="Another worker owns research cleanup."))
+            elif record.cleanup_state == CleanupState.PENDING.value and not record.cleanup_protected:
+                # Deadline already applied; another read must not postpone it.
+                warnings.append(DomainWarning(code="cleanup_pending", message="Research chat cleanup remains pending."))
             elif self.finalize_chat_cleanup is None:
                 warnings.append(DomainWarning(code="cleanup_unverified", message="Cleanup callback unavailable."))
             else:
@@ -470,45 +569,47 @@ class OperationService:
                 try:
                     if not client_ready:
                         await await_before_deadline(self.client_initializer(), timeout=60)
+                    stopped = self._research_terminal_now(record)
+                    if stopped is not None:
+                        return stopped
+                    # Verify both before and after releasing the cleanup guard.
+                    verified_same()
                     if not self._research_access(record):
                         return _account_mismatch()
-                    # Rehash after initialization and immediately before releasing
-                    # the remote copy. A saved database row alone is insufficient.
-                    try:
-                        verified = load_research_result(self.store, record, include_text=False)
-                    except (ResearchResultUnavailable, OSError, UnicodeError):
-                        if not self._research_access(record):
-                            return _account_mismatch()
-                        return self._report_partial(record, "research_artifact_unverified")
-                    if not self._research_access(record):
-                        return _account_mismatch()
-                    if verified is None:
-                        return self._report_partial(record, "research_artifact_unverified")
                     self.store.release_cleanup(record.operation_id)
                     if not self._research_access(record):
                         return _account_mismatch()
-                    cleanup = await self.finalize_chat_cleanup(record.upstream_chat_id, retain_chat=False,
+                    verified_same()
+                    observed = await self.finalize_chat_cleanup(record.upstream_chat_id, retain_chat=False,
                         delete_after_seconds=record.delete_after_seconds, source=record.operation,
                         expected_account=record.account_key)
                     if not self._research_access(record):
                         return _account_mismatch()
-                    self.store.update_cleanup(record.operation_id, cleanup.state.value)
-                    if cleanup.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.PENDING}:
+                    if not isinstance(observed, CleanupObservation) or observed.upstream_chat_id not in (None, record.upstream_chat_id):
+                        raise ValueError("Cleanup observation belongs to another operation.")
+                    self.store.update_cleanup(record.operation_id, observed.state.value)
+                    cleanup = observed
+                    if observed.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.PENDING}:
                         warnings.append(DomainWarning(
-                            code="cleanup_pending" if cleanup.state is CleanupState.PENDING else "cleanup_failed",
+                            code="cleanup_pending" if observed.state is CleanupState.PENDING else "cleanup_failed",
                             message="Research chat cleanup has not been verified."))
+                except ResearchResultUnavailable as error:
+                    logger.warning("Research report no longer verified error_type=%s", type(error).__name__)
+                    if not self._research_access(record):
+                        return _account_mismatch()
+                    return self._report_partial(record, "research_artifact_unverified")
                 except Exception as error:
                     logger.warning("Research cleanup remains unverified error_type=%s", type(error).__name__)
+                    if not self._research_access(record):
+                        return _account_mismatch()
                     warnings.append(DomainWarning(code="cleanup_unverified", message="Research chat cleanup was not verified."))
-        if not self._research_access(record):
-            return _account_mismatch()
+        stopped = self._research_terminal_now(record)
+        if stopped is not None:
+            return stopped
         if reread_after_cleanup:
             try:
-                current = load_research_result(self.store, record, include_text=include_report)
-                if current is None:
-                    raise ResearchResultUnavailable("The saved report was not available.")
-                artifact, full_text = current
-            except (ResearchResultUnavailable, OSError, UnicodeError):
+                artifact, full_text = verified_same(with_text=include_report)
+            except (ResearchResultUnavailable, OSError, UnicodeError, ValueError, TypeError, KeyError):
                 if not self._research_access(record):
                     return _account_mismatch()
                 return self._report_partial(record, "research_artifact_unverified")
@@ -540,13 +641,22 @@ class OperationService:
                 return _account_mismatch()
             # Authentication recovery may replace the shared client instance.
             client = self.client_provider()
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
+            from .research import research_response_matches_chat
+
+            def matches(response: Any) -> bool:
+                return _has_report(response) and research_response_matches_chat(response, record.upstream_chat_id or "")
+
             response = await client.fetch_latest_chat_response(
-                record.upstream_chat_id, limit=10, match=_has_report,
+                record.upstream_chat_id, limit=10, match=matches,
             )
-            if not self._research_access(record):
-                return _account_mismatch()
+            stopped = self._research_terminal_now(record)
+            if stopped is not None:
+                return stopped
             read_limit = 10
-            if not _has_report(response):
+            if not matches(response):
                 # A later user turn must not hide a report just outside the
                 # initial window. Keep this bounded rather than scanning all
                 # private history.
@@ -554,19 +664,21 @@ class OperationService:
                 if not self._research_access(record):
                     return _account_mismatch()
                 response = await client.fetch_latest_chat_response(
-                    record.upstream_chat_id, limit=read_limit, match=_has_report,
+                    record.upstream_chat_id, limit=read_limit, match=matches,
                 )
-                if not self._research_access(record):
-                    return _account_mismatch()
+                stopped = self._research_terminal_now(record)
+                if stopped is not None:
+                    return stopped
             document = getattr(response, "deep_research_document", None)
-            available = _has_report(response)
+            available = matches(response)
             running = False
             if not available and record.state != OperationState.COMPLETED.value and record.upstream_chat_id:
                 if not self._research_access(record):
                     return _account_mismatch()
                 running = await _research_running_observed(client, record.upstream_chat_id)
-                if not self._research_access(record):
-                    return _account_mismatch()
+                stopped = self._research_terminal_now(record)
+                if stopped is not None:
+                    return stopped
             if available:
                 if not include_report:
                     data = OperationReadData(record.operation_id, record.operation, OperationState.COMPLETED,
@@ -605,6 +717,7 @@ class OperationService:
                 continuation_possible=True, report_available=available,
                 verification_status=verification,
                 read_window_limit=read_limit,
+                upstream_chat_id=record.upstream_chat_id, upstream_operation_id=record.upstream_operation_id,
                 worker_active=bool(record.worker_token and record.heartbeat_at is not None
                                    and self.store.clock() - record.heartbeat_at < 60),
             )
@@ -616,7 +729,7 @@ class OperationService:
 def _has_report(response: Any) -> bool:
     document = getattr(response, "deep_research_document", None)
     content = getattr(document, "content", "")
-    return bool(getattr(document, "ready", False)) and isinstance(content, str) and bool(content.strip())
+    return getattr(document, "ready", False) is True and isinstance(content, str) and bool(content.strip())
 
 
 def _operation_failure_message(data: OperationReadData) -> str:

@@ -72,8 +72,12 @@ async def resolve_research_report(
                     "The operation handle has expired.", verification_status="operation_expired")
             saved = load_research_result(ledger, record, include_text=True)
             if saved is not None and saved[1] is not None and record.account_key and record.upstream_chat_id:
-                return ResearchReportSource(_saved_output(saved[1]), record.upstream_chat_id,
-                                            record.account_key, operation_id), None
+                source = ResearchReportSource(_saved_output(saved[1]), record.upstream_chat_id,
+                                              record.account_key, operation_id)
+                if not source.account_matches():
+                    return None, DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
+                        "Operation account could not be verified.", verification_status="account_mismatch_or_unbound")
+                return source, None
             reason = "saved_report_not_available"
         except (ResearchResultUnavailable, OSError, UnicodeError):
             reason = "saved_report_unverified"
@@ -93,7 +97,11 @@ async def resolve_research_report(
         if not owner or (previous_owner is not None and not account_matches(previous_owner, owner)):
             return None, DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                 "Report account could not be verified.", verification_status="account_mismatch_or_unbound")
-        output = await fetch_report(client_provider(), chat_id)
+        client = client_provider()
+        if not account_matches(owner, current_account_key()):
+            return None, DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
+                "Report account changed while reading.", verification_status="account_mismatch_or_unbound")
+        output = await fetch_report(client, chat_id)
         if not account_matches(owner, current_account_key()):
             return None, DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
                 "Report account changed while reading.", verification_status="account_mismatch_or_unbound")

@@ -164,7 +164,7 @@ def test_installed_native_research_helpers_create_plan_then_confirm_once(monkeyp
     client = _NativeContractClient()
     scheduled = []
 
-    def schedule(cid, *, retain_chat, delete_after_seconds, source):
+    def schedule(cid, *, retain_chat, delete_after_seconds, source, _owner_account=None):
         scheduled.append((cid, retain_chat, delete_after_seconds, source))
         return CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid)
 
@@ -249,7 +249,11 @@ def test_installed_sdk_ready_document_without_plan_is_preserved_and_never_confir
         # Empty text causes the actual SDK helper to attempt its ordinary
         # read-back; simulate a failed read-back without another generation.
         client.fetch_latest_chat_response = AsyncMock(side_effect=[None, None, client] if not has_text else [None])
-        path = tmp_path / f"ready-{has_text}.sqlite"
+        # Independent stores must not share the same artifact directory and
+        # deliberately reused operation handle.
+        case_dir = tmp_path / f"ready-{has_text}"
+        case_dir.mkdir()
+        path = case_dir / "operations.sqlite"
         monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(path))
         store = OperationStore(path)
         cleanup = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_ready"))
@@ -537,6 +541,9 @@ def test_native_browser_observation_timeout_after_send_preserves_original_handle
     from gemini_web_core.infrastructure.operation_store import OperationStore
 
     monkeypatch.setenv("GEMINI_WEB_RESEARCH_TRANSPORT", "native")
+    from gemini_web_core import client_manager
+    monkeypatch.setattr(client_manager, "get_extra_cookies",
+                        lambda: {"__Secure-1PSID": "synthetic-offline-test-account"})
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite"))
     browser_calls = []
 

@@ -186,7 +186,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if (record is None or not operation_account_matches(record) or not record.upstream_chat_id
                         or record.state in {"failed", "unavailable", "cancelled"}):
                     break
-                if record.cleanup_state in {"completed", "already_completed", "retained"}:
+                if record.cleanup_state in {"completed", "already_completed"}:
                     break
                 remaining = observation_seconds - (time.monotonic() - started)
                 # A resumed observer only reads its original CID. It never
@@ -194,7 +194,14 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 if (kind != "research_observe" and record.phase == "plan_outcome_unverified"
                         and record.cleanup_protected and record.requested_model and record.thinking_level):
                     await asyncio.sleep(min(poll_seconds, remaining))
-                    await _research({}, operation_id, token, resume=True)
+                    resumed_record = store.get(operation_id)
+                    if (resumed_record is None or not operation_account_matches(resumed_record)
+                            or not store.is_worker_owner(operation_id, token)
+                            or time.monotonic() - started >= observation_seconds):
+                        break
+                    if (resumed_record.phase == "plan_outcome_unverified" and resumed_record.cleanup_protected
+                            and resumed_record.state not in {"completed", "failed", "unavailable", "cancelled"}):
+                        await _research({}, operation_id, token, resume=True)
                     continue
                 try:
                     await asyncio.wait_for(reader.get_result(operation_id), timeout=max(0.01, remaining))
@@ -203,12 +210,12 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 record = store.get(operation_id)
                 if record is None or not operation_account_matches(record) or not store.is_worker_owner(operation_id, token):
                     break
-                if not record.cleanup_protected:
+                if record.state == "completed" and record.retain_chat:
+                    break
+                if not record.cleanup_protected and not record.retain_chat:
                     await _wait_for_media_cleanup(store, operation_id, token,
                         observation_seconds=max(0, observation_seconds - (time.monotonic() - started)),
                         poll_seconds=poll_seconds)
-                    break
-                if record.state == "completed" and record.retain_chat:
                     break
                 await asyncio.sleep(min(poll_seconds, max(0, observation_seconds - (time.monotonic() - started))))
             return

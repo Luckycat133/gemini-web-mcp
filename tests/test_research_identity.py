@@ -236,7 +236,8 @@ def test_recovery_does_not_confirm_a_different_turn(tmp_path, monkeypatch, metad
         client_provider=lambda: client, client_initializer=AsyncMock(), cleanup_due_remote_chats=AsyncMock(),
         schedule_chat_cleanup=lambda *_a, **_k: None, resolve_model=lambda model: model,
     ))
-    result = asyncio.run(service._resume_existing_plan(store, record))
+    assert store.claim_worker(handle, "synthetic-resume-owner")
+    result = asyncio.run(service._resume_existing_plan(store, record, worker_token="synthetic-resume-owner"))
     assert result.data.state.value == "partial"
     assert store.get(handle).phase == "plan_outcome_unverified"
     client.start_chat.assert_not_called()

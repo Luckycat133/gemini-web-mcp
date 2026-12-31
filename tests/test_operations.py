@@ -11,6 +11,7 @@ import pytest
 
 from src.domain import CleanupObservation, CleanupState, OperationState
 from gemini_web_core.infrastructure.cleanup_store import CleanupStore
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
 from src.services.operations import OperationService
@@ -435,7 +436,7 @@ def test_cancelled_start_preserves_preconfirm_chat_checkpoint(monkeypatch, tmp_p
 def test_cleanup_is_durably_registered_before_research_confirmation(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "operations.sqlite"))
     cleanup_path = tmp_path / "cleanup.sqlite"
-    manager = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=lambda: "test-account")
+    manager = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=current_account_key)
     async def confirm(plan, chat=None):
         assert "c_checkpoint" in manager.list_pending_cleanup()
         assert manager.list_pending_cleanup()["c_checkpoint"].delete_at > time.time() + 1700
@@ -451,7 +452,7 @@ def test_cleanup_is_durably_registered_before_research_confirmation(monkeypatch,
     ))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(service.start(ResearchRequest(query="test")))
-    reopened = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=lambda: "test-account")
+    reopened = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=current_account_key)
     assert "c_checkpoint" in reopened.list_pending_cleanup()
 
 
@@ -476,7 +477,7 @@ def test_plan_timeout_with_observed_chat_checkpoints_guard_before_queue(monkeypa
     db_path = tmp_path / "operations.sqlite"
     cleanup_path = tmp_path / "cleanup.sqlite"
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(db_path))
-    manager = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=lambda: "account")
+    manager = RemoteChatCleanupManager(store_path=cleanup_path, account_key_provider=current_account_key)
     def schedule(cid, **kwargs):
         assert OperationStore(db_path).is_cleanup_protected(cid)
         return manager.schedule_cleanup_result(cid, **kwargs)
@@ -548,7 +549,10 @@ def test_checkpoint_failure_never_confirms_remote_research(monkeypatch, tmp_path
     assert not result.ok
     assert result.meta.details["exception_type"] == "OSError"
     client.start_deep_research.assert_not_awaited()
-    finalize.assert_awaited_once_with("c_checkpoint", retain_chat=False, delete_after_seconds=None, source="gemini_research")
+    finalize.assert_awaited_once_with("c_checkpoint", retain_chat=False, delete_after_seconds=None,
+                                       source="gemini_research",
+                                       expected_account=OperationStore(tmp_path / "operations.sqlite").get(
+                                           result.data.operation_id).account_key)
     assert result.data.cleanup.state == CleanupState.COMPLETED
     assert not OperationStore(tmp_path / "operations.sqlite").is_cleanup_protected("c_checkpoint")
 

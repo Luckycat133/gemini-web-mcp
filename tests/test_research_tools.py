@@ -178,28 +178,20 @@ def _patch_research_env(monkeypatch, client, *, captured_schedule=None,
             captured_cleanup.append(client_arg)
     monkeypatch.setattr(research_tools, "cleanup_due_remote_chats", fake_cleanup)
 
-    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source):
-        if captured_schedule is not None:
-            captured_schedule.append({
+    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source, _owner_account=None):
+        target = captured_schedule_response if source.endswith(":fallback") else captured_schedule
+        if target is not None:
+            target.append({
                 "cid": cid,
                 "retain_chat": retain_chat,
                 "delete_after_seconds": delete_after_seconds,
                 "source": source,
+                **({"owner": _owner_account} if source.endswith(":fallback") else {}),
             })
         return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
                                   upstream_chat_id=cid)
     monkeypatch.setattr(research_tools, "schedule_remote_chat_cleanup", fake_schedule)
 
-    def fake_schedule_response(response, *, retain_chat, delete_after_seconds, source):
-        if captured_schedule_response is not None:
-            captured_schedule_response.append({
-                "response": response,
-                "retain_chat": retain_chat,
-                "delete_after_seconds": delete_after_seconds,
-                "source": source,
-            })
-    monkeypatch.setattr(research_tools, "schedule_remote_chat_cleanup_from_response",
-                        fake_schedule_response)
     monkeypatch.setattr(research_tools, "finalize_remote_chat_cleanup", AsyncMock(return_value=None))
 
 
@@ -333,8 +325,8 @@ def test_fallback_schedule_source_is_gemini_deep_research_fallback(monkeypatch):
     assert schedule_calls[0]["source"] == "gemini_deep_research:fallback"
 
 
-def test_fallback_schedule_receives_response_object(monkeypatch):
-    """schedule_remote_chat_cleanup_from_response 接收 generate_content 返回的同一 response。"""
+def test_fallback_schedule_receives_response_identity_and_original_owner(monkeypatch):
+    """Cleanup is pinned to the specific observed response CID and original owner."""
     client = _FakeFallbackResearchClient()
     schedule_calls = []
     _patch_research_env(monkeypatch, client, captured_schedule_response=schedule_calls)
@@ -346,7 +338,9 @@ def test_fallback_schedule_receives_response_object(monkeypatch):
                                 query="x")
 
     asyncio.run(run())
-    assert schedule_calls[0]["response"] is client.last_response
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    assert schedule_calls[0]["cid"] == client.last_response.metadata[0]
+    assert schedule_calls[0]["owner"] == current_account_key()
 
 
 def test_fallback_forwards_retain_chat_and_delete_after_seconds(monkeypatch):
