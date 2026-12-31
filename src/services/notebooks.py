@@ -31,6 +31,7 @@ MAX_NOTEBOOK_READ_PAGES = 128
 NOTEBOOK_READ_TIMEOUT = 30.0
 NOTEBOOK_PAGINATION_TIMEOUT = 60.0
 NOTEBOOK_MOVE_TIMEOUT = 35.0
+NOTEBOOK_MAX_RESPONSE_CHARS = 8 * 1024 * 1024
 
 
 async def _bounded_contract(account: NotebookAccount, client: Any, key: str, *,
@@ -130,43 +131,78 @@ async def fetch_notebook_chats(
 
 async def _fetch_notebook_chats_bound(client: Any, notebook_id: str, limit: int, offset: int,
                                 account: NotebookAccount) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    contract = get_contract("notebooks.chats")
     safe_limit = clamp_int(limit, default=20, minimum=1, maximum=100)
     safe_offset = clamp_int(offset, default=0, minimum=0, maximum=10000)
     target_count = safe_offset + safe_limit
-    page_size = min(max(target_count, 10), 100)
+    items, diagnostic = await _traverse_notebook_chats(
+        client, notebook_id, account, target_count=target_count, page_size=min(max(target_count, 10), 100),
+        max_pages=MAX_NOTEBOOK_READ_PAGES, partial_budget=False,
+    )
+    page = items[safe_offset : safe_offset + safe_limit]
+    has_more = bool(diagnostic["has_remote_more"]) or safe_offset + len(page) < len(items)
+    return page, {
+        "total_count": len(items),
+        "total_count_is_exact": not bool(diagnostic["has_remote_more"]),
+        "count": len(page), "offset": safe_offset, "limit": safe_limit,
+        "has_more": has_more, "next_offset": safe_offset + len(page) if has_more else None,
+        "diagnostic": diagnostic,
+    }
+
+
+async def scan_notebook_chats(client: Any, notebook_id: str, *, max_items: int, page_size: int = 100,
+                             max_pages: int = 50) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One cursor walk for deep history discovery; no offset-prefix replay."""
+    if not is_native_notebook_identity(notebook_id):
+        raise NotebookChatReadError("invalid_notebook_id")
+    with notebook_account_scope() as account:
+        return await _traverse_notebook_chats(
+            client, notebook_id, account, target_count=clamp_int(max_items, default=5000, minimum=1, maximum=10000),
+            page_size=clamp_int(page_size, default=100, minimum=1, maximum=100),
+            max_pages=min(MAX_NOTEBOOK_READ_PAGES, clamp_int(max_pages, default=50, minimum=1, maximum=200)),
+            partial_budget=True,
+        )
+
+
+async def _traverse_notebook_chats(
+    client: Any, notebook_id: str, account: NotebookAccount, *,
+    target_count: int, page_size: int, max_pages: int, partial_budget: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    contract = get_contract("notebooks.chats")
     items: list[dict[str, Any]] = []
     seen_chat_ids: set[str] = set()
     seen_page_tokens: set[str] = set()
     next_page_token: str | None = None
     response_length = 0
-    page_count = 0
+    pages: list[dict[str, Any]] = []
     parser_status = "empty"
+    stopped_reason = "no_next_page_token"
     source_path = contract.source_path.format(notebook_slug=notebook_id.rsplit("/", 1)[-1])
     deadline = asyncio.get_running_loop().time() + NOTEBOOK_PAGINATION_TIMEOUT
     while len(items) < target_count:
-        if page_count >= MAX_NOTEBOOK_READ_PAGES:
-            raise NotebookChatReadError("page_budget_exhausted")
+        if len(pages) >= max_pages:
+            if not partial_budget:
+                raise NotebookChatReadError("page_budget_exhausted")
+            stopped_reason = "max_pages"
+            break
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise NotebookChatReadError("deadline_exceeded")
+        requested = min(page_size, target_count - len(items)) if partial_budget else page_size
         response = await _bounded_contract(
             account, client, contract.key, timeout=min(NOTEBOOK_READ_TIMEOUT, remaining),
-            source_path=source_path,
-            notebook_id=notebook_id,
-            page_size=page_size,
+            source_path=source_path, notebook_id=notebook_id, page_size=requested,
             next_page_token=next_page_token,
         )
         response_text = getattr(response, "text", "") or ""
+        if not isinstance(response_text, str) or len(response_text) > NOTEBOOK_MAX_RESPONSE_CHARS:
+            raise NotebookChatReadError("response_too_large")
         response_length += len(response_text)
-        page_count += 1
         envelope = parse_rpc_envelope(response_text, contract.rpc_id)
         if envelope.reject_code is not None:
             raise NotebookChatReadError("rejected")
         if not envelope.parsed or len(envelope.bodies) != 1:
             raise NotebookChatReadError("missing_envelope")
-        status_code = getattr(response, "status_code", None)
-        if status_code != 200:
+        if getattr(response, "status_code", None) != 200:
             raise NotebookChatReadError("http_error")
         body = envelope.bodies[0]
         parsed = parse_contract_body(contract, body)
@@ -174,13 +210,14 @@ async def _fetch_notebook_chats_bound(client: Any, notebook_id: str, limit: int,
             raise NotebookChatReadError(parsed.status)
         parser_status = parsed.status
         parsed_items = verify_chat_rows(parsed.value, notebook_id)
-        if len(parsed_items) > page_size:
+        if len(parsed_items) > requested:
             raise NotebookChatReadError("oversized_page")
         page_ids = [item["id"] for item in parsed_items]
         if any(chat_id in seen_chat_ids for chat_id in page_ids):
             raise NotebookChatReadError("duplicate_chat_id")
         token = body[1] if isinstance(body, list) and len(body) > 1 else None
-        if token is not None and not isinstance(token, str):
+        if token is not None and (not isinstance(token, str) or len(token) > 16384
+                                  or any(not c.isprintable() or c.isspace() for c in token)):
             raise NotebookChatReadError("changed_shape")
         next_page_token = token or None
         if next_page_token and not parsed_items:
@@ -190,34 +227,23 @@ async def _fetch_notebook_chats_bound(client: Any, notebook_id: str, limit: int,
         seen_chat_ids.update(page_ids)
         if next_page_token:
             seen_page_tokens.add(next_page_token)
+        start = len(items)
         items.extend(parsed_items)
+        pages.append({"offset": start, "count": len(parsed_items), "has_more": bool(next_page_token),
+                      "next_offset": len(items) if next_page_token else None})
         if not next_page_token:
+            stopped_reason = "no_next_page_token" if parsed_items else "empty_page"
             break
-    page = items[safe_offset : safe_offset + safe_limit]
-    has_more = bool(next_page_token) or safe_offset + len(page) < len(items)
+        if len(items) >= target_count:
+            stopped_reason = "max_items"
     diagnostic = {
-        "source_rpc": contract.rpc_id,
-        "contract_key": contract.key,
-        "parser_status": parser_status,
-        "observed": contract.observed,
-        "response_length": response_length,
-        "page_count": page_count,
-        "fetched_count": len(items),
-        "has_remote_more": bool(next_page_token),
-        "next_page_token_present": bool(next_page_token),
+        "source_rpc": contract.rpc_id, "contract_key": contract.key, "parser_status": parser_status,
+        "observed": contract.observed, "response_length": response_length, "page_count": len(pages),
+        "fetched_count": len(items), "has_remote_more": bool(next_page_token),
+        "next_page_token_present": bool(next_page_token), "coverage_complete": not bool(next_page_token),
+        "stopped_reason": stopped_reason, "pages": pages, "max_pages": max_pages, "max_items": target_count,
     }
-    return page, {
-        # Preserve the legacy fetched-count field, while making its lower-bound
-        # meaning explicit whenever upstream still advertises another page.
-        "total_count": len(items),
-        "total_count_is_exact": not bool(next_page_token),
-        "count": len(page),
-        "offset": safe_offset,
-        "limit": safe_limit,
-        "has_more": has_more,
-        "next_offset": safe_offset + len(page) if has_more else None,
-        "diagnostic": diagnostic,
-    }
+    return items, diagnostic
 
 
 def find_notebook(

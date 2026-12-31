@@ -28,6 +28,7 @@ mock 边界：
 
 import asyncio
 import json
+import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -123,17 +124,23 @@ def _task_entry(item_id, task_state_id=None, task_state=""):
 # ---------------------------------------------------------------------------
 
 
-# _extract_rpc_bodies 返回 bodies（list），bodies[0]=body，body[0]=raw_entries，
-# body[1]=next_page_token（str）。故 bodies 形如 [[[entry,...], token]]（3 层）。
-# 以下测试直接构造 bodies 作为 fake_extract 的返回值。
+# Real synthetic envelopes exercise the core parser and one-envelope evidence gate.
+def _remy_wire(body):
+    from gemini_web_core.infrastructure.rpc_contracts import get_contract
+    rpc = get_contract("history.remy_goals").rpc_id
+    return json.dumps([["wrb.fr", rpc, json.dumps(body), None, None, None]])
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_history_account(monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-history-test")
 
 
 def test_remy_goal_stopped_reason_no_next_page_token(monkeypatch):
     """单页有 entries 但无 next_page_token → stopped_reason='no_next_page_token'。"""
     bodies = [[[_remy_entry("a1"), _remy_entry("a2")]]]  # body=[entries], 无 body[1]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["resp1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     assert result["diagnostic"]["stopped_reason"] == "no_next_page_token"
@@ -146,9 +153,8 @@ def test_remy_goal_stopped_reason_no_next_page_token(monkeypatch):
 def test_remy_goal_stopped_reason_max_items(monkeypatch):
     """items 达到 max_items → stopped_reason='max_items'，提前 break。"""
     bodies = [[[_remy_entry("a1"), _remy_entry("a2"), _remy_entry("a3")], "tok"]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["resp1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=2))
 
     assert result["diagnostic"]["stopped_reason"] == "max_items"
@@ -158,9 +164,8 @@ def test_remy_goal_stopped_reason_max_items(monkeypatch):
 def test_remy_goal_stopped_reason_empty_page(monkeypatch):
     """页面返回空 raw_entries → stopped_reason='empty_page'。"""
     bodies = [[[]]]  # body=[[]], body[0]=[] → raw_entries=[]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["resp1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     assert result["diagnostic"]["stopped_reason"] == "empty_page"
@@ -173,13 +178,13 @@ def test_remy_goal_stopped_reason_no_new_unique_items(monkeypatch):
         [[[_remy_entry("a1")], "tok"]],
         [[[_remy_entry("a1")], "tok2"]],  # 重复 id
     ]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: pages.pop(0))
 
-    client = _FakeBatchClient(responses=["r1", "r2"])
+    responses = [_remy_wire(page[0]) for page in pages]
+    client = _FakeBatchClient(responses=responses)
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     assert result["diagnostic"]["stopped_reason"] == "no_new_unique_items"
+    assert not result["diagnostic"]["coverage_complete"]
     assert len(result["items"]) == 1
     assert result["diagnostic"]["page_count"] == 2
 
@@ -190,10 +195,9 @@ def test_remy_goal_stopped_reason_max_pages(monkeypatch):
         [[[_remy_entry("a1")], "tok"]],
         [[[_remy_entry("a2")], "tok2"]],
     ]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: pages.pop(0))
 
-    client = _FakeBatchClient(responses=["r1", "r2"])
+    responses = [_remy_wire(page[0]) for page in pages]
+    client = _FakeBatchClient(responses=responses)
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(
         client, max_items=100, max_pages=2))
 
@@ -205,9 +209,8 @@ def test_remy_goal_stopped_reason_max_pages(monkeypatch):
 def test_remy_goal_clamps_page_size_and_max_pages_and_max_items(monkeypatch):
     """非法 page_size/max_pages/max_items 被 clamp_int 收敛到默认/边界。"""
     bodies = [[[_remy_entry("a1")]]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(
         client,
         max_items="not-a-number",
@@ -225,9 +228,8 @@ def test_remy_goal_clamps_page_size_and_max_pages_and_max_items(monkeypatch):
 def test_remy_goal_clamps_max_items_to_upper_bound(monkeypatch):
     """max_items 超过 10000 → 收敛到 10000。"""
     bodies = [[[_remy_entry("a1")]]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(
         client, max_items=99999, max_pages=1))
 
@@ -240,10 +242,9 @@ def test_remy_goal_request_payload_includes_next_page_token(monkeypatch):
         [[[_remy_entry("a1")], "tok_next"]],
         [[[_remy_entry("a2")]]],  # 无 next_page_token → 终止
     ]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: pages.pop(0))
 
-    client = _FakeBatchClient(responses=["r1", "r2"])
+    responses = [_remy_wire(page[0]) for page in pages]
+    client = _FakeBatchClient(responses=responses)
     _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     # 第二次调用的 raw_rpc payload 应包含 next_page_token
@@ -255,9 +256,8 @@ def test_remy_goal_request_payload_includes_next_page_token(monkeypatch):
 def test_remy_goal_first_page_request_payload_omits_token(monkeypatch):
     """第一页 request_payload 形如 [page_size]（无 token）。"""
     bodies = [[[_remy_entry("a1")]]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     _run(manage_tools._fetch_remy_goal_conversation_refs(
         client, max_items=100, page_size=50))
 
@@ -269,28 +269,26 @@ def test_remy_goal_first_page_request_payload_omits_token(monkeypatch):
 def test_remy_goal_dedup_skips_duplicate_ids(monkeypatch):
     """同一页内重复 id 被去重，仅保留第一个。"""
     bodies = [[[_remy_entry("dup"), _remy_entry("dup"), _remy_entry("uniq")]]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     ids = [item["id"] for item in result["items"]]
     assert ids == ["dup", "uniq"]
     # 第一页 new_unique_count=2（dup 出现两次但只计一次）
     assert result["diagnostic"]["pages"][0]["new_unique_count"] == 2
+    assert result["diagnostic"]["overlap_observed"] and not result["diagnostic"]["coverage_complete"]
 
 
-def test_remy_goal_skips_entries_without_id(monkeypatch):
-    """entry[13] 非 str（或缺失）→ id='' → 被 not item_id 跳过。"""
+def test_remy_goal_rejects_entry_without_identity(monkeypatch):
+    """A malformed reference is not a complete catalog."""
     no_id_entry = [None, "title"]
     bodies = [[[no_id_entry, _remy_entry("ok")]]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: bodies)
 
-    client = _FakeBatchClient(responses=["r1"])
-    result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
-
-    ids = [item["id"] for item in result["items"]]
-    assert ids == ["ok"]
+    client = _FakeBatchClient(responses=[_remy_wire(bodies[0])])
+    with pytest.raises(RuntimeError, match="invalid_chat_identity"):
+        _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
+    assert client.call_count == 1
 
 
 def test_remy_goal_aggregates_response_length(monkeypatch):
@@ -299,24 +297,21 @@ def test_remy_goal_aggregates_response_length(monkeypatch):
         [[[_remy_entry("a1")], "tok"]],
         [[[_remy_entry("a2")]]],
     ]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: pages.pop(0))
 
-    client = _FakeBatchClient(responses=["aaaa", "bbbbbb"])  # 4 + 6 = 10
+    responses = [_remy_wire(page[0]) for page in pages]
+    client = _FakeBatchClient(responses=responses)
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
-    assert result["diagnostic"]["response_length"] == 10
+    assert result["diagnostic"]["response_length"] == sum(map(len, responses))
 
 
-def test_remy_goal_empty_bodies_falls_back_to_empty_page(monkeypatch):
-    """_extract_rpc_bodies 返回空 list → body=[] → raw_entries=[] → 'empty_page'。"""
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
+def test_remy_goal_missing_envelope_is_not_empty_page(monkeypatch):
+    """Missing evidence must not establish empty history."""
 
     client = _FakeBatchClient(responses=["r1"])
-    result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
-
-    assert result["diagnostic"]["stopped_reason"] == "empty_page"
-    assert result["items"] == []
+    with pytest.raises(RuntimeError, match="missing_envelope"):
+        _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
+    assert client.call_count == 1
 
 
 def test_remy_goal_pages_diagnostic_records_per_page_metadata(monkeypatch):
@@ -325,10 +320,9 @@ def test_remy_goal_pages_diagnostic_records_per_page_metadata(monkeypatch):
         [[[_remy_entry("a1"), _remy_entry("a2")], "tok"]],
         [[[_remy_entry("a3")]]],
     ]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: pages.pop(0))
 
-    client = _FakeBatchClient(responses=["r1", "r2"])
+    responses = [_remy_wire(page[0]) for page in pages]
+    client = _FakeBatchClient(responses=responses)
     result = _run(manage_tools._fetch_remy_goal_conversation_refs(client, max_items=100))
 
     pages_diag = result["diagnostic"]["pages"]

@@ -59,16 +59,11 @@ from ..services.gems import (
 )
 from gemini_web_core.services.history import (
     account_read_scope, bind_account_read_client, check_account_read,
-    chat_to_dict,
     clamp_int,
     conversation_history_payload as registered_conversation_history_payload,
     delete_chat_result,
-    export_chat_result,
     format_chat_export_markdown,
-    list_chats_result,
     paginate_items,
-    read_chat_result,
-    search_chats_result,
 )
 from ..services.manifest import (
     format_tool_manifest_markdown as format_registered_tool_manifest,
@@ -77,12 +72,24 @@ from ..services.manifest import (
     tool_manifest_payload as registered_tool_manifest_payload,
     web_capabilities_payload as registered_web_capabilities_payload,
 )
-from ..services.notebook_evidence import is_native_notebook_identity, is_notebook_identity
+from ..services.notebook_evidence import (
+    is_native_notebook_identity, is_notebook_identity, notebook_account_scope, verify_project_catalog,
+)
+from ..services.history_catalog import (
+    fetch_conversation_sources, fetch_history_source, fetch_recent_history, history_fence, history_scope,
+    is_history_identity, merge_history_sources,
+)
+from ..services.history_reads import (
+    history_failure, load_history_catalog, verified_export_chat as export_chat_result,
+    verified_list_chats as list_chats_result, verified_read_chat as read_chat_result,
+    verified_search_chats as search_chats_result,
+)
 from ..services.customization_evidence import CustomizationAccount, is_customization_id
 from ..services.notebooks import (
     NotebookChatReadError,
     fetch_native_notebooks as fetch_native_notebooks_service,
     fetch_notebook_chats as fetch_notebook_chats_service,
+    scan_notebook_chats as _scan_notebook_chats,
     find_notebook as _find_notebook,
     move_chat_to_notebook as move_chat_to_notebook_service,
     move_chat_to_notebook_payload as registered_move_chat_payload,
@@ -327,161 +334,51 @@ async def _fetch_native_notebooks(client, locale: str = "zh-CN") -> tuple[list[d
 
 
 async def _fetch_conversation_metadata_source(
-    client,
-    source_name: str,
-    filter_payload: list[Any],
-    max_items: int,
-    page_size: int = 100,
-    max_pages: int = 50,
+    client, source_name: str, filter_payload: list[Any],
+    max_items: int, page_size: int = 100, max_pages: int = 50,
 ) -> dict[str, Any]:
-    contract = get_contract("history.page")
-    safe_page_size = clamp_int(page_size, default=100, minimum=1, maximum=100)
-    safe_max_pages = clamp_int(max_pages, default=50, minimum=1, maximum=200)
-    safe_max_items = clamp_int(max_items, default=5000, minimum=1, maximum=10000)
-    items: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    next_page_token: str | None = None
-    response_length = 0
-    pages: list[dict[str, Any]] = []
-    stopped_reason = "max_pages"
-
-    for page_index in range(safe_max_pages):
-        response = await client._batch_execute(
-            [_RawRPCData(contract.rpc_id, _conversation_history_payload(filter_payload, safe_page_size, next_page_token))],
-            source_path=contract.source_path,
-            close_on_error=False,
-        )
-        response_text = getattr(response, "text", "") or ""
-        response_length += len(response_text)
-        bodies = _extract_rpc_bodies(response_text, contract.rpc_id)
-        body = bodies[0] if bodies else []
-        raw_entries = body[2] if isinstance(body, list) and len(body) > 2 and isinstance(body[2], list) else []
-        parsed_entries = [_parse_conversation_metadata(item) for item in raw_entries]
-        new_unique_count = 0
-        for item in parsed_entries:
-            item_id = item.get("id")
-            if not item_id or item_id in seen:
-                continue
-            seen.add(item_id)
-            item["history_source"] = source_name
-            items.append(item)
-            new_unique_count += 1
-            if len(items) >= safe_max_items:
-                break
-
-        next_page_token = body[1] if isinstance(body, list) and len(body) > 1 and isinstance(body[1], str) else None
-        pages.append(
-            {
-                "page": page_index + 1,
-                "raw_count": len(raw_entries),
-                "new_unique_count": new_unique_count,
-                "unique_so_far": len(items),
-                "next_page_token_present": bool(next_page_token),
-                "response_length": len(response_text),
-                "first_id": parsed_entries[0].get("id") if parsed_entries else "",
-                "last_id": parsed_entries[-1].get("id") if parsed_entries else "",
-                "last_title": parsed_entries[-1].get("title") if parsed_entries else "",
-            }
-        )
-
-        if len(items) >= safe_max_items:
-            stopped_reason = "max_items"
-            break
-        if not raw_entries:
-            stopped_reason = "empty_page"
-            break
-        if not next_page_token:
-            stopped_reason = "no_next_page_token"
-            break
-        if new_unique_count == 0:
-            stopped_reason = "no_new_unique_items"
-            break
-
-    return {
-        "name": source_name,
-        "rpcid": contract.rpc_id,
-        "filter_payload": filter_payload,
-        "items": items,
-        "diagnostic": {
-            "source_rpc": contract.rpc_id,
-            "contract_key": contract.key,
-            "observed": contract.observed,
-            "filter_name": source_name,
-            "filter_payload": filter_payload,
-            "page_size": safe_page_size,
-            "max_pages": safe_max_pages,
-            "max_items": safe_max_items,
-            "page_count": len(pages),
-            "fetched_count": len(items),
-            "response_length": response_length,
-            "next_page_token_present": bool(next_page_token),
-            "stopped_reason": stopped_reason,
-            "pages": pages,
-        },
-    }
+    """Compatibility seam over the shared evidence-checked history scanner."""
+    return await fetch_history_source(client, source_name, filter_payload, max_items=max_items,
+                                      page_size=page_size, max_pages=max_pages)
 
 
 async def _collect_notebook_chat_sources(
-    client: object,
-    safe_max_items: int,
+    client: object, safe_max_items: int, page_size: int = 100, max_pages: int = 50,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
-    """Fetch every native notebook's chat list as extra deep-scan sources."""
+    """Fetch each verified native Notebook with one cursor traversal."""
     summary: list[dict[str, Any]] = []
-    diagnostic: dict[str, Any] | None = None
     source_blocks: list[dict[str, Any]] = []
-    notebooks, diagnostic = await _fetch_native_notebooks(client)
-    for notebook in notebooks:
-        notebook_id = notebook.get("id", "")
-        if not notebook_id:
-            continue
-        notebook_items: list[dict[str, Any]] = []
-        notebook_pages: list[dict[str, Any]] = []
-        next_offset = 0
-        while len(notebook_items) < safe_max_items:
-            batch_limit = min(100, safe_max_items - len(notebook_items))
-            page_items, page_payload = await _fetch_notebook_chats(client, notebook_id, batch_limit, next_offset)
-            source_name = f"notebook:{notebook.get('title') or notebook_id}"
-            for item in page_items:
-                item["history_source"] = source_name
-            notebook_items.extend(page_items)
-            notebook_pages.append(
-                {
-                    "offset": next_offset,
-                    "count": len(page_items),
-                    "has_more": bool(page_payload.get("has_more")),
-                    "next_offset": page_payload.get("next_offset"),
-                }
-            )
-            if not page_payload.get("has_more") or not page_items:
-                break
-            new_offset = page_payload.get("next_offset")
-            if not isinstance(new_offset, int) or new_offset <= next_offset:
-                break
-            next_offset = new_offset
-        summary.append(
-            {
-                "notebook_id": notebook_id,
-                "title": notebook.get("title", ""),
-                "fetched_count": len(notebook_items),
-                "pages": notebook_pages,
-            }
-        )
-        source_blocks.append(
-            {
-                "name": f"notebook:{notebook.get('title') or notebook_id}",
-                "rpcid": get_contract("notebooks.chats").rpc_id,
-                "items": notebook_items,
-                "diagnostic": {
-                    "source_rpc": get_contract("notebooks.chats").rpc_id,
-                    "observed": get_contract("notebooks.chats").observed,
-                    "notebook_id": notebook_id,
-                    "notebook_title": notebook.get("title", ""),
-                    "fetched_count": len(notebook_items),
-                    "pages": notebook_pages,
-                },
-            }
-        )
-    return summary, diagnostic, source_blocks
+    with history_scope() as owner, notebook_account_scope(expected_account=owner):
+        notebooks, catalog_diagnostic = await _fetch_native_notebooks(client)
+        history_fence(owner)
+        notebooks = verify_project_catalog(notebooks)
+        titles: dict[str, int] = {}
+        for notebook in notebooks:
+            label = notebook.get("title") or notebook["id"]
+            titles[label] = titles.get(label, 0) + 1
+        used_names: set[str] = set()
+        for notebook in notebooks:
+            notebook_id = notebook["id"]
+            label = notebook.get("title") or notebook_id
+            # Preserve the familiar label for unique titles, while distinct
+            # projects with the same name never overwrite each other's count.
+            source_name = f"notebook:{label}" if titles[label] == 1 else f"notebook:{label} ({notebook_id})"
+            while source_name in used_names:
+                source_name += f" ({notebook_id})"
+            used_names.add(source_name)
+            rows, diagnostic = await _scan_notebook_chats(client, notebook_id, max_items=safe_max_items,
+                                                          page_size=page_size, max_pages=max_pages)
+            history_fence(owner)
+            items = [{**row, "history_source": source_name} for row in rows]
+            pages = diagnostic["pages"]
+            summary.append({"notebook_id": notebook_id, "title": notebook.get("title", ""),
+                            "fetched_count": len(items), "pages": pages,
+                            "coverage_complete": diagnostic["coverage_complete"],
+                            "stopped_reason": diagnostic["stopped_reason"]})
+            source_blocks.append({"name": source_name, "rpcid": get_contract("notebooks.chats").rpc_id,
+                                  "items": items, "diagnostic": {**diagnostic, "notebook_id": notebook_id,
+                                                                  "notebook_title": notebook.get("title", "")}})
+    return summary, catalog_diagnostic, source_blocks
 
 
 def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -496,12 +393,13 @@ def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[d
     ]
     coverage_warnings = []
     for block in source_diagnostics:
-        stopped_reason = block.get("diagnostic", {}).get("stopped_reason")
-        if stopped_reason in {"max_items", "max_pages"}:
+        diagnostic = block.get("diagnostic", {})
+        stopped_reason = diagnostic.get("stopped_reason")
+        if diagnostic.get("coverage_complete") is False or stopped_reason in {"max_items", "max_pages", "no_new_unique_items"}:
             coverage_warnings.append(
                 {
                     "source": block.get("name"),
-                    "stopped_reason": stopped_reason,
+                    "stopped_reason": stopped_reason or "coverage_partial",
                     "message": "This source may have more remote items than this scan fetched.",
                 }
             )
@@ -511,12 +409,15 @@ def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[d
 def _format_scan_history_markdown(payload: dict[str, Any], page: list[dict[str, Any]]) -> str:
     lines = [
         "## Gemini 历史对话深度扫描",
-        f"合并唯一对话: {payload['total_count']}；当前 offset={payload['offset']} count={payload['count']}",
+        f"合并唯一对话: {payload['total_count']}" + ("（已取范围）" if not payload.get("total_count_is_exact") else "")
+        + f"；当前 offset={payload['offset']} count={payload['count']}",
         "",
         "### 来源计数",
     ]
     for name, count in payload["source_counts"].items():
         lines.append(f"- {name}: {count}")
+    if payload.get("goal_reference_count"):
+        lines.append(f"仅 Remy 引用: {payload['goal_reference_count']} 条，未独立验证对话存在。")
     if payload["coverage_warnings"]:
         lines.extend(["", "### 覆盖警告"])
         for warning in payload["coverage_warnings"]:
@@ -537,165 +438,24 @@ def _format_scan_history_markdown(payload: dict[str, Any], page: list[dict[str, 
 
 
 async def _fetch_conversation_metadata_sources(
-    client,
-    filters: tuple[dict[str, Any], ...] = CONVERSATION_HISTORY_FILTERS,
-    max_items_per_source: int = 5000,
-    page_size: int = 100,
-    max_pages_per_source: int = 50,
+    client, filters: tuple[dict[str, Any], ...] = CONVERSATION_HISTORY_FILTERS,
+    max_items_per_source: int = 5000, page_size: int = 100, max_pages_per_source: int = 50,
 ) -> list[dict[str, Any]]:
-    sources: list[dict[str, Any]] = []
-    for source in filters:
-        sources.append(
-            await _fetch_conversation_metadata_source(
-                client,
-                source["name"],
-                list(source["filter"]),
-                max_items=max_items_per_source,
-                page_size=page_size,
-                max_pages=max_pages_per_source,
-            )
-        )
-    return sources
+    return await fetch_conversation_sources(client, filters, max_items_per_source=max_items_per_source,
+                                            page_size=page_size, max_pages_per_source=max_pages_per_source)
 
 
 def _merge_conversation_source_items(source_blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
-    by_id: dict[str, dict[str, Any]] = {}
-    sources_by_id: dict[str, set[str]] = {}
-    for block in source_blocks:
-        source_name = str(block.get("name") or block.get("notebook_title") or block.get("source") or "unknown")
-        for item in block.get("items", []):
-            item_id = item.get("id")
-            if not item_id:
-                continue
-            sources_set = sources_by_id.setdefault(item_id, set())
-            sources_set.add(source_name)
-            if item_id not in by_id:
-                merged_item = dict(item)
-                by_id[item_id] = merged_item
-                continue
-
-            existing = by_id[item_id]
-            if not existing.get("project_id") and item.get("project_id"):
-                existing["project_id"] = item["project_id"]
-            if not existing.get("bot_id") and item.get("bot_id"):
-                existing["bot_id"] = item["bot_id"]
-            if not existing.get("time") and item.get("time"):
-                existing["time"] = item["time"]
-                existing["timestamp"] = item.get("timestamp")
-
-    # Materialize ordered source lists for the public output shape.
-    sources_output: dict[str, list[str]] = {
-        item_id: sorted(sources) for item_id, sources in sources_by_id.items()
-    }
-    for item_id, merged in by_id.items():
-        merged["sources"] = sources_output[item_id]
-
-    return sorted(
-        by_id.values(),
-        key=lambda item: (float(item.get("timestamp") or 0), str(item.get("id") or "")),
-        reverse=True,
-    ), sources_output
+    return merge_history_sources(source_blocks)
 
 
+async def _fetch_remy_goal_conversation_refs(client, max_items: int, page_size: int = 100,
+                                             max_pages: int = 50) -> dict[str, Any]:
+    return await fetch_history_source(client, "remy_goals", None, max_items=max_items,
+                                      page_size=page_size, max_pages=max_pages, remy=True)
 
 
-
-async def _fetch_remy_goal_conversation_refs(
-    client,
-    max_items: int,
-    page_size: int = 100,
-    max_pages: int = 50,
-) -> dict[str, Any]:
-    contract = get_contract("history.remy_goals")
-    safe_page_size = clamp_int(page_size, default=100, minimum=1, maximum=100)
-    safe_max_pages = clamp_int(max_pages, default=50, minimum=1, maximum=200)
-    safe_max_items = clamp_int(max_items, default=5000, minimum=1, maximum=10000)
-    items: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    next_page_token: str | None = None
-    pages: list[dict[str, Any]] = []
-    response_length = 0
-    stopped_reason = "max_pages"
-
-    for page_index in range(safe_max_pages):
-        response = await client._batch_execute(
-            [_RawRPCData(contract.rpc_id, contract.build_payload(page_size=safe_page_size, next_page_token=next_page_token))],
-            source_path=contract.source_path,
-            close_on_error=False,
-        )
-        response_text = getattr(response, "text", "") or ""
-        response_length += len(response_text)
-        bodies = _extract_rpc_bodies(response_text, contract.rpc_id)
-        body = bodies[0] if bodies else []
-        raw_entries = body[0] if isinstance(body, list) and body and isinstance(body[0], list) else []
-        parsed_entries = [_parse_remy_goal_entry(item) for item in raw_entries]
-        new_unique_count = 0
-        for item in parsed_entries:
-            item_id = item.get("id")
-            if not item_id or item_id in seen:
-                continue
-            seen.add(item_id)
-            item["history_source"] = "remy_goals"
-            items.append(item)
-            new_unique_count += 1
-            if len(items) >= safe_max_items:
-                break
-
-        next_page_token = body[1] if isinstance(body, list) and len(body) > 1 and isinstance(body[1], str) else None
-        pages.append(
-            {
-                "page": page_index + 1,
-                "raw_count": len(raw_entries),
-                "new_unique_count": new_unique_count,
-                "unique_so_far": len(items),
-                "next_page_token_present": bool(next_page_token),
-                "response_length": len(response_text),
-            }
-        )
-        if len(items) >= safe_max_items:
-            stopped_reason = "max_items"
-            break
-        if not raw_entries:
-            stopped_reason = "empty_page"
-            break
-        if not next_page_token:
-            stopped_reason = "no_next_page_token"
-            break
-        if new_unique_count == 0:
-            stopped_reason = "no_new_unique_items"
-            break
-
-    return {
-        "name": "remy_goals",
-        "rpcid": contract.rpc_id,
-        "items": items,
-        "diagnostic": {
-            "source_rpc": contract.rpc_id,
-            "contract_key": contract.key,
-            "observed": contract.observed,
-            "page_size": safe_page_size,
-            "max_pages": safe_max_pages,
-            "max_items": safe_max_items,
-            "page_count": len(pages),
-            "fetched_count": len(items),
-            "response_length": response_length,
-            "next_page_token_present": bool(next_page_token),
-            "stopped_reason": stopped_reason,
-            "pages": pages,
-        },
-    }
-
-
-
-
-
-async def _fetch_notebook_chats(
-    client,
-    notebook_id: str,
-    limit: int,
-    offset: int,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Compatibility seam over the shared evidence-checked reader."""
+async def _fetch_notebook_chats(client, notebook_id: str, limit: int, offset: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     return await fetch_notebook_chats_service(client, notebook_id, limit, offset)
 
 
@@ -707,40 +467,10 @@ def _conversation_metadata_payload(
     return _conversation_history_payload([pinned, None, True], page_size, next_page_token)
 
 
-async def _fetch_recent_conversation_metadata(
-    client,
-    target_count: int,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    contract = get_contract("history.page")
-    safe_target = clamp_int(target_count, default=50, minimum=1, maximum=5000)
-    source_filters = tuple(source for source in CONVERSATION_HISTORY_FILTERS if source["name"] in {"ui_pinned", "ui_recent"})
-    sources = await _fetch_conversation_metadata_sources(
-        client,
-        source_filters,
-        max_items_per_source=safe_target,
-        page_size=min(max(safe_target, 10), 100),
-        max_pages_per_source=100,
-    )
-    combined, _sources_by_id = _merge_conversation_source_items(sources)
-    pinned_diag: dict[str, Any] = next((source["diagnostic"] for source in sources if source["name"] == "ui_pinned"), {})
-    recent_diag: dict[str, Any] = next((source["diagnostic"] for source in sources if source["name"] == "ui_recent"), {})
-    return combined, {
-        "source_rpc": contract.rpc_id,
-        "contract_key": contract.key,
-        "observed": contract.observed,
-        "target_count_per_bucket": safe_target,
-        "pinned": pinned_diag,
-        "recent": recent_diag,
-        "has_remote_more": bool(
-            pinned_diag.get("next_page_token_present") or recent_diag.get("next_page_token_present")
-        ),
-    }
-
-
-
-
-
-
+async def _fetch_recent_conversation_metadata(client, target_count: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    filters = tuple(source for source in CONVERSATION_HISTORY_FILTERS if source["name"] in {"ui_pinned", "ui_recent"})
+    return await fetch_recent_history(client, target_count, fetch_sources=_fetch_conversation_metadata_sources,
+                                     filters=filters)
 
 
 _split_cleanup_markers = split_cleanup_markers
@@ -804,7 +534,7 @@ _gem_field = registered_gem_field
 
 
 _SCOPED_ACCOUNT_READ_TOOLS = {
-    "gemini_history", "gemini_list_chats", "gemini_scan_chat_history_sources",
+    "gemini_list_chats", "gemini_scan_chat_history_sources",
     "gemini_read_chat", "gemini_search_chats", "gemini_export_chat",
     "gemini_list_notebooks", "gemini_list_notebook_chats",
 }
@@ -821,22 +551,21 @@ def _conditional_tool_decorator(mcp: MCPServer, enabled_tool_names: set[str]):
                     bound = inspect.signature(func).bind_partial(*args, **kwargs)
                     bound.apply_defaults()
                     inputs = bound.arguments
-                    action = inputs.get("action")
-                    if ((tool_name in {"gemini_read_chat", "gemini_export_chat"} or
-                         (tool_name == "gemini_history" and action in {"read", "export"}))
-                            and not str(inputs.get("chat_id") or "").strip()):
+                    if (tool_name in {"gemini_read_chat", "gemini_export_chat"}
+                            and not is_history_identity(inputs.get("chat_id"))):
                         result: DomainResult[Any] = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id is required.")
                         text = "❌ 导出聊天需要提供 chat_id。" if tool_name == "gemini_export_chat" else "❌ 读取聊天需要提供 chat_id。"
                         return domain_text(result, text)
-                    if ((tool_name == "gemini_search_chats" or
-                         (tool_name == "gemini_history" and action == "search"))
-                            and not str(inputs.get("query") or "").strip()):
+                    if (tool_name == "gemini_search_chats" and not str(inputs.get("query") or "").strip()):
                         result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query is required.")
                         return domain_text(result, "query is required.")
                     original = current_account_key()
                     try:
                         await initialize_client()
                     except ClientRateLimited as e:
+                        if original and current_account_key() != original:
+                            result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
+                            return domain_text(result, "Gemini account changed or is unavailable.")
                         return exception_text(e, logger=logger, operation=tool_name)
                     except PermissionError:
                         result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini authentication is required.")
@@ -910,33 +639,28 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini 历史对话记录元数据，支持分页。"""
-        if (init_err := await _ensure_manage_client("gemini_list_chats")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
 
         try:
-            if hasattr(client, "_batch_execute"):
-                target_count = clamp_int(limit, default=10, minimum=1, maximum=50) + clamp_int(
-                    offset, default=0, minimum=0, maximum=5000
-                )
-                items, diagnostic = await _fetch_recent_conversation_metadata(client, target_count)
-            else:
-                chats = client.list_chats() or []
-                items = list(chats)
-                diagnostic = {"source": "client_cache", "fetched_count": len(items), "has_remote_more": False}
+            target_count = clamp_int(limit, default=10, minimum=1, maximum=50) + clamp_int(
+                offset, default=0, minimum=0, maximum=5000)
+            items, diagnostic = await load_history_catalog(client, target_count, fetch_recent=_fetch_recent_conversation_metadata)
             result = list_chats_result(items, limit, offset, diagnostic=diagnostic, max_limit=50)
             assert result.data is not None
             payload = result.data
             page = payload["items"]
-            if not page:
-                return domain_text(result, "暂无历史对话。", use_result_data=True)
-
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
+            if not page:
+                text = "暂无历史对话。" if payload["total_count_is_exact"] else "当前已取历史中暂无对话。"
+                return domain_text(result, text, use_result_data=True)
 
             chat_list = [
                 "## 📜 历史对话",
-                f"共 {payload['total_count']} 条；当前 {payload['offset']}..{payload['offset'] + payload['count'] - 1}",
+                f"共 {payload['total_count']} 条" + ("（仅已取范围）" if not payload["total_count_is_exact"] else "")
+                + f"；当前 {payload['offset']}..{payload['offset'] + payload['count'] - 1}",
             ]
             for i, chat in enumerate(page, payload["offset"] + 1):
                 pin = " 📌" if chat["is_pinned"] else ""
@@ -947,13 +671,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             return domain_text(result, "\n".join(chat_list), use_result_data=True)
 
         except Exception as e:
-            return exception_text(
-                e,
-                logger=logger,
-                operation="gemini_list_chats",
-                prefix="❌ 获取失败",
-                preserve_message=True,
-            )
+            return domain_text(history_failure(e, "gemini_list_chats"), "❌ 获取失败：历史目录未验证。")
 
     @_tool("gemini_scan_chat_history_sources", READS_PRIVATE_REMOTE)
     async def gemini_scan_chat_history_sources(
@@ -972,11 +690,12 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         只读：合并前端已观测的 ListConversations 过滤器、原生 notebook 对话列表，
         以及 Remy goals 中携带的 conversationId 引用。不读取 turn 正文，不删除或移动聊天。
         """
-        if (init_err := await _ensure_manage_client("gemini_scan_chat_history_sources")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
         if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Web RPC 深度扫描。")]
+            return domain_text(DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "History RPC unavailable."),
+                               "❌ 当前客户端不支持 Gemini Web RPC 深度扫描。")
 
         try:
             safe_max_items = clamp_int(max_items_per_source, default=5000, minimum=1, maximum=10000)
@@ -995,7 +714,7 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             if include_notebook_chats:
                 notebook_summary, notebook_diagnostic, notebook_blocks = await _collect_notebook_chat_sources(
                     client,
-                    safe_max_items,
+                    safe_max_items, page_size=safe_page_size, max_pages=safe_max_pages,
                 )
                 source_blocks.extend(notebook_blocks)
 
@@ -1012,10 +731,17 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             merged_items, _sources_by_id = _merge_conversation_source_items(source_blocks)
             page, page_info = paginate_items(merged_items, limit, offset, max_limit=500)
             source_diagnostics, coverage_warnings = _summarize_scan_sources(source_blocks)
+            conflicts = sum(bool(item.get("metadata_conflicts")) for item in merged_items)
+            if conflicts:
+                coverage_warnings.append({"source": "merged_metadata", "stopped_reason": "conflicting_metadata",
+                                          "message": "Some source metadata disagrees.", "affected_count": conflicts})
 
             payload = {
                 "ok": True,
                 **page_info,
+                "total_count_is_exact": not coverage_warnings,
+                "count_basis": "distinct_observed_chat_ids_and_goal_refs",
+                "goal_reference_count": sum(item.get("metadata_kind") == "goal_reference" for item in merged_items),
                 "items": page,
                 "source_rpc": get_contract("history.page").rpc_id,
                 "observed": "2026-07-04 Pro UI / deep conversation history metadata scan",
@@ -1036,13 +762,13 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 "coverage_warnings": coverage_warnings,
                 "note": "This is metadata-only and does not read chat turns. Use read/export tools only for selected chat IDs.",
             }
+            result = DomainResult.success(payload, verification_status="observed" if not coverage_warnings else "partial_catalog")
             if response_format == "json":
-                return _json_response(payload)
+                return attach_domain_result(_json_response(payload), result, use_result_data=True)
 
-            return [TextContent(type="text", text=_format_scan_history_markdown(payload, page))]
+            return domain_text(result, _format_scan_history_markdown(payload, page), use_result_data=True)
         except Exception as e:
-            logger.error(f"深度扫描聊天历史失败: {e}")
-            return [TextContent(type="text", text=f"❌ 深度扫描失败: {str(e)}")]
+            return domain_text(history_failure(e, "gemini_scan_chat_history_sources"), "❌ 深度扫描失败：历史目录未验证。")
     tool_functions.update(
         gemini_list_chats=gemini_list_chats,
         gemini_scan_chat_history_sources=gemini_scan_chat_history_sources,
@@ -1058,9 +784,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         max_chars_per_turn: int = 4000,
     ) -> list[TextContent]:
         """读取指定 Gemini 历史对话内容。会返回私人聊天文本，请只在用户需要时调用。"""
-        if (init_err := await _ensure_manage_client("gemini_read_chat")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
 
         try:
             safe_chars = min(max(max_chars_per_turn, 200), 20000)
@@ -1072,7 +798,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             assert result.data is not None
             payload = result.data
             if not result.meta.details.get("found"):
-                return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
+                return domain_text(result, f"未找到聊天: {chat_id}（未验证远端不存在）", use_result_data=True)
 
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
@@ -1082,13 +808,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 lines.extend(["", f"### {idx}. {turn['role']}", turn["text"]])
             return domain_text(result, "\n".join(lines), use_result_data=True)
         except Exception as e:
-            return exception_text(
-                e,
-                logger=logger,
-                operation="gemini_read_chat",
-                prefix="❌ 读取失败",
-                preserve_message=True,
-            )
+            return domain_text(history_failure(e, "gemini_read_chat"), "❌ 读取失败：聊天内容未验证。")
 
     @_tool("gemini_search_chats", READS_PRIVATE_REMOTE)
     async def gemini_search_chats(
@@ -1105,9 +825,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
 
         默认只搜索标题/ID；只有 scan_turns=true 时才读取聊天正文进行内容匹配。
         """
-        if (init_err := await _ensure_manage_client("gemini_search_chats")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
 
         needle = (query or "").strip()
         if not needle or (scan_turns and not hasattr(client, "read_chat")):
@@ -1131,11 +851,8 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         try:
             safe_limit = clamp_int(limit, default=10, minimum=1, maximum=50)
             safe_offset = clamp_int(offset, default=0, minimum=0, maximum=5000)
-            if hasattr(client, "_batch_execute"):
-                chats, diagnostic = await _fetch_recent_conversation_metadata(client, safe_limit + safe_offset)
-            else:
-                chats = [chat_to_dict(chat) for chat in client.list_chats() or []]
-                diagnostic = {"source": "client_cache", "fetched_count": len(chats), "has_remote_more": False}
+            chats, diagnostic = await load_history_catalog(client, safe_limit + safe_offset,
+                                                             fetch_recent=_fetch_recent_conversation_metadata)
             safe_turn_limit = clamp_int(turns_per_chat, default=20, minimum=1, maximum=50)
             safe_chars = clamp_int(max_chars_per_turn, default=1000, minimum=100, maximum=4000)
             result = await search_chats_result(
@@ -1150,6 +867,8 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 diagnostic=diagnostic,
                 max_limit=50,
             )
+            if not result.ok:
+                return domain_text(result, "❌ 历史搜索未验证。")
             assert result.data is not None
             payload = result.data
             matches = payload["matches"]
@@ -1163,7 +882,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 f"Scanned: {payload['scanned_count']}/{payload['total_count']} · Matches: {payload['match_count']}",
             ]
             if not matches:
-                lines.append("未在当前页找到匹配项。")
+                lines.append("未在当前已验证范围找到匹配项。")
+            if payload["diagnostic"].get("turn_scan", {}).get("unverified_count"):
+                lines.append("部分聊天正文未验证，搜索结果不完整。")
             for idx, match in enumerate(matches, 1):
                 fields_str = ", ".join(match["matched_fields"])
                 time_text = f" · {match['time']}" if match.get("time") else ""
@@ -1180,8 +901,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 lines.append("\n说明: 当前只搜索标题/ID；如需正文匹配，传入 scan_turns=true。")
             return domain_text(result, "\n".join(lines), use_result_data=True)
         except Exception as e:
-            logger.error(f"搜索聊天失败: {e}")
-            return [TextContent(type="text", text=f"❌ 搜索失败: {str(e)}")]
+            return domain_text(history_failure(e, "gemini_search_chats"), "❌ 搜索失败：历史证据未验证。")
 
     @_tool("gemini_export_chat", READS_PRIVATE_REMOTE)
     async def gemini_export_chat(
@@ -1192,18 +912,14 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
         include_metadata: bool = True,
     ) -> list[TextContent]:
         """导出指定 Gemini Web 历史对话为 Markdown 或 JSON。会返回私人聊天文本。"""
-        if (init_err := await _ensure_manage_client("gemini_export_chat")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
 
         try:
             async def _load_export_metadata() -> list[object]:
-                if hasattr(client, "_batch_execute"):
-                    chats, _diagnostic = await _fetch_recent_conversation_metadata(client, 500)
-                    return list(chats)
-                if hasattr(client, "list_chats"):
-                    return list(client.list_chats() or [])
-                return []
+                chats, _diagnostic = await load_history_catalog(client, 500, fetch_recent=_fetch_recent_conversation_metadata)
+                return list(chats)
 
             result = await export_chat_result(
                 client,
@@ -1223,14 +939,13 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, fallback)
             assert result.data is not None
             if not result.meta.details.get("found"):
-                return domain_text(result, f"未找到聊天: {chat_id}", use_result_data=True)
+                return domain_text(result, f"未找到聊天: {chat_id}（未验证远端不存在）", use_result_data=True)
             payload = result.data
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
             return domain_text(result, format_chat_export_markdown(payload), use_result_data=True)
         except Exception as e:
-            logger.error(f"导出聊天失败: {e}")
-            return [TextContent(type="text", text=f"❌ 导出失败: {str(e)}")]
+            return domain_text(history_failure(e, "gemini_export_chat"), "❌ 导出失败：聊天内容未验证。")
     tool_functions.update(
         gemini_search_chats=gemini_search_chats,
         gemini_read_chat=gemini_read_chat,

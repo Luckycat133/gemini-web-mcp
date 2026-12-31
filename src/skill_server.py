@@ -114,13 +114,15 @@ from .services.doctor import (
 )
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.services.history import (
-    account_read_scope, bind_account_read_client, check_account_read,
+    account_read_scope, bind_account_read_client, check_account_read, clamp_int,
     _format_chat_export_markdown,
     delete_chat_result as _delete_chat_result,
-    export_chat_result as _export_chat_result,
-    list_chats_result as _list_chats_result,
-    read_chat_result as _read_chat_result,
-    search_chats_result as _search_chats_result,
+)
+from .services.history_catalog import is_history_identity
+from .services.history_reads import (
+    history_failure, load_history_catalog, verified_export_chat as _export_chat_result,
+    verified_list_chats as _list_chats_result, verified_read_chat as _read_chat_result,
+    verified_search_chats as _search_chats_result,
 )
 from .services.manifest import (
     format_tool_manifest_markdown as _format_tool_manifest_markdown,
@@ -567,13 +569,13 @@ async def chat(
 
 
 async def _history_list_text(client: object, limit: int, offset: int) -> list[TextContent]:
-    chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
-    result = _list_chats_result(chats, limit, offset, max_limit=50)
+    target = clamp_int(limit, default=10, minimum=1, maximum=50) + clamp_int(offset, default=0, minimum=0, maximum=5000)
+    chats, diagnostic = await load_history_catalog(client, target)
+    result = _list_chats_result(chats, limit, offset, diagnostic=diagnostic, max_limit=50)
     assert result.data is not None
     page = result.data["items"]
     if not page:
-        return domain_text(result, "No chats", use_result_data=True)
+        return domain_text(result, "No chats in current catalog", use_result_data=True)
     lines = []
     for i, item in enumerate(page, result.data["offset"] + 1):
         lines.append(f"{i}. {item['title']} ({item['id']})")
@@ -601,8 +603,8 @@ async def _history_search_text(
         )
         fallback = "query required" if not needle else "read_chat unavailable"
         return domain_text(result, fallback)
-    chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
+    target = clamp_int(limit, default=10, minimum=1, maximum=50) + clamp_int(offset, default=0, minimum=0, maximum=5000)
+    chats, diagnostic = await load_history_catalog(client, target)
     result = await _search_chats_result(
         client,
         chats,
@@ -612,6 +614,7 @@ async def _history_search_text(
         scan_turns=scan_turns,
         turns_per_chat=min(max(limit, 1), 20),
         max_chars_per_turn=1000,
+        diagnostic=diagnostic,
         max_limit=50,
     )
     assert result.data is not None
@@ -628,6 +631,8 @@ async def _history_search_text(
                 )
     if result.data["has_more"]:
         lines.append(f"next_offset={result.data['next_offset']}")
+    if result.data["diagnostic"].get("turn_scan", {}).get("unverified_count"):
+        lines.append("Some chat reads were unverified; search is incomplete.")
     return domain_text(result, "\n".join(lines) if lines else "No matches", use_result_data=True)
 
 
@@ -638,6 +643,8 @@ async def _history_read_text(client: object, chat_id: Optional[str], limit: int)
             return domain_text(result, "chat_id required")
         return domain_text(result, "read_chat unavailable")
     assert result.data is not None
+    if not result.meta.details.get("found"):
+        return domain_text(result, f"Chat not observed: {chat_id}", use_result_data=True)
     if not result.data["turns"]:
         return domain_text(result, "No turns", use_result_data=True)
     lines = [f"{turn['role']}: {turn['text']}" for turn in result.data["turns"]]
@@ -646,9 +653,8 @@ async def _history_read_text(client: object, chat_id: Optional[str], limit: int)
 
 async def _history_export_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
     async def _load_export_metadata() -> list[object]:
-        if not hasattr(client, "list_chats"):
-            return []
-        return list(client.list_chats() or [])
+        chats, _diagnostic = await load_history_catalog(client, 500)
+        return list(chats)
 
     result = await _export_chat_result(
         client,
@@ -667,7 +673,7 @@ async def _history_export_text(client: object, chat_id: Optional[str], limit: in
         return domain_text(result, fallback)
     assert result.data is not None
     if not result.meta.details.get("found"):
-        return domain_text(result, f"No chat: {chat_id}", use_result_data=True)
+        return domain_text(result, f"Chat not observed: {chat_id}", use_result_data=True)
     return domain_text(
         result,
         _format_chat_export_markdown(result.data),
@@ -710,7 +716,8 @@ async def history(
     scan_turns: bool = False,
 ) -> list[TextContent]:
     """Manage remote Gemini Web chat history."""
-    if action in {"read", "export", "delete"} and not str(chat_id or "").strip():
+    if ((action in {"read", "export"} and not is_history_identity(chat_id))
+            or (action == "delete" and not str(chat_id or "").strip())):
         result: DomainResult[Any] = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "chat_id is required.")
         return domain_text(result, "chat_id required")
     if action == "search" and not str(query or "").strip():
@@ -725,7 +732,11 @@ async def history(
             return domain_text(result, "Gemini account changed or is unavailable.")
         owner = current_owner
         with account_read_scope(owner):
+            if action != "delete":
+                check_account_read()
             client = bind_account_read_client(get_gemini_client())
+            if action != "delete":
+                check_account_read()
             output = await _history_dispatch(client, action, chat_id, query, limit, offset, scan_turns)
             check_account_read()
             return output
@@ -736,7 +747,9 @@ async def history(
         if owner and current_account_key() != owner:
             result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
             return domain_text(result, "Gemini account changed or is unavailable.")
-        return _error_text(e, "History")
+        if action == "delete":
+            return _error_text(e, "History")
+        return domain_text(history_failure(e, f"history_{action}"), "Error: history evidence could not be verified.")
 
 
 async def _history_dispatch(client: object, action: str, chat_id: Optional[str], query: Optional[str],

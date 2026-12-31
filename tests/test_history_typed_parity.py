@@ -50,7 +50,7 @@ async def _primary_content(mcp: MCPServer, name: str, arguments: dict):
 
 def _history_page_response(items: list[object], next_page_token: str | None = None) -> SimpleNamespace:
     body = [None, next_page_token, items]
-    return SimpleNamespace(text=json.dumps([["wrb.fr", "MaZiqc", json.dumps(body), None, None, None, "generic"]]))
+    return SimpleNamespace(status_code=200, text=json.dumps([["wrb.fr", "MaZiqc", json.dumps(body), None, None, None, "generic"]]))
 
 
 def _exact_conversation_response(chat_id: str, *, absent: bool) -> SimpleNamespace:
@@ -79,6 +79,7 @@ def test_history_list_has_identical_typed_data_on_primary_and_compact(monkeypatc
 
     assert _domain_data(compact) == _domain_data(primary) == {
         "total_count": 2,
+        "total_count_is_exact": False,
         "count": 1,
         "offset": 0,
         "limit": 1,
@@ -93,7 +94,7 @@ def test_history_list_has_identical_typed_data_on_primary_and_compact(monkeypatc
                 "time": "",
             }
         ],
-        "diagnostic": {"source": "client_cache", "fetched_count": 2, "has_remote_more": False},
+        "diagnostic": {"source": "client_cache", "fetched_count": 2, "has_remote_more": False, "coverage_complete": False, "coverage_scope": "client_cache"},
     }
     assert "1. Mapped chat (c_mapping)" in compact[0].text
 
@@ -196,6 +197,7 @@ def test_history_search_has_identical_typed_data_on_primary_and_compact(monkeypa
         "scanned_count": 2,
         "match_count": 1,
         "total_count": 2,
+        "total_count_is_exact": False,
         "count": 2,
         "offset": 0,
         "limit": 10,
@@ -211,7 +213,7 @@ def test_history_search_has_identical_typed_data_on_primary_and_compact(monkeypa
                 "matched_fields": ["id", "title"],
             }
         ],
-        "diagnostic": {"source": "client_cache", "fetched_count": 2, "has_remote_more": False},
+        "diagnostic": {"source": "client_cache", "fetched_count": 2, "has_remote_more": False, "coverage_complete": False, "coverage_scope": "client_cache"},
         "note": "正文搜索只会在 scan_turns=true 时读取当前页聊天内容。",
     }
     assert compact[0].text == "Project Alpha (c_alpha)"

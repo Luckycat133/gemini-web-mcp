@@ -61,7 +61,7 @@ class _FakeBatchClient:
         self.call_count = 0
         self.captured_payloads = []
 
-    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False):
+    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False, current_retry=None):
         self.call_count += 1
         self.captured_payloads.append(raw_rpc_list)
         if self._raise_exc is not None:
@@ -266,123 +266,68 @@ def test_list_scheduled_actions_has_more_footer(monkeypatch):
 # ===========================================================================
 
 
-def test_scan_chat_history_sources_notebook_without_id_skipped(monkeypatch):
-    """notebook 无 "id" key → continue 跳过，notebook_summary 为空。"""
+def test_scan_chat_history_sources_notebook_without_identity_is_unverified(monkeypatch):
+    """A malformed project catalog cannot establish an empty history scan."""
     client = _FakeBatchClient()
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_conversation_metadata_sources",
-        AsyncMock(return_value=[]),
-    )
-    # notebook 无 "id" 字段 → notebook.get("id", "")="" → continue
-    monkeypatch.setattr(
-        manage_tools, "_fetch_native_notebooks",
-        AsyncMock(return_value=([{"title": "No ID Notebook"}], {"source_rpc": "CNgdBe"})),
-    )
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_scan_chat_history_sources",
-                        include_notebook_chats=True, include_remy_goals=False,
-                        response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["total_count"] == 0
-    # notebook 被跳过 → notebook_summary 为空
-    assert payload["notebooks"]["items"] == []
+    monkeypatch.setattr(manage_tools, "_fetch_conversation_metadata_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
+                        AsyncMock(return_value=([{"title": "No ID Notebook"}], {})))
+    scan = AsyncMock()
+    monkeypatch.setattr(manage_tools, "_scan_notebook_chats", scan)
+    result = _run(_call(_make_mcp(), "gemini_scan_chat_history_sources", include_notebook_chats=True,
+                        include_remy_goals=False, response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"] and result[0].meta["domain_result"]["data"] is None
+    scan.assert_not_awaited()
 
 
-def test_scan_chat_history_sources_notebook_next_offset_non_int_breaks(monkeypatch):
-    """page_payload.next_offset 非 int → break，notebook_summary 只有 1 个 page。"""
-    client = _FakeBatchClient()
+def _notebook_wire(body):
+    from gemini_web_core.infrastructure.rpc_contracts import get_contract
+    rpc = get_contract("notebooks.chats").rpc_id
+    return json.dumps([["wrb.fr", rpc, json.dumps(body), None, None, None]])
+
+
+def _patch_notebook_scan(monkeypatch, client):
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_conversation_metadata_sources",
-        AsyncMock(return_value=[]),
-    )
-    monkeypatch.setattr(
-        manage_tools, "_fetch_native_notebooks",
-        AsyncMock(return_value=([{"id": "n_1", "title": "Math"}], {"source_rpc": "CNgdBe"})),
-    )
-    # has_more=True + next_offset="not_an_int" → break via `not isinstance(new_offset, int)`
-    items = [{"id": "c_1", "title": "Chat 1", "is_pinned": False, "timestamp": 1000}]
-    monkeypatch.setattr(
-        manage_tools, "_fetch_notebook_chats",
-        AsyncMock(return_value=(items, {"has_more": True, "next_offset": "not_an_int"})),
-    )
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_scan_chat_history_sources",
-                        include_notebook_chats=True, include_remy_goals=False,
-                        response_format="json"))
+    monkeypatch.setattr(manage_tools, "_fetch_conversation_metadata_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
+                        AsyncMock(return_value=([{"id": "n_1", "title": "Math"}], {})))
+
+
+def test_scan_chat_history_sources_notebook_invalid_cursor_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[_notebook_wire([None, 123, [["c_1", "Chat 1"]]])])
+    _patch_notebook_scan(monkeypatch, client)
+    result = _run(_call(_make_mcp(), "gemini_scan_chat_history_sources", include_notebook_chats=True,
+                        include_remy_goals=False, response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"] and client.call_count == 1
+
+
+def test_scan_chat_history_sources_notebook_repeated_cursor_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[
+        _notebook_wire([None, "repeat", [["c_1", "Chat 1"]]]),
+        _notebook_wire([None, "repeat", [["c_2", "Chat 2"]]]),
+    ])
+    _patch_notebook_scan(monkeypatch, client)
+    result = _run(_call(_make_mcp(), "gemini_scan_chat_history_sources", include_notebook_chats=True,
+                        include_remy_goals=False, response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"] and client.call_count == 2
+
+
+def test_scan_chat_history_sources_notebook_walks_cursor_once(monkeypatch):
+    client = _FakeBatchClient(responses=[
+        _notebook_wire([None, "next", [["c_1", "Chat 1"]]]),
+        _notebook_wire([None, None, [["c_2", "Chat 2"]]]),
+    ])
+    _patch_notebook_scan(monkeypatch, client)
+    result = _run(_call(_make_mcp(), "gemini_scan_chat_history_sources", include_notebook_chats=True,
+                        include_remy_goals=False, response_format="json"))
     payload = json.loads(result[0].text)
-    # 1 条 item 被收集，但循环因 next_offset 非 int 而 break
-    assert payload["total_count"] == 1
+    assert payload["ok"] and payload["total_count"] == 2 and payload["total_count_is_exact"]
     nb = payload["notebooks"]["items"][0]
-    assert nb["fetched_count"] == 1
-    assert len(nb["pages"]) == 1
-    assert nb["pages"][0]["next_offset"] == "not_an_int"
-
-
-def test_scan_chat_history_sources_notebook_next_offset_le_current_breaks(monkeypatch):
-    """page_payload.next_offset <= current → break。"""
-    client = _FakeBatchClient()
-    _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_conversation_metadata_sources",
-        AsyncMock(return_value=[]),
-    )
-    monkeypatch.setattr(
-        manage_tools, "_fetch_native_notebooks",
-        AsyncMock(return_value=([{"id": "n_1", "title": "Math"}], {"source_rpc": "CNgdBe"})),
-    )
-    # has_more=True + next_offset=0 (== current 0) → break via `new_offset <= next_offset`
-    items = [{"id": "c_1", "title": "Chat 1", "is_pinned": False, "timestamp": 1000}]
-    monkeypatch.setattr(
-        manage_tools, "_fetch_notebook_chats",
-        AsyncMock(return_value=(items, {"has_more": True, "next_offset": 0})),
-    )
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_scan_chat_history_sources",
-                        include_notebook_chats=True, include_remy_goals=False,
-                        response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["total_count"] == 1
-    nb = payload["notebooks"]["items"][0]
-    assert nb["fetched_count"] == 1
-    assert len(nb["pages"]) == 1  # 只 1 页，循环 break
-
-
-def test_scan_chat_history_sources_notebook_next_offset_advances_loop(monkeypatch):
-    """page_payload.next_offset > current → next_offset=new_offset，循环推进。"""
-    client = _FakeBatchClient()
-    _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_conversation_metadata_sources",
-        AsyncMock(return_value=[]),
-    )
-    monkeypatch.setattr(
-        manage_tools, "_fetch_native_notebooks",
-        AsyncMock(return_value=([{"id": "n_1", "title": "Math"}], {"source_rpc": "CNgdBe"})),
-    )
-    item1 = {"id": "c_1", "title": "Chat 1", "is_pinned": False, "timestamp": 1000}
-    item2 = {"id": "c_2", "title": "Chat 2", "is_pinned": False, "timestamp": 2000}
-    # 第一次：has_more=True, next_offset=5 (>0) → 推进；第二次：has_more=False → break
-    monkeypatch.setattr(
-        manage_tools, "_fetch_notebook_chats",
-        AsyncMock(side_effect=[
-            ([item1], {"has_more": True, "next_offset": 5}),
-            ([item2], {"has_more": False, "next_offset": None}),
-        ]),
-    )
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_scan_chat_history_sources",
-                        include_notebook_chats=True, include_remy_goals=False,
-                        response_format="json"))
-    payload = json.loads(result[0].text)
-    # 2 条 item 被收集，循环推进后 break
-    assert payload["total_count"] == 2
-    nb = payload["notebooks"]["items"][0]
-    assert nb["fetched_count"] == 2
-    assert len(nb["pages"]) == 2  # 2 页
-    assert nb["pages"][0]["offset"] == 0
-    assert nb["pages"][1]["offset"] == 5
+    assert nb["fetched_count"] == 2 and nb["coverage_complete"]
+    assert [page["offset"] for page in nb["pages"]] == [0, 1]
+    assert client.call_count == 2
+    assert json.loads(client.captured_payloads[1][0].payload)[1] == "next"
 
 
 # ===========================================================================
@@ -432,7 +377,8 @@ def test_export_chat_top_level_exception_returns_error(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_export_chat", chat_id="c_1"))
     assert "❌ 导出失败" in result[0].text
-    assert "read failed" in result[0].text
+    assert "read failed" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================

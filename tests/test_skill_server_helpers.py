@@ -756,10 +756,11 @@ def test_chat_top_level_exception_returns_error_text(monkeypatch):
 
 
 def test_history_list_returns_no_chats_when_empty(monkeypatch):
-    client = SimpleNamespace()
+    client = SimpleNamespace(list_chats=lambda: [])
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="list"))
-    assert result[0].text == "No chats"
+    assert result[0].text == "No chats in current catalog"
+    assert result[0].meta["domain_result"]["data"]["total_count_is_exact"] is False
 
 
 def test_history_list_renders_chats(monkeypatch):
@@ -857,14 +858,14 @@ def test_history_read_requires_read_chat_capability(monkeypatch):
 
 
 def test_history_read_returns_no_turns_when_empty(monkeypatch):
-    client = SimpleNamespace(read_chat=AsyncMock(return_value=_ns(turns=[])))
+    client = SimpleNamespace(read_chat=AsyncMock(return_value=_ns(cid="c_1", turns=[])))
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="read", chat_id="c_1"))
     assert result[0].text == "No turns"
 
 
 def test_history_read_renders_turns(monkeypatch):
-    chat = _ns(turns=[_ns(role="user", text="hello"), _ns(role="model", text="world")])
+    chat = _ns(cid="c_1", turns=[_ns(role="user", text="hello"), _ns(role="model", text="world")])
     client = SimpleNamespace(read_chat=AsyncMock(return_value=chat))
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="read", chat_id="c_1"))
@@ -876,7 +877,8 @@ def test_history_read_handles_chat_none(monkeypatch):
     client = SimpleNamespace(read_chat=AsyncMock(return_value=None))
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="read", chat_id="c_1"))
-    assert result[0].text == "No turns"
+    assert result[0].text == "Chat not observed: c_1"
+    assert result[0].meta["domain_result"]["meta"]["verification_status"] == "not_observed"
 
 
 def test_history_export_requires_chat_id(monkeypatch):
@@ -937,7 +939,9 @@ def test_history_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
     monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", AsyncMock())
     result = _run(skill_server.history(action="list"))
-    assert result[0].text == "Error: boom"
+    assert "history evidence could not be verified" in result[0].text
+    assert "boom" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ---------------------------------------------------------------------------

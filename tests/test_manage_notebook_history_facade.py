@@ -695,11 +695,11 @@ def test_scan_chat_history_sources_includes_notebook_chats(monkeypatch):
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {"source_rpc": "CNgdBe"})))
     notebook_items = [{"id": "c_nb", "title": "Notebook Chat", "time": ""}]
-    monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
+    monkeypatch.setattr(manage_tools, "_scan_notebook_chats",
                         AsyncMock(return_value=(notebook_items, {
-                            "total_count": 1, "count": 1, "offset": 0, "limit": 100,
-                            "has_more": False, "next_offset": None,
-                            "diagnostic": {"fetched_count": 1, "page_count": 1, "has_remote_more": False},
+                            "fetched_count": 1, "page_count": 1, "has_remote_more": False,
+                            "pages": [{"offset": 0, "count": 1, "has_more": False, "next_offset": None}],
+                            "coverage_complete": True, "stopped_reason": "no_next_page_token",
                         })))
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_scan_chat_history_sources",
@@ -799,4 +799,4 @@ def test_scan_chat_history_sources_top_level_exception(monkeypatch):
     result = _run(_call(mcp, "gemini_scan_chat_history_sources",
                         include_notebook_chats=False, include_remy_goals=False))
     assert "❌ 深度扫描失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "rpc down" not in result[0].text

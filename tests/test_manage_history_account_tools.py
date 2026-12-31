@@ -288,7 +288,7 @@ def test_search_chats_no_match_renders_no_match_line(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_search_chats", query="missing"))
     text = result[0].text
-    assert "未在当前页找到匹配项" in text
+    assert "未在当前已验证范围找到匹配项" in text
     assert "说明: 当前只搜索标题/ID" in text  # 非 scan_turns → footer
 
 
@@ -409,7 +409,8 @@ def test_search_chats_top_level_exception_returns_error(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_search_chats", query="x"))
     assert "❌ 搜索失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "rpc down" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 def test_search_chats_clamps_invalid_limit_offset(monkeypatch):
@@ -417,12 +418,13 @@ def test_search_chats_clamps_invalid_limit_offset(monkeypatch):
     client = _ListChatsClient([_chat("c_1", "Alpha")])
     _patch_seams(monkeypatch, client)
     mcp = _make_mcp()
-    # limit=-5 → clamp 到 1；offset=99999 → clamp 到 len(chats)=1
+    # limit=-5 → 1；offset=99999 → 5000，不伪称回到已取缓存范围。
     result = _run(_call(mcp, "gemini_search_chats",
                         query="alpha", limit=-5, offset=99999, response_format="json"))
     payload = json.loads(result[0].text)
-    assert payload["offset"] == 1  # clamp 到 max(len(items), 0)=1
-    assert payload["limit"] == 1
+    assert payload["offset"] == 5000
+    assert payload["limit"] == 1 and payload["count"] == 0
+    assert payload["next_offset"] is None and not payload["total_count_is_exact"]
 
 
 # ===========================================================================

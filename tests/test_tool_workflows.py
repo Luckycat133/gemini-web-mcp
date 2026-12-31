@@ -1247,6 +1247,7 @@ def test_skill_server_account_and_history_tools(monkeypatch):
 
         async def read_chat(self, chat_id, limit=10):
             return SimpleNamespace(
+                cid=chat_id,
                 turns=[
                     SimpleNamespace(role="user", text="hello"),
                     SimpleNamespace(role="model", text="world"),
@@ -1273,7 +1274,7 @@ def test_skill_server_account_and_history_tools(monkeypatch):
                 body = [None, None, [["notebooks/math", metadata, ["Math notebook summary"]]]]
             elif rpcid == "MaZiqc":
                 body = ([None, None, [["task-1", "Morning brief", True, None, None, [1781794431, 0], None, "Daily", None, 2]]]
-                        if source_path == "/scheduled" else [None, None, []])
+                        if source_path == "/scheduled" else [None, None, [] if "c_1" in deleted else [["c_1", "Chat one"]]])
             elif rpcid == "hNvQHb":
                 assert json.loads(payloads[0].serialize()[1])[:2] == ["c_1", 1]
                 assert "c_1" in deleted
@@ -2150,6 +2151,10 @@ def test_parsed_web_surface_tools_return_structured_data(monkeypatch):
                         entry[13] = [2]
                         entries.append(entry)
                     body = [None, None, entries]
+                elif request_payload[1] is not None:
+                    # The second page is an observed terminal page rather
+                    # than an impossible endlessly repeating cursor.
+                    body = [None, None, []]
                 else:
                     body = [
                         None,

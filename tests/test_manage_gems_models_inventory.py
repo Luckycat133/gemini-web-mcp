@@ -494,7 +494,8 @@ def test_read_chat_history_none(monkeypatch):
     _patch_seams(monkeypatch, client)
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_read_chat", chat_id="chat_42"))
-    assert result[0].text == "未找到聊天: chat_42"
+    assert result[0].text == "未找到聊天: chat_42（未验证远端不存在）"
+    assert result[0].meta["domain_result"]["meta"]["verification_status"] == "not_observed"
 
 
 def test_read_chat_top_level_exception(monkeypatch):
@@ -533,7 +534,8 @@ def test_export_chat_history_none(monkeypatch):
     # read_chat_turns 内部调用 client.read_chat → 返回 None
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_export_chat", chat_id="chat_99"))
-    assert result[0].text == "未找到聊天: chat_99"
+    assert result[0].text == "未找到聊天: chat_99（未验证远端不存在）"
+    assert result[0].meta["domain_result"]["meta"]["verification_status"] == "not_observed"
 
 
 def test_export_chat_metadata_warning(monkeypatch):
