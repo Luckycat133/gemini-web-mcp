@@ -914,6 +914,8 @@ def test_notebook_chat_classifies_only_exact_completed_refusal(store, monkeypatc
 def test_notebook_chat_answer_changed_during_cleanup_stays_chat_and_protected(store):
     record = _notebook_record(store, state="completed")
     artifact = task_jobs.save_task_result(store, record, "Saved Notebook answer.")
+    assert store.checkpoint_task_result_state(record.operation_id, terminal_state="completed")
+    record = store.get(record.operation_id)
 
     async def initialize():
         Path(artifact.local_path).write_text("Modified Notebook answer.")
@@ -1608,6 +1610,106 @@ def test_task_missing_file_evidence_never_releases_cleanup(store, monkeypatch):
     finalize.assert_not_awaited()
 
 
+@pytest.mark.parametrize("notebook_chat", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("restart_probe", ["direct", "status", "unavailable"])
+def test_interrupted_terminal_checkpoint_is_recovered_before_cached_cleanup(
+        store, monkeypatch, notebook_chat, failed, restart_probe):
+    from src.domain import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+    from src.services.operations import OperationService
+
+    record = _notebook_record(store, state="running") if notebook_chat else _read_record(store, state="partial")
+    answer = ("I encountered an error doing what you asked. Could you try again?"
+              if failed and notebook_chat else "synthetic terminal answer")
+    metadata = AsyncMock(return_value=_metadata(4 if failed else 3))
+    turn = AsyncMock(return_value={"completed": True, "text": answer})
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", metadata)
+    monkeypatch.setattr(task_jobs, "fetch_workflow_turn", turn)
+    cards = AsyncMock(return_value=(object(),))
+    monkeypatch.setattr(task_jobs, "fetch_task_file_cards", cards)
+
+    async def save(_client, _card, *, output_dir, **_kwargs):
+        path = output_dir / "task-file-test.csv"
+        path.write_bytes(b"a,b\n")
+        return Artifact(id="artifact_test", kind=ArtifactKind.FILE, state=ArtifactState.LOCAL,
+            local_path=str(path), mime_type="text/csv", size_bytes=4,
+            verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
+                details={"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
+
+    saver = AsyncMock(side_effect=save)
+    monkeypatch.setattr(task_jobs, "save_task_file", saver)
+    client = TaskClient(raise_on_generate=True)
+    client.client = object()
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED))
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupt(*args, **kwargs):
+        raise Interrupted
+
+    # Stop after the report / file transaction, before the independent
+    # terminal-state write. The real SQLite ledger and artifact files survive.
+    with monkeypatch.context() as crash:
+        crash.setattr(store, "checkpoint_task_result_state", interrupt)
+        service = OperationService(store, lambda: client, AsyncMock(), finalize)
+        with pytest.raises(Interrupted):
+            asyncio.run(service.get_result(record.operation_id))
+
+    reopened = OperationStore(store.path)
+    interrupted = reopened.get(record.operation_id)
+    assert interrupted.state == record.state and interrupted.cleanup_protected
+    assert interrupted.verification_status != "task_artifact_verified"
+    assert len(reopened.get_media_artifacts(record.operation_id)) == (1 if notebook_chat else 2)
+    finalize.assert_not_awaited()
+    if not notebook_chat:
+        assert reopened.task_files_committed(record.operation_id)
+
+    service = OperationService(reopened, lambda: client, AsyncMock(), finalize)
+    if restart_probe == "status":
+        # Metadata-only reads cannot turn a lost checkpoint into a verified
+        # terminal result or fetch answer content / release protection.
+        status = asyncio.run(service.get_status(record.operation_id))
+        assert status.data.verification_status != "task_artifact_verified"
+        assert status.data.task_response is None and status.data.answer is None
+        turn.assert_awaited_once()
+        finalize.assert_not_awaited()
+    elif restart_probe == "unavailable":
+        # The committed result files alone cannot prove the terminal state
+        # when the exact upstream reply/goal is temporarily unobservable.
+        metadata.return_value = turn.return_value = None
+        unknown = asyncio.run(service.get_result(record.operation_id))
+        assert unknown.data.state is OperationState.PARTIAL
+        assert unknown.data.verification_status != "task_artifact_verified"
+        assert reopened.get(record.operation_id).cleanup_protected
+        finalize.assert_not_awaited()
+        metadata.return_value = _metadata(4 if failed else 3)
+        turn.return_value = {"completed": True, "text": answer}
+
+    recovered = asyncio.run(service.get_result(record.operation_id))
+    expected_state = OperationState.FAILED if failed else OperationState.COMPLETED
+    assert recovered.data.state is expected_state and recovered.ok is not failed
+    assert recovered.error_code == ("UPSTREAM_REJECTED" if failed else None)
+    assert (recovered.data.answer if notebook_chat else recovered.data.task_response) == answer
+    assert recovered.data.artifacts[0].local_path == next(
+        item["local_path"] for item in reopened.get_media_artifacts(record.operation_id) if item["kind"] == "report")
+    saved = reopened.get(record.operation_id)
+    assert saved.state == expected_state.value and not saved.cleanup_protected
+    assert saved.verification_status == "task_artifact_verified"
+    finalize.assert_awaited_once()
+    assert turn.await_count == 2 + int(notebook_chat and restart_probe == "unavailable")
+    assert cards.await_count == saver.await_count == (0 if notebook_chat else 1)
+    assert not client.calls
+
+    # Once the terminal write and cleanup have finished, no remote evidence
+    # or artifact download is necessary on later reads.
+    offline = AsyncMock(side_effect=AssertionError("terminal cache should stay local"))
+    cached = asyncio.run(OperationService(OperationStore(store.path), lambda: None, offline).get_result(record.operation_id))
+    assert cached.data.state is expected_state and cached.ok is not failed
+    assert [artifact.id for artifact in cached.data.artifacts] == [artifact.id for artifact in recovered.data.artifacts]
+    offline.assert_not_awaited()
+
+
 def test_legacy_deleted_task_still_returns_saved_answer_without_claiming_files(store):
     from src.services.task_result_storage import save_task_result
     record = _read_record(store)
@@ -1677,6 +1779,7 @@ def test_cached_file_disappearing_during_initializer_cannot_release_cleanup(stor
         verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
             details={'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}))
     store.commit_task_files(record.operation_id, response_id='r_one', candidate_id='rc_id', artifacts=(artifact,))
+    assert store.checkpoint_task_result_state(record.operation_id, terminal_state="completed")
     async def initialize():
         path.unlink()
     finalize = AsyncMock()

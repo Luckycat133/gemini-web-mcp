@@ -680,7 +680,17 @@ async def read_task_operation(
         return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED,
                                     f"The saved {workflow} result was removed or changed.",
                                     verification_status="task_artifact_verification_failed")
-    if saved_artifact is not None and (notebook_chat or store.task_files_committed(operation_id)):
+    # Publishing a report (and its file manifest) and recording the observed
+    # terminal outcome are separate transactions. If the reader was interrupted
+    # between them, recovering the local bytes alone cannot distinguish a
+    # completed Task from a failed one. Re-observe the exact terminal reply
+    # before taking the cache-only path or releasing cleanup.
+    terminal_checkpoint_saved = (
+        getattr(record, "verification_status", None) == "task_artifact_verified"
+        or not getattr(record, "cleanup_protected", False)
+    )
+    if (saved_artifact is not None and terminal_checkpoint_saved
+            and (notebook_chat or store.task_files_committed(operation_id))):
         artifact, preview = saved_artifact
         try:
             file_artifacts = () if notebook_chat else load_task_files(store, record)
@@ -929,19 +939,24 @@ async def read_task_operation(
                     raise ValueError('Task result identity unavailable')
                 if not answer_artifact.local_path:
                     raise ValueError('Task answer location unavailable')
-                cards = await fetch_task_file_cards(client, upstream_chat_id, rid, rcid)
-                if not operation_account_matches(record):
-                    return _task_account_mismatch()
-                downloaded = []
-                for card in cards:
-                    downloaded.append(await save_task_file(
-                        client.client, card, output_dir=Path(answer_artifact.local_path).parent,
-                        chat_id=upstream_chat_id, rid=rid, rcid=rcid,
-                        account_matches=lambda: operation_account_matches(record)))
+                if store.task_files_committed(operation_id):
+                    # A previous reader may have committed the complete file
+                    # set just before its terminal-state checkpoint was lost.
+                    file_artifacts = load_task_files(store, record)
+                else:
+                    cards = await fetch_task_file_cards(client, upstream_chat_id, rid, rcid)
                     if not operation_account_matches(record):
                         return _task_account_mismatch()
-                file_artifacts = tuple(downloaded)
-                store.commit_task_files(operation_id, response_id=rid, candidate_id=rcid, artifacts=file_artifacts)
+                    downloaded = []
+                    for card in cards:
+                        downloaded.append(await save_task_file(
+                            client.client, card, output_dir=Path(answer_artifact.local_path).parent,
+                            chat_id=upstream_chat_id, rid=rid, rcid=rcid,
+                            account_matches=lambda: operation_account_matches(record)))
+                        if not operation_account_matches(record):
+                            return _task_account_mismatch()
+                    file_artifacts = tuple(downloaded)
+                    store.commit_task_files(operation_id, response_id=rid, candidate_id=rcid, artifacts=file_artifacts)
             if not store.checkpoint_task_result_state(
                     operation_id, terminal_state='failed' if state == OperationState.FAILED else 'completed'):
                 return _task_account_mismatch()
