@@ -15,7 +15,8 @@ from src.services import media_jobs
 
 
 @pytest.fixture(autouse=True)
-def _synthetic_account(monkeypatch):
+def _synthetic_account(tmp_path, monkeypatch):
+    monkeypatch.setattr(Store, 'path', tmp_path / 'synthetic-operations.sqlite', raising=False)
     monkeypatch.setenv("GEMINI_PSID", "synthetic-offline-test-account")
 
 
@@ -33,7 +34,15 @@ class Store:
 
     def save_media_artifacts(self, operation_id, artifacts, **kwargs):
         self.events.append(("saved", artifacts))
+        self.saved = tuple({
+            "artifact_id": item.id, "kind": item.kind.value, "mime_type": item.mime_type,
+            "local_path": item.local_path, "size_bytes": item.size_bytes,
+            "sha256": item.verification.details["sha256"],
+        } for item in artifacts)
         return self.owner
+
+    def get_media_artifacts(self, operation_id):
+        return getattr(self, "saved", ())
 
     def release_media_cleanup(self, operation_id, **kwargs):
         self.events.append(("release", operation_id))
@@ -77,15 +86,24 @@ def test_recover_none_and_wrong_turn_keep_guard(monkeypatch):
         client.read_chat.assert_awaited_once()
 
 
-def test_recover_saves_local_metadata_before_releasing_guard(monkeypatch):
+def test_recover_saves_local_metadata_before_releasing_guard(monkeypatch, tmp_path):
+    import hashlib
+    from src.domain import ArtifactVerification, ArtifactVerificationStatus
+    path = tmp_path / "image.png"
+    path.write_bytes(_SYNTHETIC_PNG)
     history = SimpleNamespace(turns=[SimpleNamespace(role="model", model_output=_response())])
     _prepare(monkeypatch, history)
     artifact = Artifact(id="id", kind=ArtifactKind.IMAGE, state=ArtifactState.LOCAL,
-                        uri="https://example.invalid/signed", title="response content", local_path="/tmp/image.png")
+                        uri="https://example.invalid/signed", title="response content", local_path=str(path),
+                        mime_type="image/png", size_bytes=path.stat().st_size,
+                        verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
+                            details={"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
     monkeypatch.setattr(media_jobs, "_save_generated_media", AsyncMock(
         return_value=SimpleNamespace(artifacts=(artifact,), failures=())))
     store = Store()
-    asyncio.run(media_jobs.recover_media_job(_record(), store=store, worker_token="worker"))
+    record = _record()
+    record.output_dir = str(tmp_path)
+    asyncio.run(media_jobs.recover_media_job(record, store=store, worker_token="worker"))
     assert [event[0] for event in store.events] == ["saved", "release", "cleanup", "finish"]
     assert store.events[0][1][0].uri is None
     assert store.events[0][1][0].title is None

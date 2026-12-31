@@ -43,7 +43,7 @@ def _snapshot_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
 def verify_task_file_bytes(path: Path, expected_size: int, expected_digest: str, *, prefix_bytes: int = 0) -> bytes:
     """Rehash one regular file descriptor and reject aliases / changes during readback."""
     before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or expected_size <= 0 or before.st_size != expected_size:
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or expected_size <= 0 or before.st_size != expected_size:
         raise TaskResultUnavailable("Task artifact is not the expected nonempty regular file.")
     checksum = hashlib.sha256()
     prefix = bytearray()
@@ -51,7 +51,8 @@ def verify_task_file_bytes(path: Path, expected_size: int, expected_digest: str,
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode) or _snapshot_identity(opened) != _snapshot_identity(before):
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or _snapshot_identity(opened) != _snapshot_identity(before)):
             raise TaskResultUnavailable("Task artifact changed while opening.")
         while chunk := stream.read(128 * 1024):
             size += len(chunk)
@@ -62,7 +63,7 @@ def verify_task_file_bytes(path: Path, expected_size: int, expected_digest: str,
                 prefix.extend(chunk[:prefix_bytes - len(prefix)])
         after_read = os.fstat(stream.fileno())
     after = path.lstat()
-    if (not stat.S_ISREG(after.st_mode) or
+    if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1 or after_read.st_nlink != 1 or
             _snapshot_identity(before) != _snapshot_identity(after_read) or
             _snapshot_identity(before) != _snapshot_identity(after) or
             size != expected_size or checksum.hexdigest() != expected_digest):
@@ -185,6 +186,10 @@ def save_task_result(store: Any, record: Any, text: str) -> Artifact:
             # An interrupted writer may already have published the same bytes.
             # Never replace a conflicting or aliased destination.
             pass
+        # The publication link now owns the durable bytes. Remove our
+        # temporary name before enforcing the unaliased readback invariant.
+        temporary.unlink(missing_ok=True)
+        temporary = None
         if _destination(store, record) != path:
             raise TaskResultUnavailable("The Task output destination changed.")
         verify_task_file_bytes(path, len(encoded), digest)

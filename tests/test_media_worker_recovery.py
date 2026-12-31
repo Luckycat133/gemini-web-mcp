@@ -188,3 +188,21 @@ def test_inner_recovery_cleanup_reconciliation_also_skips_final_network_drain(ob
     initialize.assert_not_awaited()
     generate.assert_not_awaited()
     drain.assert_not_awaited()
+
+
+def test_persistent_media_checkpoint_conflict_pauses_original_handle(observer, monkeypatch):
+    store, clock, drain, generate = observer
+    assert store.finish_worker("op_media", worker_token="observer", state="partial",
+        phase="media_artifact_checkpoint_unverified", verification_status="not_observed",
+        error_code="ARTIFACT_SAVE_FAILED")
+    recover = AsyncMock()
+    monkeypatch.setattr(media_jobs, "recover_media_job", recover)
+    _resume(store, observation_seconds=1000)
+    record = store.get("op_media")
+    assert recover.await_count == operation_worker._MAX_STATIC_FAILURE_POLLS
+    assert record.state == "partial" and record.phase == "media_readback_paused"
+    assert record.cleanup_protected and record.worker_token is None
+    generate.assert_not_awaited()
+    # Unrelated due-cleanup maintenance still runs once; the original
+    # operation is protected and must not be released by recovery.
+    drain.assert_awaited_once()

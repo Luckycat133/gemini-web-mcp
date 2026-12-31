@@ -47,6 +47,12 @@ def _save_audio(store, operation_id, token, request):
 def surface(request, monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-native-inline")
     monkeypatch.setenv("GEMINI_WEB_MEDIA_TRANSPORT", "native")
+    # Compact MCP's real lifespan invokes the core cleanup drainer, which
+    # probes the local gateway even with no due chats. Keep the lifespan and
+    # handler behavior here, but use a fully synthetic maintenance boundary.
+    from gemini_web_core import client_wrapper
+    monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "false")
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
     if request.param == "primary":
         adapter = media
         server = MCPServer("protected native media")

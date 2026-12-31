@@ -18,7 +18,7 @@ from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, Op
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from .media_cleanup import has_verified_owned_cleanup
-from .media_storage import read_verified_media_artifacts
+from .media_storage import media_artifact_signature, read_verified_media_artifacts
 from .research_result_storage import (
     RESEARCH_OPERATIONS, RESEARCH_REPORT_PREVIEW_CHARS, ResearchResultUnavailable, load_research_result, save_research_result,
 )
@@ -154,6 +154,18 @@ class OperationService:
                                 pass
                         if not operation_account_matches(record):
                             return _account_mismatch()
+                        if on_progress is not None and record.media_type and data is not None and data.artifacts:
+                            try:
+                                current = self.store.get(record.operation_id)
+                                if current is None or not operation_account_matches(current):
+                                    return _account_mismatch()
+                                refreshed = read_verified_media_artifacts(self.store, current)
+                                if media_artifact_signature(refreshed) != media_artifact_signature(data.artifacts):
+                                    raise ValueError("saved media changed during progress callback")
+                            except (OSError, ValueError, TypeError, KeyError):
+                                return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
+                                    "A saved media artifact is missing or no longer matches its verification.",
+                                    verification_status="local_artifact_unavailable")
                         return result
             if not operation_account_matches(record):
                 return _account_mismatch()
@@ -308,19 +320,26 @@ class OperationService:
     async def _read_media(self, record: OperationRecord, *, include_artifacts: bool) -> DomainResult[OperationReadData]:
         from .background import resume_media_worker, worker_active
 
-        upstream_id = record.upstream_chat_id
-        active = worker_active(record, now=self.store.clock())
-        try:
-            artifacts = read_verified_media_artifacts(self.store, record, include_duration=False)
-            if record.state == "completed" and not artifacts:
-                raise ValueError("completed operation has no saved artifacts")
-        except (OSError, ValueError):
+        def unavailable() -> DomainResult[OperationReadData]:
             if not operation_account_matches(record):
                 return _account_mismatch()
             return DomainResult.failure(
                 DomainErrorCode.CAPABILITY_UNAVAILABLE, "A saved media artifact is missing or no longer matches its verification.",
                 verification_status="local_artifact_unavailable",
             )
+
+        def verified() -> tuple:
+            values = read_verified_media_artifacts(self.store, record, include_duration=False)
+            if record.state == "completed" and not values:
+                raise ValueError("completed operation has no saved artifacts")
+            return values
+
+        upstream_id = record.upstream_chat_id
+        active = worker_active(record, now=self.store.clock())
+        try:
+            artifacts = verified()
+        except (OSError, ValueError, TypeError, KeyError):
+            return unavailable()
         if not operation_account_matches(record):
             return _account_mismatch()
         if upstream_id and not active and (
@@ -330,41 +349,80 @@ class OperationService:
             await resume_media_worker(self.store, record)
             if not operation_account_matches(record):
                 return _account_mismatch()
-            record = self.store.get(record.operation_id) or record
-            if not operation_account_matches(record):
+            current = self.store.get(record.operation_id)
+            if current is None or not operation_account_matches(current):
                 return _account_mismatch()
+            record = current
+            upstream_id = record.upstream_chat_id
             active = worker_active(record, now=self.store.clock())
+            try:
+                artifacts = verified()
+            except (OSError, ValueError, TypeError, KeyError):
+                return unavailable()
+        saved_signature = media_artifact_signature(artifacts)
+
+        def verified_same() -> tuple:
+            current_artifacts = verified()
+            if media_artifact_signature(current_artifacts) != saved_signature:
+                raise ValueError("saved media manifest changed")
+            return current_artifacts
+
+        if include_artifacts and artifacts and record.state == "completed":
+            try:
+                from .media_checkpoint import read_pending_media_checkpoint, verify_media_checkpoint_ledger
+                pending = read_pending_media_checkpoint(self.store, record)
+                if pending is not None:
+                    verify_media_checkpoint_ledger(self.store, record, pending, remove=True)
+            except (OSError, ValueError, TypeError, KeyError):
+                return unavailable()
         cleanup_state = (CleanupState.RETAINED if record.retain_chat else
                          CleanupState(record.cleanup_state) if record.cleanup_state in {s.value for s in CleanupState}
                          else CleanupState.PENDING if upstream_id else CleanupState.NOT_APPLICABLE)
         cleanup = CleanupObservation(state=cleanup_state, upstream_chat_id=record.upstream_chat_id)
         warnings: tuple[DomainWarning, ...] = ()
-        if (include_artifacts and artifacts and not record.retain_chat
+        if (include_artifacts and artifacts and record.state == "completed" and not record.retain_chat
                 and cleanup_state not in {CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED}
                 and (record.cleanup_protected or record.cleanup_state == "not_scheduled")
                 and self.finalize_chat_cleanup is not None):
-            # Verified local metadata makes result reads repeatable even after deletion.
             if not operation_account_matches(record):
                 return _account_mismatch()
-            released = self.store.release_completed_media_cleanup(record.operation_id)
-            if not operation_account_matches(record):
-                return _account_mismatch()
+            try:
+                # Revalidate the complete local manifest immediately before
+                # releasing the original upstream copy.
+                artifacts = verified_same()
+                released = self.store.release_completed_media_cleanup(record.operation_id)
+                if not operation_account_matches(record):
+                    return _account_mismatch()
+                if released:
+                    artifacts = verified_same()
+            except (OSError, ValueError, TypeError, KeyError):
+                return unavailable()
             if released:
                 try:
-                    cleanup = await self.finalize_chat_cleanup(
+                    observed_cleanup = await self.finalize_chat_cleanup(
                         record.upstream_chat_id, retain_chat=False, delete_after_seconds=record.delete_after_seconds,
                         source=record.operation, expected_account=record.account_key,
                     )
                     if not operation_account_matches(record):
                         return _account_mismatch()
+                    if observed_cleanup.upstream_chat_id not in (None, record.upstream_chat_id):
+                        raise ValueError("cleanup belongs to another media operation")
+                    cleanup = observed_cleanup
                     self.store.update_cleanup(record.operation_id, cleanup.state.value)
                 except Exception:
                     if not operation_account_matches(record):
                         return _account_mismatch()
                     warnings = (DomainWarning(code="cleanup_unverified", message="Media cleanup remains pending."),)
+                # The finalizer awaits remote evidence; a user may meanwhile
+                # have moved or replaced files. Persist truthful cleanup, but
+                # never return stale artifact locators.
+                try:
+                    artifacts = verified_same()
+                except (OSError, ValueError, TypeError, KeyError):
+                    return unavailable()
         if not operation_account_matches(record):
             return _account_mismatch()
-        state = OperationState.COMPLETED if artifacts else OperationState(record.state)
+        state = OperationState(record.state)
         if not artifacts and not active and not upstream_id and state not in {OperationState.FAILED, OperationState.UNAVAILABLE}:
             state = OperationState.PARTIAL
         observable = upstream_id and cleanup.state not in {CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED}

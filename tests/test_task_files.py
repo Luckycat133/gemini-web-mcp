@@ -14,11 +14,11 @@ from gemini_web_core.infrastructure.task_files import parse_task_files
 from src.services.task_file_artifacts import save_task_file
 
 
-def streaming_client(*, chunks, content_type="text/csv", status=200):
+def streaming_client(*, chunks, content_type="text/csv", status=200, extra_headers=None):
     async def contents():
         for chunk in chunks:
             yield chunk
-    response = SimpleNamespace(status_code=status, headers={"content-type": content_type}, aiter_content=contents)
+    response = SimpleNamespace(status_code=status, headers={"content-type": content_type, **(extra_headers or {})}, aiter_content=contents)
     @asynccontextmanager
     async def stream(*args, **kwargs):
         assert args[0] == "GET" and kwargs["allow_redirects"] is False
@@ -145,3 +145,47 @@ def test_task_file_cannot_be_published_through_a_directory_alias(tmp_path: Path)
         asyncio.run(save_task_file(streaming_client(chunks=[b"new bytes"]), item,
             output_dir=alias, chat_id="c_one", rid="r_one", rcid="rc_one"))
     assert not list(foreign.iterdir())
+
+
+@pytest.mark.parametrize("declared", ["100", "3", "-1", "invalid"])
+def test_task_download_cannot_publish_truncated_or_invalid_content_length(tmp_path, declared):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    client = streaming_client(chunks=[b"short"], extra_headers={"content-length": declared})
+    with pytest.raises(ValueError, match="length"):
+        asyncio.run(save_task_file(client, item, output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_task_download_does_not_confuse_encoded_length_with_decoded_bytes(tmp_path):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    client = streaming_client(chunks=[b"decoded"], extra_headers={"content-length": "30", "content-encoding": "gzip"})
+    result = asyncio.run(save_task_file(client, item, output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert Path(result.local_path).read_bytes() == b"decoded"
+
+
+def test_task_file_rejects_same_bytes_in_a_foreign_hardlink(tmp_path):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    identity = hashlib.sha256(b"c_one\0r_one\0rc_one\0id").hexdigest()[:24]
+    foreign = tmp_path / "foreign.csv"
+    foreign.write_bytes(b"same bytes")
+    target = tmp_path / f"task-file-{identity}.csv"
+    os.link(foreign, target)
+    with pytest.raises(ValueError, match="readback"):
+        asyncio.run(save_task_file(streaming_client(chunks=[b"same bytes"]), item,
+            output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert foreign.read_bytes() == b"same bytes" and target.stat().st_nlink == 2
+
+
+def test_task_attachment_account_switch_after_directory_sync_returns_no_locator(tmp_path, monkeypatch):
+    from src.services import task_file_artifacts
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    state = {"same": True}
+    original = task_file_artifacts.sync_task_directory
+    def switch(path):
+        original(path)
+        state["same"] = False
+    monkeypatch.setattr(task_file_artifacts, "sync_task_directory", switch)
+    with pytest.raises(ValueError, match="account changed"):
+        asyncio.run(save_task_file(streaming_client(chunks=[b"verified"]), item,
+            output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one",
+            account_matches=lambda: state["same"]))

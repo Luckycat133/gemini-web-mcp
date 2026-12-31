@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import tempfile
 from collections.abc import Callable
@@ -52,6 +53,20 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
             content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if content_type and content_type not in {item.mime_type.lower(), "application/octet-stream"}:
                 raise ValueError("Task file content type differs from card")
+            # For identity (uncompressed) responses the HTTP length is
+            # independent evidence against a silently truncated download.
+            # Encoded responses expose decoded chunks, so their wire length
+            # is not a statement about the saved byte count.
+            declared = response.headers.get("content-length")
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            expected_size = None
+            if declared is not None:
+                if not isinstance(declared, str) or not re.fullmatch(r"[0-9]{1,12}", declared.strip()):
+                    raise ValueError("Invalid Task file content length")
+                if not encoding or encoding == "identity":
+                    expected_size = int(declared)
+                    if expected_size > MAX_TASK_FILE_BYTES:
+                        raise ValueError("Task file content length exceeds the download limit")
             size = 0
             hasher = hashlib.sha256()
             verify_directory()
@@ -66,10 +81,14 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
                     size += len(chunk)
                     if size > MAX_TASK_FILE_BYTES:
                         raise ValueError("Task file exceeds the download limit")
+                    if expected_size is not None and size > expected_size:
+                        raise ValueError("Task file content length differs from download")
                     hasher.update(chunk)
                     stream.write(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if expected_size is not None and size != expected_size:
+                raise ValueError("Task file content length differs from download")
             if not size:
                 raise ValueError("Task file is empty")
             digest = hasher.hexdigest()
@@ -89,8 +108,12 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
     try:
         verify_task_file_bytes(path, size, digest)
         sync_task_directory(directory)
+        verify_directory()
+        verify_task_file_bytes(path, size, digest)
     except TaskResultUnavailable as error:
         raise ValueError("Task file readback failed") from error
+    if not account_matches():
+        raise ValueError("Task account changed")
     return Artifact(id=f"artifact_{identity}", kind=ArtifactKind.FILE, state=ArtifactState.LOCAL,
                     title=item.name, local_path=str(path), mime_type=item.mime_type, size_bytes=size,
                     source_chat_id=chat_id, verification=ArtifactVerification(

@@ -21,6 +21,7 @@ _MEDIA_RATE_LIMIT_MAX_BACKOFF_SECONDS = 30 * 60
 _STATIC_FAILURE_PHASES = frozenset({
     "media_readback_error",
     "media_identity_unverified",
+    "media_artifact_checkpoint_unverified",
 })
 _MAX_STATIC_FAILURE_POLLS = 3
 _MAX_MEDIA_ARTIFACT_POLLS = {

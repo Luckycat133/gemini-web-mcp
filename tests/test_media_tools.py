@@ -48,6 +48,14 @@ class _FakeMedia:
 
     async def save(self, **kwargs):
         self.captured_save_kwargs = dict(kwargs)
+        stream = kwargs.get("download_type")
+        source = self._save_return.get(stream) if stream and isinstance(self._save_return, dict) else None
+        if source is not None and Path(source).is_file():
+            # The real SDK writes into the provided destination. A fixture
+            # file is input data, not a pre-existing output to credit.
+            destination = Path(kwargs["path"]) / kwargs["filename"]
+            destination.write_bytes(Path(source).read_bytes())
+            return {stream: str(destination)}
         return self._save_return
 
 
@@ -834,7 +842,9 @@ def test_generate_media_music_recovers_media_when_response_media_empty(monkeypat
     result = asyncio.run(run())
     text = result[0].text
     assert "Saved files:" in text
-    assert f"audio: {recovered_path}" in text
+    saved = tmp_path / "rec.mp3"
+    assert f"audio: {saved}" in text
+    assert saved.read_bytes() == recovered_path.read_bytes()
 
 
 def test_generate_media_verifies_saved_file_metadata(monkeypatch, tmp_path):
@@ -850,14 +860,16 @@ def test_generate_media_verifies_saved_file_metadata(monkeypatch, tmp_path):
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_generate_media", prompt="x", media_type="music")
+        return await _call_tool(mcp, "gemini_generate_media", prompt="x", media_type="music",
+                                output_dir=str(tmp_path), filename="verified.mp3")
 
     result = asyncio.run(run())
     domain = result[0].meta["domain_result"]
     artifact = domain["data"]["artifacts"][0]
     assert domain["data"]["state"] == "local"
     assert domain["meta"]["verification_status"] == "artifact_saved_and_verified"
-    assert artifact["local_path"] == str(saved_path.resolve())
+    assert artifact["local_path"] == str(tmp_path / "verified.mp3")
+    assert Path(artifact["local_path"]).read_bytes() == saved_path.read_bytes()
     assert artifact["uri"] == "https://cdn.example.test/saved.mp3"
     assert artifact["size_bytes"] == saved_path.stat().st_size
     assert artifact["mime_type"] == "audio/mpeg"
@@ -973,9 +985,12 @@ def test_multiple_images_insert_index_before_requested_extension(monkeypatch, tm
             filename="double.png",
         )
 
-    asyncio.run(run())
+    result = asyncio.run(run())
     assert (tmp_path / "double_1.png").is_file()
     assert (tmp_path / "double_2.png").is_file()
+    artifacts = result[0].meta["domain_result"]["data"]["artifacts"]
+    local = [item for item in artifacts if item["state"] == "local"]
+    assert len(local) == 2 and len({item["id"] for item in local}) == 2
 
 
 def test_generate_music_keeps_audio_and_video_artifacts_distinct(monkeypatch, tmp_path):
@@ -994,7 +1009,8 @@ def test_generate_music_keeps_audio_and_video_artifacts_distinct(monkeypatch, tm
     mcp = _make_mcp()
 
     async def run():
-        return await _call_tool(mcp, "gemini_generate_media", prompt="x", media_type="music")
+        return await _call_tool(mcp, "gemini_generate_media", prompt="x", media_type="music",
+                                output_dir=str(tmp_path / "delivery"), filename="song")
 
     result = asyncio.run(run())
     artifacts = result[0].meta["domain_result"]["data"]["artifacts"]
@@ -1006,6 +1022,8 @@ def test_generate_music_keeps_audio_and_video_artifacts_distinct(monkeypatch, tm
     }
     assert len({artifact["id"] for artifact in artifacts}) == 2
     assert all(artifact["state"] == "local" for artifact in artifacts)
+    assert (tmp_path / "delivery" / "song.mp3").read_bytes() == audio_path.read_bytes()
+    assert (tmp_path / "delivery" / "song.mp4").read_bytes() == video_path.read_bytes()
 
 
 def test_music_downloads_streams_separately_without_overwrite_and_ignores_thumbnails(monkeypatch, tmp_path):

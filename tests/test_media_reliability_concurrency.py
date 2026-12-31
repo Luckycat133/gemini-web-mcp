@@ -9,11 +9,12 @@ Covers:
 """
 
 import asyncio
+import hashlib
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from src.domain import ArtifactKind, ArtifactState, CleanupState
+from src.domain import ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus, CleanupState
 from gemini_web_core.domain.artifacts import Artifact
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.infrastructure.operation_store import OperationStore
@@ -36,11 +37,15 @@ def _image_record(store, operation_id="op_image", worker_token="worker"):
 
 
 def _local_image_artifact(tmp_path, artifact_id="art_1"):
-    path = str(tmp_path / f"{artifact_id}.png")
+    from PIL import Image
+    path = tmp_path / f"{artifact_id}.png"
+    Image.new("RGB", (2, 2), "blue").save(path)
     return Artifact(
         id=artifact_id, kind=ArtifactKind.IMAGE, state=ArtifactState.LOCAL,
-        uri="https://example.test/remote.png", title=None, local_path=path,
-        mime_type="image/png", size_bytes=1,
+        uri="https://example.test/remote.png", title=None, local_path=str(path),
+        mime_type="image/png", size_bytes=path.stat().st_size,
+        verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
+            details={"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}),
     )
 
 
@@ -124,11 +129,9 @@ def _setup_save_response(tmp_path, monkeypatch, checkpointed=True):
         artifacts=(_local_image_artifact(tmp_path),), failures=(),
     )
     monkeypatch.setattr(media_jobs, "_save_generated_media", AsyncMock(return_value=saved))
-    monkeypatch.setattr(store, "save_media_artifacts", lambda *a, **k: True)
-    monkeypatch.setattr(store, "release_media_cleanup", lambda *a, **k: True)
     monkeypatch.setattr(
         client_wrapper, "finalize_remote_chat_cleanup_from_response",
-        AsyncMock(return_value=SimpleNamespace(state=CleanupState.COMPLETED, upstream_chat_id="c")),
+        AsyncMock(return_value=SimpleNamespace(state=CleanupState.COMPLETED, upstream_chat_id="c_checkpointed")),
     )
     return store, record, phases
 

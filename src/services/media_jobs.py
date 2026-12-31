@@ -34,6 +34,8 @@ from .media_generation import (
 )
 from .media_inputs import MediaSourceUnavailable, source_image_upload
 from .media_cleanup import reconcile_owned_media_cleanup
+from .media_checkpoint import (checkpoint_artifacts, read_pending_media_checkpoint,
+                               verify_media_checkpoint_ledger, write_pending_media_checkpoint)
 from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
 from gemini_web_core.services.model_policy import model_selection_from_response
 from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
@@ -246,12 +248,14 @@ async def _finish_media_rejection(
         return
     if not operation_account_matches(record) or not store.release_failed_media_cleanup(record.operation_id, worker_token=token):
         return
+    if not operation_account_matches(record) or not store.is_worker_owner(record.operation_id, token):
+        return
     from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
 
     try:
         cleanup = await finalize_remote_chat_cleanup_from_response(
             response, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
-            source=f"{record.operation}:rejected", client=client,
+            source=f"{record.operation}:rejected", client=client, expected_account=record.account_key,
         )
         if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
             store.update_cleanup(record.operation_id, cleanup.state.value)
@@ -267,8 +271,19 @@ async def _save_response(
     client: Any, response: Any, record: Any, *, store: Any, token: str,
     readback_timeout: float = MEDIA_READBACK_TIMEOUT_SECONDS,
 ) -> None:
-    if not operation_account_matches(record):
+    if not operation_account_matches(record) or not store.is_worker_owner(record.operation_id, token):
         return
+    get_record = getattr(store, "get", None)
+    current = get_record(record.operation_id) if callable(get_record) else record
+    if current is None or not operation_account_matches(current):
+        return
+    # A late stream frame may lack IDs already durably checkpointed by this
+    # worker. Refresh that exact record; never mix conflicting older IDs.
+    if any(getattr(record, field, None) not in (None, getattr(current, field, None))
+           for field in ("upstream_chat_id", "upstream_response_id", "upstream_candidate_id")):
+        _unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
+        return
+    record = current
     if is_response_queued(response):
         _unknown(store, record.operation_id, token, queued=True)
         return
@@ -292,9 +307,7 @@ async def _save_response(
     image_no_tool = record.media_type == "image" and is_image_tool_unavailable_reply(text)
     music_notation = record.media_type == "music" and is_music_notation_reply(text)
     generation_failure = is_generation_failure_reply(text)
-    if (new_no_tool or image_no_tool or music_notation or generation_failure) and (cid, rid, rcid) != (
-        record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id,
-    ):
+    if (cid, rid, rcid) != (record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id):
         _unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
         return
     if (getattr(response, "text", None) in {_QUOTA_REJECTION, _VIDEO_QUOTA_REJECTION}
@@ -420,38 +433,70 @@ async def _save_response(
             verification_status="completed_music_notation_without_artifact_observed" if music_notation else None,
         )
         return
+    def can_publish() -> bool:
+        return bool(operation_account_matches(record) and store.is_worker_owner(record.operation_id, token))
+
     saved = await _save_generated_media(
         response, media_type=record.media_type, output_dir=record.output_dir,
         filename=record.filename or record.operation_id, prompt="", media_items=media_items,
         requested_model=record.requested_model, request_model=record.request_model,
         effective_backend=record.effective_backend, observed_backend=observed_backend_from_response(response),
-        source_chat_id=cid,
+        source_chat_id=cid, require_complete=True, can_publish=can_publish,
     )
-    if not operation_account_matches(record):
+    if not can_publish():
         return
     local = tuple(replace(item, uri=None, title=None) for item in saved.artifacts if item.state == ArtifactState.LOCAL)
     valid_kinds = {"image": {ArtifactKind.IMAGE}, "video": {ArtifactKind.VIDEO},
                    "music": {ArtifactKind.AUDIO, ArtifactKind.VIDEO}}
-    if not any(item.kind in valid_kinds.get(record.media_type, set()) for item in local):
+    if saved.failures or not any(item.kind in valid_kinds.get(record.media_type, set())
+                                or (record.media_type == "video" and item.kind == ArtifactKind.IMAGE
+                                    and item.mime_type == "image/gif" and "animated_video_gif" in item.verification.methods)
+                                for item in local):
         _unknown(store, record.operation_id, token, phase="media_artifact_not_observed",
                  code="ARTIFACT_SAVE_FAILED" if saved.failures else getattr(response, "native_error_code", None))
         return
-    if not store.save_media_artifacts(record.operation_id, local, worker_token=token, artifact_state="local"):
+    try:
+        # Publish a private, exact-turn handoff first. The core's ledger hashes
+        # paths independently, so compare its committed rows with our verified
+        # bytes before permitting deletion of the only upstream copy.
+        rows = write_pending_media_checkpoint(store, record, local)
+        if not can_publish() or not store.save_media_artifacts(record.operation_id, local, worker_token=token,
+                                                               artifact_state="local"):
+            return
+        verify_media_checkpoint_ledger(store, record, rows, remove=True)
+    except (OSError, ValueError, TypeError, KeyError):
+        if can_publish():
+            _unknown(store, record.operation_id, token, phase="media_artifact_checkpoint_unverified",
+                     code="ARTIFACT_SAVE_FAILED")
         return
-    if not operation_account_matches(record) or not store.release_media_cleanup(record.operation_id, worker_token=token):
+    if not can_publish() or not store.release_media_cleanup(record.operation_id, worker_token=token):
+        return
+    if not can_publish():
+        return
+    try:
+        verify_media_checkpoint_ledger(store, record, rows)
+    except (OSError, ValueError, TypeError, KeyError):
         return
     from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
 
     try:
+        cleanup_response = response if response_chat_id(response) == cid else SimpleNamespace(
+            cid=cid, _mcp_native_media=getattr(response, "_mcp_native_media", False))
         cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
-            source=f"{record.operation}:completed", client=client,
+            cleanup_response, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
+            source=f"{record.operation}:completed", client=client, expected_account=record.account_key,
         )
     except Exception:
         # Local metadata is already durable and the cleanup queue remains available.
         return
-    if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
+    if can_publish():
+        if getattr(cleanup, "upstream_chat_id", None) not in (None, cid):
+            return
         store.update_cleanup(record.operation_id, cleanup.state.value)
+        try:
+            verify_media_checkpoint_ledger(store, record, rows)
+        except (OSError, ValueError, TypeError, KeyError):
+            return
         store.finish_worker(record.operation_id, worker_token=token, state="completed", phase="completed",
                             verification_status="local_artifact_verified")
 
@@ -644,6 +689,21 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
     if reconcile_owned_media_cleanup(store, record):
         return
     if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+        return
+    try:
+        rows = read_pending_media_checkpoint(store, record)
+        if rows is not None:
+            if (operation_account_matches(record) and store.is_worker_owner(record.operation_id, worker_token)
+                    and store.save_media_artifacts(record.operation_id, checkpoint_artifacts(rows),
+                                                   worker_token=worker_token, artifact_state="local")):
+                verify_media_checkpoint_ledger(store, record, rows, remove=True)
+            # The normal completed-result path owns cleanup; do not initialize
+            # a live client or redownload a fully checkpointed artifact.
+            return
+    except (OSError, ValueError, TypeError, KeyError):
+        if operation_account_matches(record) and store.is_worker_owner(record.operation_id, worker_token):
+            _unknown(store, record.operation_id, worker_token, phase="media_artifact_checkpoint_unverified",
+                     code="ARTIFACT_SAVE_FAILED")
         return
     cid, rid, rcid = record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id
     rejection_checkpointed = (getattr(record, "phase", None) == "media_rejected"
