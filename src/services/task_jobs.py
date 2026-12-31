@@ -172,9 +172,23 @@ def _partial_saved_answer(record: Any, saved: Any, *, reason: str) -> DomainResu
         artifacts=(artifact,) if artifact is not None else (),
         artifact_state=artifact.state if artifact is not None else None,
     )
-    message = ("Notebook Chat answer artifact could not be reverified." if notebook_chat
-               else "Task file evidence is incomplete; the saved answer remains available.")
+    if artifact is None:
+        workflow = "Notebook Chat" if notebook_chat else "Task"
+        message = f"{workflow} answer artifact could not be reverified."
+    else:
+        message = "Task file evidence is incomplete; the saved answer remains available."
     return _task_read_result(data, warnings=(DomainWarning(code=reason, message=message),))
+
+
+def _unverified_task_output(record: Any, store: Any) -> DomainResult[OperationReadData]:
+    """After a cleanup await, only a freshly verified Task report can survive a file failure."""
+    saved = None
+    if record.operation == "gemini_run_task":
+        try:
+            saved = load_task_result(store, record, include_text=True)
+        except (TaskResultUnavailable, OSError, UnicodeError):
+            pass
+    return _partial_saved_answer(record, saved, reason="task_artifact_verification_failed")
 
 
 def _setup_app_name(turn: Any, cid: str, rid: str, rcid: str) -> str | None:
@@ -542,6 +556,16 @@ async def _read_exact_answer(client: Any, cid: str, rid: str, rcid: str, *, limi
     return None
 
 
+def _revalidate_task_output(record: Any, store: Any) -> None:
+    try:
+        if load_task_result(store, record, include_text=False) is None:
+            raise TaskResultUnavailable("Task answer unavailable.")
+        if record.operation == "gemini_run_task":
+            load_task_files(store, record)
+    except (OSError, UnicodeError) as error:
+        raise TaskResultUnavailable("Task artifact could not be revalidated.") from error
+
+
 async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, finalize: Any,
                                       state: OperationState) -> tuple[CleanupObservation | None, tuple[DomainWarning, ...]]:
     """A saved answer permits cleanup only after checking for persistent schedules."""
@@ -556,10 +580,7 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
             schedules = []
         # Scheduling and initialization are awaits; recheck all local bytes
         # immediately before the atomic cleanup release.
-        if load_task_result(store, record, include_text=False) is None:
-            raise TaskResultUnavailable('Task answer unavailable.')
-        if record.operation == 'gemini_run_task':
-            load_task_files(store, record)
+        _revalidate_task_output(record, store)
         terminal = 'failed' if state == OperationState.FAILED else 'completed'
         if not store.release_task_result_cleanup(record.operation_id, terminal_state=terminal):
             return None, ()
@@ -582,6 +603,9 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
     except (OSError, UnicodeError) as error:
         raise TaskResultUnavailable('Task artifact could not be revalidated.') from error
     except Exception:
+        # A failed schedule lookup may have skipped the normal readback above.
+        if operation_account_matches(record):
+            _revalidate_task_output(record, store)
         message = ("Notebook Chat cleanup could not be verified." if record.operation == "gemini_notebook_chat"
                    else "Task cleanup or its schedule protection could not be verified.")
         return None, (DomainWarning(code="cleanup_unverified", message=message),)
@@ -674,8 +698,15 @@ async def read_task_operation(
                 cleanup, cached_warnings = await _finish_saved_task_cleanup(
                     record, store, client_provider(), finalize_chat_cleanup, cached_state)
             except TaskResultUnavailable:
-                return _partial_saved_answer(record, saved_artifact, reason='task_artifact_verification_failed')
+                return _unverified_task_output(record, store)
             except Exception:
+                # Client initialization can fail before the cleanup helper runs.
+                if not operation_account_matches(record):
+                    return _task_account_mismatch()
+                try:
+                    _revalidate_task_output(record, store)
+                except TaskResultUnavailable:
+                    return _unverified_task_output(record, store)
                 cached_warnings = (DomainWarning(code="cleanup_unverified", message=f"{workflow} cleanup is still protected."),)
             if not operation_account_matches(record):
                 return _task_account_mismatch()
@@ -940,11 +971,7 @@ async def read_task_operation(
             finalized, cleanup_warnings = await _finish_saved_task_cleanup(
                 record, store, client, finalize_chat_cleanup, state)
         except TaskResultUnavailable:
-            try:
-                saved = load_task_result(store, record, include_text=True)
-            except (TaskResultUnavailable, OSError, UnicodeError):
-                saved = None
-            return _partial_saved_answer(record, saved, reason='task_artifact_verification_failed')
+            return _unverified_task_output(record, store)
         warnings.extend(cleanup_warnings)
         if not operation_account_matches(record):
             return _task_account_mismatch()

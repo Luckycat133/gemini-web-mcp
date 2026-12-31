@@ -1622,6 +1622,49 @@ def test_legacy_deleted_task_still_returns_saved_answer_without_claiming_files(s
     assert result.data.verification_status == 'task_file_manifest_unavailable'
 
 
+@pytest.mark.parametrize("stage", ["initialize", "schedule"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cached_task_report_invalidated_during_cleanup_is_not_returned(store, monkeypatch, stage, interrupted):
+    from src.services.operations import OperationService
+    from src.tools.operations import _present
+
+    record = _read_record(store)
+    report = task_jobs.save_task_result(store, record, "original answer")
+    store.commit_task_files(record.operation_id, response_id="r_one", candidate_id="rc_id", artifacts=())
+    assert store.checkpoint_task_result_state(record.operation_id, terminal_state="completed")
+    path = Path(report.local_path)
+
+    async def invalidate(*args, **kwargs):
+        if stage == "initialize":
+            path.write_text("modified answer", encoding="utf-8")
+        else:
+            path.unlink()
+        if interrupted:
+            raise RuntimeError("interrupted cleanup")
+        return []
+
+    if stage == "schedule":
+        monkeypatch.setattr(task_jobs, "refresh_task_schedule_guard", invalidate)
+    initialize = invalidate if stage == "initialize" else AsyncMock()
+    finalize = AsyncMock()
+    client = TaskClient(raise_on_generate=True)
+    service = OperationService(OperationStore(store.path), lambda: client, initialize, finalize)
+    result = asyncio.run(service.get_result(record.operation_id))
+
+    assert result.data.state == OperationState.PARTIAL
+    assert result.data.verification_status == "task_artifact_verification_failed"
+    assert result.data.task_response is None and result.data.answer is None
+    assert not result.data.artifacts and result.data.artifact_state is None
+    assert result.warnings[0].message == "Task answer artifact could not be reverified."
+    for compact in (False, True):
+        content = _present(result, compact=compact)[0]
+        assert "original answer" not in content.text and "modified answer" not in content.text
+        assert str(path) not in content.text
+    assert store.get(record.operation_id).cleanup_protected
+    assert not client.calls and not client.read_calls
+    finalize.assert_not_awaited()
+
+
 def test_cached_file_disappearing_during_initializer_cannot_release_cleanup(store):
     from src.domain import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
     from src.services.task_result_storage import save_task_result
