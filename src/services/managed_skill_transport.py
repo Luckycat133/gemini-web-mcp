@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
-from typing import Any
+import stat
+import zipfile
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import _extract_parts, parse_contract_body, parse_rpc_envelope
 from gemini_web_core.services.deadlines import await_before_deadline
+from .customization_evidence import account_identity, current_customization_account, is_customization_id
 
 
+_MAX_ARCHIVE_BYTES = 2 * 1024 * 1024
+_MAX_SKILL_TEXT_BYTES = 128 * 1024
+_MAX_BOOTSTRAP_CHARS = 16 * 1024 * 1024
 _SKILL_PUSH_UPLOAD = "https://push.clients6.google.com/upload/"
 _SKILL_BARD_ERROR_REASONS: dict[int, str] = {
     1125: "Uploaded file is not a valid ZIP archive.",
@@ -55,6 +62,11 @@ class SkillMutationRejected(SkillTransportUnavailable):
         self.bard_code = bard_code
 
 
+def skill_rejection_message(code: int) -> str:
+    detail = _SKILL_BARD_ERROR_REASONS.get(code)
+    return f"{detail} (BardErrorInfo {code})" if detail else f"Skill rejected by Gemini Web (BardErrorInfo {code})."
+
+
 def _extract_skill_rejection(response_text: str, rpc_id: str) -> SkillMutationRejected | None:
     try:
         parts = _extract_parts(response_text)
@@ -69,28 +81,60 @@ def _extract_skill_rejection(response_text: str, rpc_id: str) -> SkillMutationRe
         for entry in meta[2]:
             if (isinstance(entry, list) and len(entry) >= 2
                     and isinstance(entry[0], str) and entry[0].endswith("BardErrorInfo")
-                    and isinstance(entry[1], list) and entry[1] and isinstance(entry[1][0], int)):
+                    and isinstance(entry[1], list) and entry[1] and type(entry[1][0]) is int):
                 code = entry[1][0]
                 if code in _SKILL_BARD_ERROR_REASONS or 1120 <= code <= 1200:
-                    detail = _SKILL_BARD_ERROR_REASONS.get(code)
-                    upstream_msg = entry[1][2] if len(entry[1]) > 2 and isinstance(entry[1][2], str) else None
-                    msg = f"{detail} (BardErrorInfo {code})" if detail else f"Skill rejected by Gemini Web (BardErrorInfo {code}: {upstream_msg or 'unknown'})"
-                    return SkillMutationRejected(code, msg)
+                    return SkillMutationRejected(code, skill_rejection_message(code))
     return None
 
 
 def _check(owner: str | None) -> None:
-    if not owner or current_account_key() != owner:
-        raise SkillTransportUnavailable("The Skill account is unavailable or changed.")
+    try:
+        if not owner:
+            raise PermissionError
+        current_customization_account(current_account_key, expected_account=owner)
+    except PermissionError:
+        raise SkillTransportUnavailable("The Skill account is unavailable or changed.", stage="account") from None
 
 
-def skill_upload_configuration(html: str) -> tuple[str, dict[str, str]]:
+def is_skill_upload_handle(value: object) -> TypeGuard[str]:
+    # Opaque handles are not parsed or rewritten; reject framing characters.
+    return (isinstance(value, str) and 1 <= len(value) <= 65536
+            and value == value.strip() and all(character.isprintable() for character in value))
+
+
+def _validate_archive(content: bytes, filename: str) -> None:
+    if (not isinstance(content, bytes) or not content.startswith(b"PK\x03\x04")
+            or len(content) > _MAX_ARCHIVE_BYTES or not isinstance(filename, str)
+            or len(filename) > 68 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*\.zip", filename)):
+        raise SkillTransportUnavailable("Invalid native Skill archive.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            entries = archive.infolist()
+            if len(entries) != 1:
+                raise ValueError
+            entry = entries[0]
+            kind = stat.S_IFMT(entry.external_attr >> 16)
+            if (entry.filename != "SKILL.md" or entry.is_dir() or kind not in (0, stat.S_IFREG)
+                    or entry.flag_bits & 1 or not 1 <= entry.file_size <= _MAX_SKILL_TEXT_BYTES):
+                raise ValueError
+            # Reading the bounded member verifies its CRC and UTF-8 bytes.
+            text = archive.read(entry).decode("utf-8")
+            if not text.strip() or "\x00" in text:
+                raise ValueError
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, UnicodeError, NotImplementedError):
+        raise SkillTransportUnavailable("Invalid native Skill archive.") from None
+
+
+def skill_upload_configuration(html: object) -> tuple[str, dict[str, str]]:
     """Resolve the native editor's upload switches from current bootstrap data.
 
     Public core 3be5e6ce247ecf4e defines mIb=45785736 (default true),
     KIb=45785737 (default feeds/or3baakvdgsg4i), PBn=45853319 (false).
     TSDtV.flags provides runtime overrides; upload handles remain in memory.
     """
+    if not isinstance(html, str) or len(html) > _MAX_BOOTSTRAP_CHARS:
+        raise SkillTransportUnavailable("The current native Skill upload configuration was not verified.")
     match = re.search(r"WIZ_global_data\s*=\s*(\{.*?\});", html, re.S)
     try:
         bootstrap = json.loads(match.group(1)) if match else None
@@ -107,7 +151,8 @@ def skill_upload_configuration(html: str) -> tuple[str, dict[str, str]]:
             raise ValueError
         push_id = flags.get("45785737", "feeds/or3baakvdgsg4i") if use_flag_id else bootstrap.get("KnDnFf")
         if (not isinstance(push_id, str) or not push_id.startswith("feeds/")
-                or len(push_id) > 512 or any(ord(char) < 32 for char in push_id)):
+                or not 6 < len(push_id) <= 512
+                or any(not char.isprintable() or char.isspace() for char in push_id)):
             raise ValueError
         endpoint = "https://content-push.googleapis.com/upload/"
         if contribution:
@@ -122,7 +167,7 @@ def skill_upload_configuration(html: str) -> tuple[str, dict[str, str]]:
         headers = {"Push-ID": push_id, "X-Tenant-Id": "agent_skills", "Content-Type": "application/zip"}
         context = bootstrap.get("Ylro7b")
         if context:
-            if not isinstance(context, str) or len(context) > 8192 or any(ord(c) < 32 for c in context):
+            if not isinstance(context, str) or len(context) > 8192 or any(not c.isprintable() for c in context):
                 raise ValueError
             headers["X-Client-Pctx"] = context
         return endpoint, headers
@@ -131,31 +176,45 @@ def skill_upload_configuration(html: str) -> tuple[str, dict[str, str]]:
 
 
 async def upload_skill(client: Any, archive_bytes: bytes, filename: str) -> str:
-    owner = current_account_key()
+    owner = account_identity(current_account_key)
     _check(owner)
-    if (not isinstance(archive_bytes, bytes) or not archive_bytes.startswith(b"PK\x03\x04")
-            or len(archive_bytes) > 2 * 1024 * 1024 or not re.fullmatch(r"[a-z0-9-]+\.zip", filename)):
-        raise SkillTransportUnavailable("Invalid native Skill archive.")
-    try:
+    _validate_archive(archive_bytes, filename)
+    session = getattr(client, "client", None)
+
+    def fence() -> None:
         _check(owner)
-        response = await await_before_deadline(client.client.get("https://gemini.google.com/app"), timeout=20)
-    except Exception:
-        raise SkillTransportUnavailable("Skill upload bootstrap was unavailable.", stage="bootstrap") from None
-    _check(owner)
+        if session is None or getattr(client, "client", None) is not session or getattr(client, "_running", None) is False:
+            raise SkillTransportUnavailable("The Skill upload session is unavailable or changed.", stage="session")
+
+    async def issue(method: str, *args: Any, timeout: float, stage: str, **kwargs: Any) -> Any:
+        async def dispatch() -> Any:
+            fence()
+            return await getattr(session, method)(*args, **kwargs)
+
+        try:
+            fence()
+            response = await await_before_deadline(dispatch(), timeout=timeout)
+            fence()
+            return response
+        except SkillTransportUnavailable:
+            raise
+        except Exception:
+            fence()
+            messages = {"bootstrap": "Skill upload bootstrap was unavailable.",
+                        "upload_start": "Skill upload start was unavailable.",
+                        "upload_finalize": "Skill upload finalization was unavailable."}
+            raise SkillTransportUnavailable(messages[stage], stage=stage) from None
+
+    response = await issue("get", "https://gemini.google.com/app", timeout=20, stage="bootstrap", allow_redirects=False)
     if getattr(response, "status_code", None) != 200:
         raise SkillTransportUnavailable("The native Skill upload configuration was unavailable.")
-    endpoint, headers = skill_upload_configuration(response.text)
+    endpoint, headers = skill_upload_configuration(getattr(response, "text", None))
     start_headers = {key: value for key, value in headers.items() if key.lower() != "content-type"}
     start_headers.update({"X-Goog-Upload-Header-Content-Length": str(len(archive_bytes)),
                           "X-Goog-Upload-Header-Content-Type": "application/zip",
                           "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start"})
-    try:
-        _check(owner)
-        started = await await_before_deadline(client.client.post(
-            endpoint, data=f"File name: {filename}", headers=start_headers, allow_redirects=False), timeout=30)
-    except Exception:
-        raise SkillTransportUnavailable("Skill upload start was unavailable.", stage="upload_start") from None
-    _check(owner)
+    started = await issue("post", endpoint, timeout=30, stage="upload_start",
+                          data=f"File name: {filename}", headers=start_headers, allow_redirects=False)
     upload_url = getattr(started, "headers", {}).get("X-Goog-Upload-URL")
     if getattr(started, "status_code", None) != 200 or not isinstance(upload_url, str):
         raise SkillTransportUnavailable("Skill upload start was not accepted.", stage="upload_start")
@@ -164,35 +223,35 @@ async def upload_skill(client: Any, archive_bytes: bytes, filename: str) -> str:
         if (parsed.scheme != "https" or parsed.hostname not in {"content-push.googleapis.com",
                 "contribution.usercontent.google.com", "push.clients6.google.com"}
                 or parsed.username is not None or parsed.password is not None
-                or parsed.port not in (None, 443) or parsed.fragment or len(upload_url) > 8192
-                or any(ord(char) < 32 or ord(char) == 127 for char in upload_url)):
+                or parsed.port not in (None, 443) or parsed.fragment or not parsed.path
+                or len(upload_url) > 8192
+                or any(not char.isprintable() or char.isspace() for char in upload_url)):
             raise ValueError
     except ValueError:
         raise SkillTransportUnavailable("Skill upload destination was not accepted.", stage="upload_start") from None
     final_headers = dict(headers)
     final_headers.update({"X-Goog-Upload-Command": "upload, finalize", "X-Goog-Upload-Offset": "0"})
-    try:
-        _check(owner)
-        uploaded = await await_before_deadline(client.client.post(
-            upload_url, data=archive_bytes, headers=final_headers, allow_redirects=False), timeout=30)
-    except Exception:
-        raise SkillTransportUnavailable("Skill upload finalization was unavailable.", stage="upload_finalize") from None
-    _check(owner)
+    uploaded = await issue("post", upload_url, timeout=30, stage="upload_finalize",
+                           data=archive_bytes, headers=final_headers, allow_redirects=False)
     handle = getattr(uploaded, "text", None)
-    if (getattr(uploaded, "status_code", None) != 200 or not isinstance(handle, str)
-            or not handle.strip() or len(handle) > 65536):
+    if getattr(uploaded, "status_code", None) != 200 or not is_skill_upload_handle(handle):
         raise SkillTransportUnavailable("The native Skill upload outcome was unavailable.", stage="upload_finalize")
+    fence()
     return handle
 
 
 async def mutate_skill(client: Any, action: str, *, skill_id: str | None,
                        upload_handle: str | None, enabled: bool | None) -> str | None:
-    owner = current_account_key()
+    owner = account_identity(current_account_key)
     _check(owner)
     key = {"create": "managed_skills.save", "update": "managed_skills.save",
            "enable": "managed_skills.enable", "delete": "managed_skills.delete"}.get(action)
-    if key is None:
-        raise SkillTransportUnavailable("Unknown Skill mutation.")
+    if key is None or (action == "create" and skill_id is not None) or (
+        action != "create" and not is_customization_id(skill_id)
+    ):
+        raise SkillTransportUnavailable("Unknown or invalid Skill mutation.")
+    if action in {"create", "update"} and not is_skill_upload_handle(upload_handle):
+        raise SkillTransportUnavailable("Invalid Skill upload handle.")
     args: dict[str, Any] = {"skill_id": skill_id}
     if action in {"create", "update"}:
         args.update(upload_handle=upload_handle, mode=3 if action == "create" else 2, enabled=enabled)
@@ -200,8 +259,14 @@ async def mutate_skill(client: Any, action: str, *, skill_id: str | None,
         args["enabled"] = enabled
     contract = get_contract(key)
     contract.build_payload(**args)
+    async def issue() -> Any:
+        _check(owner)
+        if getattr(client, "_running", None) is False:
+            raise SkillTransportUnavailable("The Skill mutation client is unavailable.")
+        return await execute_contract(client, key, retry_count=0, **args)
+
     _check(owner)
-    response = await await_before_deadline(execute_contract(client, key, retry_count=0, **args), timeout=25)
+    response = await await_before_deadline(issue(), timeout=25)
     _check(owner)
     if getattr(response, "status_code", None) != 200:
         raise SkillTransportUnavailable("The Skill mutation response was not accepted.")
@@ -217,7 +282,7 @@ async def mutate_skill(client: Any, action: str, *, skill_id: str | None,
         raise SkillTransportUnavailable("The Skill mutation response shape changed.")
     if action in {"create", "update"}:
         returned = parsed.value
-        if not isinstance(returned, str) or action == "update" and returned != skill_id:
+        if not is_customization_id(returned) or action == "update" and returned != skill_id:
             raise SkillTransportUnavailable("The Skill mutation identity changed.")
         return returned
     return None

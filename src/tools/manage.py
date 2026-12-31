@@ -52,6 +52,7 @@ from ..services.gems import (
     _gem_field as registered_gem_field,
     create_gem as create_gem_service,
     read_custom_gems,
+    verify_gem_catalog,
     delete_gem as delete_gem_service,
     iter_gem_values as registered_iter_gems,
     update_gem as update_gem_service,
@@ -77,6 +78,7 @@ from ..services.manifest import (
     web_capabilities_payload as registered_web_capabilities_payload,
 )
 from ..services.notebook_evidence import is_native_notebook_identity, is_notebook_identity
+from ..services.customization_evidence import CustomizationAccount, is_customization_id
 from ..services.notebooks import (
     NotebookChatReadError,
     fetch_native_notebooks as fetch_native_notebooks_service,
@@ -2493,19 +2495,39 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
         - description: 创建/更新时描述
         - instructions: 创建/更新时系统指令
         """
+        # Reject missing/ambiguous targets before initializing or touching a
+        # remote client. A successful initialization may replace the client.
+        if action not in {"list", "create", "update", "delete"}:
+            return [TextContent(type="text", text="❌ 无效的 action。")]
+        if action == "create" and not name:
+            return [TextContent(type="text", text="❌ 创建 Gem 需要提供名称。")]
+        if action == "create" and name is not None and not name.strip():
+            return [TextContent(type="text", text="❌ 失败: Gem name must not be empty.")]
+        if action in {"update", "delete"} and not gem_id:
+            return [TextContent(type="text", text=f"❌ {'更新' if action == 'update' else '删除'} Gem 需要提供 gem_id。")]
+        if action in {"update", "delete"} and not is_customization_id(gem_id):
+            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Exact Gem ID is required."),
+                               "Exact Gem ID is required.")
         owner = current_account_key()
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_manage_gems")) is not None:
-            return init_err
+        init_err = await _ensure_manage_client("gemini_manage_gems")
         current_owner = current_account_key()
-        if not current_owner or (owner and current_owner != owner):
+        if owner and current_owner != owner:
+            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
+                               "Gemini account changed or is unavailable.")
+        if init_err is not None:
+            return init_err
+        if not current_owner:
             return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
                                "Gemini account changed or is unavailable.")
         owner = current_owner
 
         try:
+            client = get_gemini_client()
+            if current_account_key() != owner:
+                raise PermissionError
             if action == "list":
-                gems = await read_custom_gems(client)
+                account = CustomizationAccount(owner, current_account_key)
+                gems = verify_gem_catalog(await account.invoke(read_custom_gems, client, timeout=35))
                 if current_account_key() != owner:
                     raise PermissionError
                 if not gems:
@@ -2515,14 +2537,14 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                 for i, gem in enumerate(_iter_gem_values(gems), 1):
                     gem_name = getattr(gem, "name", "Untitled")
                     gem_id_val = getattr(gem, "id", "")
-                    gem_desc = getattr(gem, "description", "")[:30]
+                    raw_desc = getattr(gem, "description", "")
+                    gem_desc = raw_desc[:30] if isinstance(raw_desc, str) else ""
                     gem_list.append(f"{i}. {gem_name} (ID: {gem_id_val})\n   {gem_desc}")
                 
                 return [TextContent(type="text", text="\n".join(gem_list))]
 
             elif action == "create":
-                if not name:
-                    return [TextContent(type="text", text="❌ 创建 Gem 需要提供名称。")]
+                assert name is not None
                 payload = await create_gem_service(
                     client,
                     name=name,
@@ -2539,8 +2561,7 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                 )]
 
             elif action == "update":
-                if not gem_id:
-                    return [TextContent(type="text", text="❌ 更新 Gem 需要提供 gem_id。")]
+                assert gem_id is not None
                 payload = await update_gem_service(
                     client,
                     gem_id=gem_id,
@@ -2553,23 +2574,27 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     return [
                         TextContent(
                             type="text",
-                            text="❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请提供完整 name、instructions 和 description 后重试。",
+                            text="❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请先重新核对自建 Gem 列表。",
                         )
                     ]
                 if not payload.get("ok"):
                     missing_fields = payload.get("missing_fields", [])
                     return [TextContent(type="text", text=f"❌ 局部更新 Gem 缺少现有字段: {', '.join(missing_fields)}。请显式提供这些字段后重试。")]
+                if payload.get("changed") is False:
+                    return [TextContent(type="text", text=f"Gem {gem_id} 已处于所请求状态，无需更新。读回校验: {payload['verification_status']}")]
                 return [TextContent(type="text", text=f"✅ Gem {gem_id} 更新成功。读回校验: {payload['verification_status']}")]
 
             elif action == "delete":
-                if not gem_id:
-                    return [TextContent(type="text", text="❌ 删除 Gem 需要提供 gem_id。")]
+                assert gem_id is not None
                 payload = await delete_gem_service(client, gem_id=gem_id, expected_account=owner)
                 return [TextContent(type="text", text=f"✅ Gem {gem_id} 删除成功。读回校验: {payload['verification_status']}")]
 
             return [TextContent(type="text", text="❌ 无效的 action。")]
 
         except ClientRateLimited as e:
+            if current_account_key() != owner:
+                return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
+                                   "Gemini account changed or is unavailable.")
             return exception_text(e, logger=logger, operation="gemini_manage_gems")
         except Exception as e:
             if current_account_key() != owner or isinstance(e, PermissionError):
@@ -2577,24 +2602,17 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                                    "Gemini account changed or is unavailable.")
             logger.warning("Gem operation could not be verified: %s", type(e).__name__)
             if action in {"create", "update"} and isinstance(e, APIError):
+                # An arbitrary SDK/HTTP failure does not prove that this
+                # account migrated its Gem editor to Skills.
                 return domain_text(
-                    DomainResult.failure(
-                        DomainErrorCode.CAPABILITY_UNAVAILABLE,
-                        (
-                            "Custom Gem creation/editing has been migrated to Gemini Skills on this Gemini 4 account. "
-                            "Existing Gems remain usable via gem_id; create or edit custom instructions with "
-                            "gemini-web-cli skills create."
-                        ),
-                        suggested_action=(
-                            "Use gemini-web-cli skills create to create custom instructions, "
-                            "or gemini-web-cli gems list + gemini_ask(gem_id=...) for existing Gems."
-                        ),
-                    ),
-                    "❌ 当前 Gemini 4 账号已将新建/编辑 Gem 迁移至 Gemini Skills；"
-                    "已有 Gem 仍可通过 gem_id 调用，新建自定义指令请使用 gemini-web-cli skills create。",
+                    DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED, "Gem mutation outcome is unverified.",
+                                         verification_status="mutation_unverified",
+                                         suggested_action="Check the exact Gem catalog before retrying. If your account uses Skills, manage the Skill explicitly."),
+                    "❌ Gem 操作结果未验证；请先检查列表。若账号已迁移至 Skills，可明确选择 Skills 工具。",
                 )
             if isinstance(e, GemMutationNotVerified) or (type(e) is ValueError and str(e) in {
-                "Gem name must not be empty.", "Gem name must not be blank when provided.", "Gem ID must not be empty.",
+                "Gem name must not be empty.", "Gem name must not be blank when provided.",
+                "Gem ID must be a canonical nonempty identity.",
             }):
                 return [TextContent(type="text", text=f"❌ 失败: {str(e)}")]
             return [TextContent(type="text", text="❌ Gem 操作结果未验证；请先检查列表，不要直接重试。")]

@@ -371,7 +371,7 @@ def test_skill_bard_error_info_1130_maps_to_upstream_rejected(monkeypatch):
         ManagedSkillDependencies(
             lambda: object(),
             AsyncMock(),
-            AsyncMock(),
+            AsyncMock(return_value=()),
             lambda: "acct-1",
             upload,
             transport.mutate_skill,

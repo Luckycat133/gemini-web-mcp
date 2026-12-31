@@ -614,29 +614,31 @@ def test_gem_management_uses_current_gemini_webapi_contract(monkeypatch):
     calls = []
 
     class FakeClient:
+        def __init__(self):
+            self.gems = {"gem-1": SimpleNamespace(id="gem-1", name="Helper", description="A useful helper")}
+
         async def fetch_gems(self):
-            return {
-                "gem-1": SimpleNamespace(
-                    id="gem-1",
-                    name="Helper",
-                    description="A useful helper",
-                )
-            }
+            return dict(self.gems)
 
         async def create_gem(self, name, prompt, description=""):
             calls.append(("create", name, prompt, description))
-            return SimpleNamespace(id="gem-created")
+            row = SimpleNamespace(id="gem-created", name=name, prompt=prompt, description=description)
+            self.gems[row.id] = row
+            return row
 
         async def update_gem(self, gem, name, prompt, description=""):
             calls.append(("update", gem, name, prompt, description))
+            self.gems[gem] = SimpleNamespace(id=gem, name=name, prompt=prompt, description=description)
 
         async def delete_gem(self, gem):
             calls.append(("delete", gem))
+            self.gems.pop(gem)
 
     async def noop_initialize():
         return None
 
-    monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: FakeClient())
+    client = FakeClient()
+    monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: client)
     monkeypatch.setattr(manage_tools, "initialize_client", noop_initialize)
 
     async def run():
@@ -655,7 +657,7 @@ def test_gem_management_uses_current_gemini_webapi_contract(monkeypatch):
                 "instructions": "Write clearly.",
             },
         )
-        assert "gem-created" in _tool_text(create_result)
+        assert "✅ Gem 创建成功" in _tool_text(create_result) and "gem-created" in _tool_text(create_result)
 
         update_result = await mcp.call_tool(
             "gemini_manage_gems",
@@ -667,9 +669,10 @@ def test_gem_management_uses_current_gemini_webapi_contract(monkeypatch):
                 "instructions": "Write warmly.",
             },
         )
-        assert "更新成功" in _tool_text(update_result)
+        assert "✅ Gem gem-created 更新成功" in _tool_text(update_result)
 
-        await mcp.call_tool("gemini_manage_gems", {"action": "delete", "gem_id": "gem-created"})
+        deleted = await mcp.call_tool("gemini_manage_gems", {"action": "delete", "gem_id": "gem-created"})
+        assert "✅ Gem gem-created 删除成功" in _tool_text(deleted)
 
     asyncio.run(run())
 
@@ -691,23 +694,22 @@ def test_gem_partial_update_preserves_existing_fields(monkeypatch):
     calls = []
 
     class FakeClient:
+        def __init__(self):
+            self.gems = {"gem-created": SimpleNamespace(id="gem-created", name="Writer", prompt="Write clearly.",
+                                                       description="Drafts copy")}
+
         async def fetch_gems(self):
-            return {
-                "gem-created": SimpleNamespace(
-                    id="gem-created",
-                    name="Writer",
-                    prompt="Write clearly.",
-                    description="Drafts copy",
-                )
-            }
+            return dict(self.gems)
 
         async def update_gem(self, gem, name, prompt, description=""):
             calls.append(("update", gem, name, prompt, description))
+            self.gems[gem] = SimpleNamespace(id=gem, name=name, prompt=prompt, description=description)
 
     async def noop_initialize():
         return None
 
-    monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: FakeClient())
+    client = FakeClient()
+    monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: client)
     monkeypatch.setattr(manage_tools, "initialize_client", noop_initialize)
 
     async def run():
@@ -721,7 +723,8 @@ def test_gem_partial_update_preserves_existing_fields(monkeypatch):
                 "description": "Drafts better copy",
             },
         )
-        assert "更新成功" in _tool_text(result)
+        assert "✅ Gem gem-created 更新成功" in _tool_text(result)
+        assert client.gems["gem-created"].description == "Drafts better copy"
 
     asyncio.run(run())
 

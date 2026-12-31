@@ -29,7 +29,11 @@ def test_missing_or_rejected_custom_envelope_cannot_confirm_deletion(monkeypatch
     monkeypatch.setattr(gems, "execute_contract", AsyncMock(return_value=SimpleNamespace(status_code=200, text="synthetic")))
     for envelope in (RPCEnvelope(True, 1, ()), RPCEnvelope(True, 1, (), reject_code=403),
                      RPCEnvelope(True, 1, ([None, None, None],))):
-        monkeypatch.setattr(gems, "parse_rpc_envelope", lambda *_args: envelope)
+        # An exact fresh preflight must succeed before the intentionally
+        # malformed post-delete read-back is reached.
+        before = RPCEnvelope(True, 1, ([None, None, [["fixture", ["Synthetic", ""], ["instructions"]]]],))
+        replies = iter((before, envelope))
+        monkeypatch.setattr(gems, "parse_rpc_envelope", lambda *_args: next(replies))
         with pytest.raises(gems.GemMutationNotVerified) as error:
             asyncio.run(gems.delete_gem(client, gem_id="fixture"))
         assert error.value.verification_status == "read_back_error"
@@ -40,7 +44,9 @@ def test_exact_empty_custom_catalog_confirms_only_target_absence(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-account")
     client = SimpleNamespace(delete_gem=AsyncMock(), language="en")
     monkeypatch.setattr(gems, "execute_contract", AsyncMock(return_value=SimpleNamespace(status_code=200, text="synthetic")))
-    monkeypatch.setattr(gems, "parse_rpc_envelope", lambda *_args: RPCEnvelope(True, 1, ([None, None, []],)))
+    replies = iter((RPCEnvelope(True, 1, ([None, None, [["fixture", ["Synthetic", ""], ["instructions"]]]],)),
+                    RPCEnvelope(True, 1, ([None, None, []],))))
+    monkeypatch.setattr(gems, "parse_rpc_envelope", lambda *_args: next(replies))
     result = asyncio.run(gems.delete_gem(client, gem_id="fixture"))
     assert result["verification_status"] == "verified_deleted"
     assert client.delete_gem.await_count == 1
@@ -52,8 +58,8 @@ def test_gem_does_not_read_back_after_account_switch(monkeypatch):
     async def delete(_id):
         account[0] = "b"
     client = SimpleNamespace(delete_gem=AsyncMock(side_effect=delete))
-    read = AsyncMock()
+    read = AsyncMock(return_value=[{"id": "fixture", "name": "Synthetic", "description": ""}])
     monkeypatch.setattr(gems, "read_custom_gems", read)
     with pytest.raises(PermissionError):
         asyncio.run(gems.delete_gem(client, gem_id="fixture", account_key_provider=lambda: account[0]))
-    assert client.delete_gem.await_count == 1 and read.await_count == 0
+    assert client.delete_gem.await_count == 1 and read.await_count == 1  # preflight only

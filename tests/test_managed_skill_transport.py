@@ -1,12 +1,21 @@
 """Native Skill uploads must honor current flags and never replay writes."""
 
 import asyncio
+import io
 import json
+import zipfile
 from types import SimpleNamespace
 
 import pytest
 
 from src.services import managed_skill_transport as transport
+
+
+def skill_archive():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", "---\nname: fixture\ndescription: Synthetic\n---\nInstructions")
+    return buffer.getvalue()
 
 
 def bootstrap(*, flags=None, **values):
@@ -40,27 +49,30 @@ def test_account_switch_after_config_read_prevents_skill_upload(monkeypatch):
     monkeypatch.setattr(transport, "current_account_key", lambda: account[0])
     calls = []
     class HTTP:
-        async def get(self, url):
+        async def get(self, url, *, allow_redirects):
+            assert allow_redirects is False
+            calls.append("bootstrap")
             account[0] = "second"
             return SimpleNamespace(status_code=200, text=bootstrap())
         async def post(self, *args, **kwargs):
             calls.append(args)
     with pytest.raises(transport.SkillTransportUnavailable):
-        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), b"PK\x03\x04fixture", "fixture.zip"))
-    assert not calls
+        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), skill_archive(), "fixture.zip"))
+    assert calls == ["bootstrap"]
 
 
 def test_skill_upload_unknown_delivery_is_not_repeated(monkeypatch):
     monkeypatch.setattr(transport, "current_account_key", lambda: "first")
     calls = []
     class HTTP:
-        async def get(self, url):
+        async def get(self, url, *, allow_redirects):
+            assert allow_redirects is False
             return SimpleNamespace(status_code=200, text=bootstrap())
         async def post(self, *args, **kwargs):
             calls.append((args, kwargs))
             raise ConnectionError("delivery unknown")
     with pytest.raises(transport.SkillTransportUnavailable, match="start was unavailable"):
-        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), b"PK\x03\x04fixture", "fixture.zip"))
+        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), skill_archive(), "fixture.zip"))
     assert len(calls) == 1
 
 
@@ -90,14 +102,15 @@ def test_skill_upload_uses_native_resumable_handshake(monkeypatch, html, endpoin
     monkeypatch.setattr(transport, "current_account_key", lambda: "account")
     calls = []
     class HTTP:
-        async def get(self, _url):
+        async def get(self, _url, *, allow_redirects):
+            assert allow_redirects is False
             return SimpleNamespace(status_code=200, text=html)
         async def post(self, url, **kwargs):
             calls.append((url, kwargs))
             if len(calls) == 1:
                 return SimpleNamespace(status_code=200, headers={"X-Goog-Upload-URL": session_url})
             return SimpleNamespace(status_code=200, text="synthetic-upload-handle")
-    archive = b"PK\x03\x04fixture"
+    archive = skill_archive()
     assert asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), archive, "fixture.zip")) == "synthetic-upload-handle"
     assert [url for url, _kwargs in calls] == [endpoint, session_url]
     start, final = calls[0][1], calls[1][1]
@@ -117,14 +130,15 @@ def test_skill_upload_rejects_untrusted_session_url_before_finalizing(monkeypatc
     monkeypatch.setattr(transport, "current_account_key", lambda: "account")
     calls = []
     class HTTP:
-        async def get(self, _url):
+        async def get(self, _url, *, allow_redirects):
+            assert allow_redirects is False
             return SimpleNamespace(status_code=200, text=bootstrap())
         async def post(self, url, **kwargs):
             calls.append(url)
             return SimpleNamespace(status_code=200, headers={"X-Goog-Upload-URL": url_to_return})
     url_to_return = url
     with pytest.raises(transport.SkillTransportUnavailable):
-        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), b"PK\x03\x04fixture", "fixture.zip"))
+        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), skill_archive(), "fixture.zip"))
     assert len(calls) == 1
 
 
@@ -133,12 +147,13 @@ def test_account_switch_after_upload_start_never_finalizes(monkeypatch):
     monkeypatch.setattr(transport, "current_account_key", lambda: account[0])
     calls = []
     class HTTP:
-        async def get(self, _url):
+        async def get(self, _url, *, allow_redirects):
+            assert allow_redirects is False
             return SimpleNamespace(status_code=200, text=bootstrap())
         async def post(self, url, **kwargs):
             calls.append(url)
             account[0] = "second"
             return SimpleNamespace(status_code=200, headers={"X-Goog-Upload-URL": "https://content-push.googleapis.com/session"})
     with pytest.raises(transport.SkillTransportUnavailable):
-        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), b"PK\x03\x04fixture", "fixture.zip"))
+        asyncio.run(transport.upload_skill(SimpleNamespace(client=HTTP()), skill_archive(), "fixture.zip"))
     assert len(calls) == 1

@@ -128,13 +128,16 @@ def test_create_uploads_single_skill_md_once_and_verifies_readback():
         return "skill-fixture"
     async def read(_client, key, **kwargs):
         calls.append(("read", key))
+        if key.endswith("list"):
+            return ()
         return ManagedSkill("skill-fixture", "synthetic-skill", "synthetic description", True, None,
                             "fixture instruction", True)
     service = ManagedSkillService(ManagedSkillDependencies(lambda: object(), AsyncMock(), read, lambda: "account", upload, mutate))
     result = asyncio.run(service.mutate("create", title="synthetic-skill", description="synthetic description",
                                         instructions="fixture instruction"))
     assert result.ok and result.data.verified and result.data.skill_id == "skill-fixture"
-    assert [entry[0] for entry in calls] == ["upload", "create", "read"]
+    assert [entry[0] for entry in calls] == ["read", "upload", "read", "create", "read"]
+    assert [entry[1] for entry in calls if entry[0] == "read"] == ["managed_skills.list", "managed_skills.list", "managed_skills.get"]
     assert "private-upload-handle" not in str(result)
 
 
@@ -150,12 +153,12 @@ def test_sent_lost_mutation_is_not_replayed_and_preserves_unknown():
 
 def test_delete_requires_complete_fresh_list_absence():
     item = ManagedSkill("skill-fixture", "test", "d", True, None)
-    async def read(_client, key, **_kwargs):
-        return item if key.endswith("get") else (item,)
-    mutation = AsyncMock()
+    read = AsyncMock(side_effect=[item, (item,)])
+    mutation = AsyncMock(return_value=None)
     service = ManagedSkillService(ManagedSkillDependencies(lambda: object(), AsyncMock(), read, lambda: "account", mutate=mutation))
     result = asyncio.run(service.mutate("delete", skill_id="skill-fixture"))
     assert not result.ok and result.data.changed is None and mutation.await_count == 1
+    assert read.await_count == 2
 
 
 def test_update_refuses_attached_or_unknown_skill_files():
@@ -184,7 +187,7 @@ def test_enable_and_delete_require_independent_exact_readback():
         before = ManagedSkill("skill-fixture", "test", "description", False, None)
         after = ManagedSkill("skill-fixture", "test", "description", True, None)
         read = AsyncMock(side_effect=[before, after if action == "enable" else ()])
-        mutation = AsyncMock()
+        mutation = AsyncMock(return_value=None)
         service = ManagedSkillService(ManagedSkillDependencies(lambda: object(), AsyncMock(), read,
                                                                 lambda: "account", mutate=mutation))
         result = asyncio.run(service.mutate(action, skill_id="skill-fixture",
@@ -196,23 +199,23 @@ def test_enable_and_delete_require_independent_exact_readback():
 def test_plain_skill_update_preserves_unspecified_fields():
     before = ManagedSkill("skill-fixture", "old-name", "old description", False, None, "original instructions", True)
     after = ManagedSkill("skill-fixture", "new-name", "old description", False, None, "original instructions", True)
-    read = AsyncMock(side_effect=[before, after])
+    read = AsyncMock(side_effect=[before, before, after])
     upload = AsyncMock(return_value="private-handle")
-    mutation = AsyncMock()
+    mutation = AsyncMock(return_value="skill-fixture")
     service = ManagedSkillService(ManagedSkillDependencies(lambda: object(), AsyncMock(), read,
                                                             lambda: "account", upload, mutation))
     result = asyncio.run(service.mutate("update", skill_id="skill-fixture", title="new-name"))
     assert result.ok and result.data.verified
     assert mutation.await_args.kwargs["enabled"] is False
-    assert upload.await_count == mutation.await_count == 1
+    assert upload.await_count == mutation.await_count == 1 and read.await_count == 3
 
 
-def test_native_skill_description_yaml_matches_editor():
+def test_native_skill_description_yaml_preserves_exact_string():
     from src.services.managed_skills import _skill_description_yaml
 
     assert _skill_description_yaml("simple") == "simple"
     assert _skill_description_yaml("one: two") == '"one: two"'
-    assert _skill_description_yaml("line one\nline two") == "|\n  line one\n  line two"
+    assert json.loads(_skill_description_yaml("line one\nline two")) == "line one\nline two"
     assert _skill_description_yaml('quote " and \\') == '"quote \\" and \\\\"'
 
 

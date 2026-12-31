@@ -29,6 +29,8 @@ def register_managed_skill_tools(mcp: MCPServer) -> None:
         Instructions are private and only returned for an exact ID with explicit
         include_instructions=true. Lists are locally paginated. Writes require
         explicit intent and independent read-back; unverified writes are not replayed.
+        Identical edits are verified no-ops, and a changed Skill during archive
+        upload is not overwritten.
         """
         if action in {"list", "get"} and ((action == "get") != (skill_id is not None)
                                         or any(x is not None for x in (title, description, instructions, enabled))):

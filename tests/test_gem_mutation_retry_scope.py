@@ -19,6 +19,10 @@ def test_sdk_gem_mutation_does_not_retry_ambiguous_failure(action, monkeypatch):
     client.client = SimpleNamespace(post=AsyncMock(return_value=SimpleNamespace(status_code=500)))
     post = client.client.post
     client.close = AsyncMock()
+    # Keep the verified preflight synthetic; only the actual SDK mutation
+    # traverses the mocked HTTP POST and its retry machinery.
+    catalog = [] if action == "create" else [{"id": "fixture", "name": "Before", "description": "old", "instructions": "old"}]
+    monkeypatch.setattr("src.services.gems.read_custom_gems", AsyncMock(return_value=catalog))
     if action == "create":
         operation = create_gem(client, name="synthetic", description="synthetic", instructions="synthetic")
     elif action == "update":

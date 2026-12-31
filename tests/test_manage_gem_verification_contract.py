@@ -128,10 +128,15 @@ def test_verified_create_keeps_success_text(monkeypatch):
 
 def test_create_rejects_read_back_with_wrong_content():
     class Client:
+        created = False
+
         async def create_gem(self, name, prompt, description):
+            self.created = True
             return SimpleNamespace(id="g-created", name=name, prompt=prompt, description=description)
 
         async def fetch_gems(self):
+            if not self.created:
+                return {}
             return {
                 "g-created": SimpleNamespace(
                     id="g-created",
@@ -253,11 +258,13 @@ def test_delete_still_present_is_not_presented_as_success(monkeypatch):
 
 def test_verified_delete_keeps_success_text(monkeypatch):
     class Client:
+        present = True
+
         async def delete_gem(self, _gem_id):
-            return None
+            self.present = False
 
         async def fetch_gems(self):
-            return {}
+            return {"g1": SimpleNamespace(id="g1", name="Synthetic")} if self.present else {}
 
     _patch_manage(monkeypatch, Client())
     text = _run(_call(_make_mcp(), action="delete", gem_id="g1"))
