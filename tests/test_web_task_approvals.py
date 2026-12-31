@@ -144,9 +144,20 @@ def test_unverified_browser_send_does_not_replay(watcher, monkeypatch):
         assert db.execute("SELECT state FROM web_task_approval_claims").fetchall() == [("dispatch_unverified",)]
 
 
+def _mock_browser_cookies(monkeypatch, psid):
+    def cookies():
+        return {"__Secure-1PSID": psid}
+
+    # The split core resolves the cookie provider through its facade; older
+    # versions import from client_manager at call time. Neither path may use
+    # the process-global cookie manager in this synthetic browser fixture.
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", cookies)
+    monkeypatch.setattr(approvals, "get_extra_cookies", cookies, raising=False)
+
+
 def _enable_delete(monkeypatch, *, title=_FIXTURE_TITLE):
     monkeypatch.setenv(_RULE_ENV, json.dumps([{"task_id": "c_fixture", "title": title}]))
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    _mock_browser_cookies(monkeypatch, _FIXTURE_PSID)
 
 
 def test_authorized_delete_uses_the_original_browser_card_once(watcher, monkeypatch):
@@ -228,7 +239,7 @@ def test_background_watcher_automatically_clicks_a_native_card_in_chrome(watcher
 def test_delete_rule_does_not_open_chrome_with_another_accounts_cookies(watcher, monkeypatch):
     run, client, store = watcher
     _enable_delete(monkeypatch)
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": "other-account"})
+    _mock_browser_cookies(monkeypatch, "other-account")
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", AsyncMock(return_value=_turn(kind="delete")))
     open_browser = AsyncMock()
     monkeypatch.setattr(approvals, "run_task_approval_browser", open_browser)
@@ -704,7 +715,7 @@ def test_dom_not_matched_releases_claim_for_retry(tmp_path, monkeypatch):
 
     monkeypatch.setattr(approvals, "fetch_task_progress_turn", fake_turn)
     monkeypatch.setattr(approvals, "run_task_approval_browser", fake_browser)
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": _FIXTURE_PSID})
+    _mock_browser_cookies(monkeypatch, _FIXTURE_PSID)
 
     store = OperationStore(tmp_path / "operations.sqlite3")
     owner = current_account_key()

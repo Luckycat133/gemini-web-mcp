@@ -429,3 +429,100 @@ def test_account_bound_during_initialization_is_still_fenced_after_connection_ex
     assert "exit" in harness.stages
     assert not result.ok and result.error_code == DomainErrorCode.AUTH_REQUIRED.value
     assert result.data is None and not harness.rfb.inputs
+
+
+@pytest.mark.parametrize("stage", ["claim", "dispatch"])
+def test_account_switch_after_local_browser_claim_never_sends_input(harness, monkeypatch, stage):
+    if stage == "claim":
+        original = harness.store.claim
+
+        def switched(*args, **kwargs):
+            claimed = original(*args, **kwargs)
+            assert claimed["new"]
+            monkeypatch.setenv("GEMINI_PSID", "synthetic-browser-account-b")
+            return claimed
+
+        monkeypatch.setattr(harness.store, "claim", switched)
+    else:
+        original = harness.store.finish
+
+        def switched(*args, **kwargs):
+            saved = original(*args, **kwargs)
+            if kwargs["state"] == "dispatched":
+                assert saved
+                monkeypatch.setenv("GEMINI_PSID", "synthetic-browser-account-b")
+            return saved
+
+        monkeypatch.setattr(harness.store, "finish", switched)
+
+    result = asyncio.run(harness.service.observe(CID, **harness.input_arguments()))
+    assert not result.ok and result.error_code == DomainErrorCode.AUTH_REQUIRED
+    assert result.data is None and not harness.rfb.inputs
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-browser-account-a")
+    assert harness.action()["state"] == ("claimed" if stage == "claim" else "dispatched")
+    duplicate = asyncio.run(harness.service.observe(CID, **harness.input_arguments()))
+    assert duplicate.ok and duplicate.data.state == "duplicate"
+    assert not harness.rfb.inputs
+
+
+@pytest.mark.parametrize("state", ["dispatched", "verified"])
+def test_failed_browser_action_checkpoint_never_claims_success_or_replays(harness, monkeypatch, state):
+    original = harness.store.finish
+
+    def reject(*args, **kwargs):
+        if kwargs["state"] == state:
+            return False
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(harness.store, "finish", reject)
+    result = asyncio.run(harness.service.observe(CID, **harness.input_arguments()))
+    assert not result.ok and result.error_code == DomainErrorCode.VERIFICATION_FAILED
+    assert result.data is not None and result.data.action_state == "outcome_unverified"
+    assert len(harness.rfb.inputs) == (1 if state == "verified" else 0)
+    assert result.data.input_sent is (state == "verified")
+    assert harness.action()["state"] == "outcome_unverified"
+    duplicate = asyncio.run(harness.service.observe(CID, **harness.input_arguments()))
+    assert duplicate.ok and duplicate.data.state == "duplicate"
+    assert len(harness.rfb.inputs) == (1 if state == "verified" else 0)
+
+
+def test_browser_account_switch_while_connecting_stops_before_screenshot(harness):
+    harness.switch_at = "enter"
+    result = asyncio.run(harness.service.observe(CID))
+    assert not result.ok and result.error_code == DomainErrorCode.AUTH_REQUIRED
+    assert result.data is None and harness.rfb.captures == 0
+
+
+def test_provider_switch_never_reads_new_accounts_browser_task(harness, monkeypatch):
+    from dataclasses import replace
+
+    def provider():
+        monkeypatch.setenv("GEMINI_PSID", "synthetic-browser-account-b")
+        return harness.client
+
+    harness.service.dependencies = replace(harness.dependencies, client_provider=provider)
+    result = asyncio.run(harness.service.observe(CID))
+    assert not result.ok and result.error_code == DomainErrorCode.AUTH_REQUIRED
+    assert result.data is None and not harness.task_reads and not harness.turn_reads
+
+
+@pytest.mark.parametrize("identity", ["response_id", "candidate"])
+def test_unspecified_read_only_turn_requires_valid_observed_identities(harness, identity):
+    harness.turn[identity] = "invalid" if identity == "response_id" else [None]
+    result = asyncio.run(harness.service.observe(CID))
+    assert not result.ok and not harness.connections
+
+
+@pytest.mark.parametrize("scope", ["account", "candidate"])
+def test_identical_browser_frames_are_isolated_by_account_and_candidate(harness, monkeypatch, scope):
+    first = asyncio.run(harness.service.observe(CID))
+    assert first.ok
+    harness.rfb.captures = 0
+    if scope == "account":
+        monkeypatch.setenv("GEMINI_PSID", "synthetic-browser-account-b")
+    else:
+        harness.turn["candidate"][0] = "rc_other"
+    second = asyncio.run(harness.service.observe(CID))
+    assert second.ok and first.data.frame_sha256 == second.data.frame_sha256
+    assert first.data.artifacts[0].id != second.data.artifacts[0].id
+    assert first.data.artifacts[0].local_path != second.data.artifacts[0].local_path

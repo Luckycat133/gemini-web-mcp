@@ -515,7 +515,7 @@ def test_read_result_exact_saved_turn_releases_cleanup(store, monkeypatch):
     assert updated.cleanup_state == "completed"
     finalize.assert_awaited_once_with(
         "c_one", retain_chat=False, delete_after_seconds=None,
-        source="gemini_run_task", client=client,
+        source="gemini_run_task", client=client, expected_account=record.account_key,
     )
 
 
@@ -1564,7 +1564,7 @@ def test_cached_task_result_retries_unknown_schedule_guard_before_cleanup(store,
     assert all(call.args[:2] == (client, "c_one") for call in guard.await_args_list)
     metadata.assert_awaited_once()
     finalize.assert_awaited_once_with(
-        "c_one", retain_chat=False, delete_after_seconds=None, source="gemini_run_task", client=client,
+        "c_one", retain_chat=False, delete_after_seconds=None, source="gemini_run_task", client=client, expected_account=record.account_key,
     )
 
 
@@ -1937,3 +1937,28 @@ def test_task_account_switch_after_first_file_stops_next_download(store, monkeyp
     assert not result.ok and result.meta.verification_status == 'account_mismatch_or_unbound'
     assert saver.await_count == 1
     finalize.assert_not_awaited()
+
+
+@pytest.mark.parametrize("schedules", [[], ["schedule_original_account"]])
+def test_task_account_switch_during_cleanup_release_stops_finalize_and_retention(store, monkeypatch, schedules):
+    record = _read_record(store, retain_chat=False)
+    client = TaskClient(history=_history(_model_turn("c_one", "r_one", "rc_id", "private synthetic answer")))
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one"))
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", AsyncMock(return_value=_metadata(3)))
+    monkeypatch.setattr(task_jobs, "refresh_task_schedule_guard", AsyncMock(return_value=schedules))
+    original = store.release_task_result_cleanup
+
+    def switched(*args, **kwargs):
+        released = original(*args, **kwargs)
+        assert released
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-cleanup-account")
+        return released
+
+    monkeypatch.setattr(store, "release_task_result_cleanup", switched)
+    result = asyncio.run(task_jobs.read_task_operation(
+        record, store=store, client_provider=lambda: client, client_initializer=AsyncMock(),
+        finalize_chat_cleanup=finalize, include_answer=True,
+    ))
+    assert not result.ok and result.data is None
+    finalize.assert_not_awaited()
+    assert store.get(record.operation_id).cleanup_state == "not_scheduled"

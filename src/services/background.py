@@ -19,7 +19,7 @@ from ..domain import CleanupObservation, CleanupState
 from gemini_web_core.domain.operations import LongOperationData, operation_failure_code
 from gemini_web_core.domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
 from gemini_web_core.infrastructure.account_identity import (
-    current_account_key, operation_account_matches,
+    current_account_key, operation_account_matches, uses_omni_video_api,
 )
 from gemini_web_core.infrastructure.operation_store import OperationRecord, OperationStore, RETENTION_SECONDS
 from ..tools.utils import validate_image_paths
@@ -38,8 +38,26 @@ _DISPATCH_SEMAPHORE = threading.BoundedSemaphore(2)
 logger = logging.getLogger(__name__)
 
 
+class _WorkerAccountChanged(PermissionError):
+    """A detached request could not be bound to its original credential."""
+
+
 def worker_active(record: OperationRecord, *, now: float) -> bool:
     return bool(record.worker_token and record.heartbeat_at is not None and now - record.heartbeat_at < 60)
+
+
+def _initial_account_binding(record: OperationRecord, kind: str) -> bool:
+    return bool(record.account_binding_pending and record.phase == "created" and not record.upstream_chat_id
+                and kind in {"media", "research", "task", "notebook_chat"})
+
+
+def _require_worker_dispatch(payload: dict[str, Any], store: OperationStore) -> OperationRecord:
+    record = store.get(payload["operation_id"])
+    if record is None or not store.is_worker_owner(record.operation_id, payload["worker_token"]):
+        raise RuntimeError("Worker claim changed before dispatch.")
+    if not operation_account_matches(record) and not _initial_account_binding(record, payload["kind"]):
+        raise _WorkerAccountChanged("Operation account changed before dispatch.")
+    return record
 
 
 def _run_launch_detached_worker(payload: dict[str, Any], store: OperationStore) -> int:
@@ -49,12 +67,16 @@ def _run_launch_detached_worker(payload: dict[str, Any], store: OperationStore) 
     without binding to a single asyncio event loop across pytest runs.
     """
     with _DISPATCH_SEMAPHORE:
+        # The caller may have been waiting behind other workers, including an
+        # already consumed Task confirmation. Recheck the exact lease here.
+        _require_worker_dispatch(payload, store)
         return _launch_detached_worker(payload, store)
 
 
 def _launch_detached_worker(
     payload: dict[str, Any], store: OperationStore
 ) -> int:
+    _require_worker_dispatch(payload, store)
     # Each worker thread snapshots process-global os.environ itself; nothing is
     # passed in from the dispatcher, so concurrent threads never race on the
     # process environment (e.g. GEMINI_COOKIE_PATH).
@@ -65,6 +87,24 @@ def _launch_detached_worker(
             environment[key] = str(Path(environment[key]).expanduser().resolve())
     package_root = str(Path(__file__).resolve().parents[2])
     environment["PYTHONPATH"] = package_root + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
+    # Capture credentials before starting a child. The process receives one
+    # immutable snapshot; do not combine a queued operation from one account
+    # with a different cookie manager context from the current thread.
+    from gemini_web_core.client_manager import get_extra_cookies
+    from gemini_web_core.cookie_manager import get_cookie_manager
+
+    cookie_data = get_cookie_manager().get_cookie()
+    cookies = dict(get_extra_cookies())
+    source = "browser_worker" if str(getattr(cookie_data, "source", "")).startswith("browser_") else "worker_inherited"
+    record = _require_worker_dispatch(payload, store)
+    psid = environment.get("GEMINI_PSID")
+    credential = "GEMINI_API_KEY" if uses_omni_video_api(record) else "GEMINI_PSID"
+    if environment.get(credential) != os.environ.get(credential):
+        raise _WorkerAccountChanged("Worker credential changed during snapshot.")
+    if not uses_omni_video_api(record) and psid and any(
+            value and value != psid for value in (getattr(cookie_data, "psid", None), cookies.get("__Secure-1PSID"))):
+        raise _WorkerAccountChanged("Worker cookie account did not match its operation.")
+    envelope = {**payload, "auth_cookies": cookies, "auth_source": source}
     # Prompts, attachments and credentials never appear in argv or disk spools.
     process = subprocess.Popen(
         [sys.executable, "-m", "src.operation_worker"], stdin=subprocess.PIPE,
@@ -73,20 +113,12 @@ def _launch_detached_worker(
     )
     assert process.stdin is not None
     try:
-        # The same anonymous pipe also preserves the parent's complete cookie
-        # context. Neither authentication nor request content enters the ledger.
-        from gemini_web_core.client_manager import get_extra_cookies
-        from gemini_web_core.cookie_manager import get_cookie_manager
-
-        cookie_data = get_cookie_manager().get_cookie()
-        source = "browser_worker" if cookie_data and cookie_data.source.startswith("browser_") else "worker_inherited"
-        envelope = {**payload, "auth_cookies": get_extra_cookies(), "auth_source": source}
         process.stdin.write(json.dumps(envelope).encode("utf-8"))
-        process.stdin.close()
-    except Exception:
-        process.stdin.close()
-        raise
-    threading.Thread(target=process.wait, daemon=True, name="gemini-worker-reaper").start()
+    finally:
+        try:
+            process.stdin.close()
+        finally:
+            threading.Thread(target=process.wait, daemon=True, name="gemini-worker-reaper").start()
     return process.pid
 
 
@@ -115,31 +147,49 @@ def _accepted(record: OperationRecord) -> DomainResult[LongOperationData]:
                                 requested_backend=record.requested_model, effective_backend=record.effective_backend)
 
 
+def _dispatch_account_failure() -> DomainResult[LongOperationData]:
+    return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
+                                verification_status="account_mismatch_or_unbound")
+
+
+def _accepted_dispatch(store: OperationStore, record: OperationRecord, may_bind_new: bool) -> DomainResult[LongOperationData]:
+    current = store.get(record.operation_id) or record
+    if operation_account_matches(current) and (may_bind_new or operation_account_matches(record)):
+        return _accepted(current)
+    if may_bind_new:
+        # A first account may be bound inside the detached child. Until the
+        # parent can verify that account, return only the original empty handle.
+        return _accepted(record)
+    return _dispatch_account_failure()
+
+
 async def _dispatch(store: OperationStore, record: OperationRecord, kind: str,
                     request: dict[str, Any] | None = None) -> DomainResult[LongOperationData]:
-    may_bind_new = (record.account_binding_pending and record.phase == "created" and not record.upstream_chat_id
-                    and kind in {"media", "research", "task", "notebook_chat"})
+    may_bind_new = _initial_account_binding(record, kind)
     if not operation_account_matches(record) and not may_bind_new:
-        return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Operation account could not be verified.",
-                                    verification_status="account_mismatch_or_unbound")
+        return _dispatch_account_failure()
     token = uuid.uuid4().hex
     if not store.claim_worker(record.operation_id, token):
-        return _accepted(store.get(record.operation_id) or record)
+        return _accepted_dispatch(store, record, may_bind_new)
     try:
         pid = await asyncio.to_thread(_run_launch_detached_worker, {
             "operation_id": record.operation_id, "worker_token": token, "kind": kind, "request": request or {},
         }, store)
+        if not may_bind_new and not operation_account_matches(record):
+            return _dispatch_account_failure()
         store.bind_worker(record.operation_id, token, pid)
-    except Exception:
+    except Exception as error:
         store.finish_worker(record.operation_id, worker_token=token, state="failed",
                             phase="dispatch_failed",
                             verification_status="worker_not_dispatched", error_code="WORKER_START_FAILED")
         if not (record.upstream_chat_id or record.upstream_operation_id) and operation_account_matches(record):
             store.release_cleanup(record.operation_id)
         store.retire_worker(record.operation_id, token)
+        if isinstance(error, _WorkerAccountChanged) or (not may_bind_new and not operation_account_matches(record)):
+            return _dispatch_account_failure()
         return DomainResult.failure(DomainErrorCode.INTERNAL_ERROR, "The background worker could not be started.",
                                     verification_status="worker_not_dispatched")
-    return _accepted(store.get(record.operation_id) or record)
+    return _accepted_dispatch(store, record, may_bind_new)
 
 
 async def submit_media(request: dict[str, Any], *, operation: str,

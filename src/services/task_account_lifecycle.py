@@ -24,7 +24,7 @@ def _account_failure() -> DomainResult[Any]:
 
 
 async def delete_task_and_reconcile(service: Any, chat_id: str, *, store: OperationStore | None = None,
-                                    cleanup_observer: Callable[[str], Any] | None = None) -> DomainResult[Any]:
+                                    cleanup_observer: Callable[..., Any] | None = None) -> DomainResult[Any]:
     """Reconcile exact verified absence; a sent but uncertain deletion is never retried."""
     initial_owner = current_account_key()
     try:
@@ -46,13 +46,17 @@ async def delete_task_and_reconcile(service: Any, chat_id: str, *, store: Operat
         return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED, 'The verified Task identity did not match.',
                                     verification_status='task_identity_unverified')
     try:
+        operations = store or OperationStore()
         if current_account_key() != owner:
             return _account_failure()
-        (store or OperationStore()).observe_task_deletion(chat_id)
+        operations.observe_task_deletion(chat_id)
         if current_account_key() != owner:
             return _account_failure()
         if cleanup_observer is not None:
-            cleanup_observer(chat_id)
+            # The core cleanup ledger exposes an explicit owner fence; use
+            # that fence rather than allowing the callback to select a new
+            # account for the same verified conversation deletion.
+            cleanup_observer(chat_id, expected_account=owner)
         if current_account_key() != owner:
             return _account_failure()
     except Exception:

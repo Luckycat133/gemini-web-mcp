@@ -117,6 +117,45 @@ def test_worker_start_failure_is_not_provider_acceptance(store, tmp_path, monkey
     assert record.state == "failed" and not record.cleanup_protected and record.worker_token is None
 
 
+def test_background_dispatch_scrubs_original_handle_when_account_switches_during_launch(store, tmp_path, monkeypatch):
+    def switched(*args):
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return 12345
+
+    monkeypatch.setattr(background, "_launch_detached_worker", switched)
+    result = asyncio.run(background.submit_media(request(tmp_path), operation="media",
+        operation_id="op_" + "e" * 32))
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
+
+
+@pytest.mark.parametrize("change", ["foreign_cookies", "account_switch"])
+def test_worker_spawn_never_hands_request_to_a_foreign_credential_snapshot(store, monkeypatch, change):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from gemini_web_core import client_manager, cookie_manager
+
+    store.create("op_claimed", "gemini_run_task")
+    assert store.claim_worker("op_claimed", "worker")
+    owner_psid = "synthetic-background-account"
+    cookie = SimpleNamespace(source="worker_inherited", psid=owner_psid)
+    monkeypatch.setattr(cookie_manager, "get_cookie_manager", lambda: SimpleNamespace(get_cookie=lambda: cookie))
+
+    def cookies():
+        if change == "account_switch":
+            monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return {"__Secure-1PSID": "foreign-synthetic-account"}
+
+    monkeypatch.setattr(client_manager, "get_extra_cookies", cookies)
+    spawn = Mock(side_effect=AssertionError("a foreign worker must not spawn"))
+    monkeypatch.setattr(background.subprocess, "Popen", spawn)
+    payload = {"operation_id": "op_claimed", "worker_token": "worker", "kind": "task_input",
+               "request": {"prompt": "synthetic-private-request"}}
+    with pytest.raises(PermissionError):
+        background._run_launch_detached_worker(payload, store)
+    spawn.assert_not_called()
+
+
 def test_lease_takeover_rejects_old_worker_writes(tmp_path):
     now = [100.0]
     store = OperationStore(tmp_path / "op.sqlite", clock=lambda: now[0])
@@ -156,6 +195,56 @@ def test_crash_after_saving_is_recovered_and_results_remain_repeatable_after_cle
     assert first.data.cleanup.state == CleanupState.COMPLETED
     finalize.assert_awaited_once()
     initializer.assert_not_awaited()
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_completed_media_cleanup_account_switch_scrubs_all_result_paths(store, tmp_path, monkeypatch, raises):
+    artifact = completed_media(store, tmp_path)
+    store.retire_worker("job", "worker")
+
+    async def finalize(*args, **kwargs):
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        if raises:
+            raise OSError("synthetic cleanup failure")
+        return CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_test")
+
+    service = OperationService(store, lambda: None, AsyncMock(), finalize)
+    result = asyncio.run(service.get_result("job"))
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
+    assert artifact.local_path not in str(result.to_dict())
+    assert store.get("job").cleanup_state == "not_scheduled"
+
+
+def test_completed_media_account_switch_during_release_never_dispatches_cleanup(store, tmp_path, monkeypatch):
+    completed_media(store, tmp_path)
+    store.retire_worker("job", "worker")
+    original = store.release_completed_media_cleanup
+
+    def release_then_switch(*args, **kwargs):
+        released = original(*args, **kwargs)
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return released
+
+    monkeypatch.setattr(store, "release_completed_media_cleanup", release_then_switch)
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_test"))
+    result = asyncio.run(OperationService(store, lambda: None, AsyncMock(), finalize).get_result("job"))
+    assert not result.ok and result.data is None
+    finalize.assert_not_awaited()
+
+
+def test_wait_result_progress_callback_cannot_expose_old_account_artifact(store, tmp_path, monkeypatch):
+    completed_media(store, tmp_path)
+    store.retire_worker("job", "worker")
+    store.update_cleanup("job", "completed")
+
+    async def progress(*args):
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+
+    result = asyncio.run(OperationService(store, lambda: None, AsyncMock()).get_result(
+        "job", wait_seconds=1, on_progress=progress))
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
 
 
 def test_completed_media_status_is_read_only_and_changed_files_fail_verification(store, tmp_path):
@@ -221,6 +310,7 @@ def test_failed_background_job_returns_typed_failure_and_cleanup_evidence(store,
 
 
 def test_complete_authentication_is_transferred_only_in_the_anonymous_pipe(store, tmp_path, monkeypatch):
+    from types import SimpleNamespace
     cookie = "SYNTHETIC_COOKIE_NOT_FOR_ARGV_OR_SQLITE"
     writes = []
     class Input:
@@ -237,7 +327,9 @@ def test_complete_authentication_is_transferred_only_in_the_anonymous_pipe(store
         assert cookie not in repr(args)
         assert kwargs["stdin"] == subprocess.PIPE and kwargs["stdout"] == subprocess.DEVNULL
         return Process()
-    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSID": cookie})
+    monkeypatch.setattr("gemini_web_core.cookie_manager.get_cookie_manager",
+                        lambda: SimpleNamespace(get_cookie=lambda: None))
+    monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {"__Secure-1PSIDTS": cookie})
     monkeypatch.setattr(background.subprocess, "Popen", popen)
     result = asyncio.run(background.submit_media(request(tmp_path), operation="media"))
     assert result.ok and cookie.encode() in writes[0]
@@ -316,6 +408,8 @@ def test_research_worker_keeps_observing_a_late_plan_without_replaying_query(sto
 
 
 def test_detached_worker_survives_call_loop_and_deleted_caller_directory(store, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     bootstrap = '''
 import asyncio, json
 from pathlib import Path
@@ -355,6 +449,8 @@ asyncio.run(operation_worker.run_worker(json.load(__import__('sys').stdin)))
         return process
     monkeypatch.setattr(background.subprocess, "Popen", popen)
     monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {})
+    monkeypatch.setattr("gemini_web_core.cookie_manager.get_cookie_manager",
+                        lambda: SimpleNamespace(get_cookie=lambda: None))
     caller = tmp_path / "temporary-caller"
     caller.mkdir()
     monkeypatch.chdir(caller)
@@ -378,6 +474,7 @@ asyncio.run(operation_worker.run_worker(json.load(__import__('sys').stdin)))
 
 def test_worker_paths_are_absolute_before_changing_cwd(store, tmp_path, monkeypatch):
     import io
+    from types import SimpleNamespace
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GEMINI_CLEANUP_DB_PATH", "relative/cleanup.sqlite")
@@ -398,7 +495,13 @@ def test_worker_paths_are_absolute_before_changing_cwd(store, tmp_path, monkeypa
 
     monkeypatch.setattr(background.subprocess, "Popen", popen)
     monkeypatch.setattr("gemini_web_core.client_manager.get_extra_cookies", lambda: {})
-    background._launch_detached_worker({"kind": "media"}, store)
+    monkeypatch.setattr("gemini_web_core.cookie_manager.get_cookie_manager",
+                        lambda: SimpleNamespace(get_cookie=lambda: None))
+    store.create("op_worker_paths", "gemini_generate_media")
+    assert store.claim_worker("op_worker_paths", "worker-token")
+    background._launch_detached_worker({
+        "kind": "media", "operation_id": "op_worker_paths", "worker_token": "worker-token",
+    }, store)
     env = captured["env"]
     assert env["GEMINI_OPERATION_DB_PATH"] == str(store.path.resolve())
     assert env["GEMINI_CLEANUP_DB_PATH"] == str((tmp_path / "relative/cleanup.sqlite").resolve())

@@ -36,6 +36,9 @@ See [Notebook, Chat and Task workflows](notebook-task-workflows.md) and the late
 
 Task browser checks cover initial full-frame coverage, raw pixel format, vertical scroll, input release on failure, stale-frame refusal, claimed-action deduplication, pre-dispatch-only connection retries, account/VM/turn isolation, idle/shutdown closure, and no persistent VM credentials. Schedule checks include all six recurrence shapes, nanosecond-preserving UTC normalization, pre/post/CAS account fences, bounded failure/no-op output, complete-list deletion proof and owned-thread lifecycle. Live checks must use explicit synthetic resources and independently verify teardown.
 
+Approval and owned-cleanup checks must bind the original account, exact operation/response/candidate and durable worker/action claim through every asynchronous or dependency boundary. Reject a stale or incomplete card before dispatch, retain consumed claims when continuation is uncertain, and keep old-account artifact locators and cleanup observations out of switched-account results. Pass the original account explicitly into core cleanup APIs that accept it.
+
+The SQLite transaction rollback gate in `tests/test_legacy_account_ledger.py::test_account_change_during_approval_write_rolls_back_exact_legacy_scope` (claim, finish and release) exercises the installed `gemini-web-core`, not an MCP replacement. Core 0.1.30 (d95dc91) snapshots the current account before those SQL mutations but omits the pre-commit account recheck; these three cases must stay failing until the dependency restores rollback. MCP caller fences prevent uncertain dispatch or readback; they cannot repair a commit inside the dependency. Do not weaken or mock out this gate or substitute an MCP-local approval ledger.
 
 ## Unified MCP and migration boundary
 

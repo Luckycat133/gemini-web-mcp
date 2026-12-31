@@ -57,7 +57,7 @@ def _validate_input(value: Any) -> dict[str, Any]:
     return value
 
 
-def _save_frame(data: bytes, chat_id: str, rid: str, root: Path) -> tuple[Artifact, str]:
+def _save_frame(data: bytes, chat_id: str, rid: str, rcid: str, owner: str, root: Path) -> tuple[Artifact, str]:
     from PIL import Image
 
     if not data or len(data) > _MAX_FRAME_BYTES:
@@ -68,7 +68,7 @@ def _save_frame(data: bytes, chat_id: str, rid: str, root: Path) -> tuple[Artifa
             raise ValueError('The browser frame is not a bounded PNG.')
         image.verify()
     digest = hashlib.sha256(data).hexdigest()
-    identity = hashlib.sha256((chat_id + '|' + rid).encode()).hexdigest()[:24]
+    identity = hashlib.sha256('\0'.join((owner, chat_id, rid, rcid)).encode()).hexdigest()[:24]
     directory = root / 'artifacts' / 'task-browser' / identity
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / (digest + '.png')
@@ -113,7 +113,7 @@ class TaskBrowserService:
 
     async def observe(self, chat_id: str, **arguments: Any) -> DomainResult[TaskBrowserObservation]:
         owner = self.dependencies.account_key()
-        bound_owner: list[str] = []
+        bound_owner: list[str] = [owner] if owner is not None else []
 
         async def observe_before_dispatch() -> DomainResult[TaskBrowserObservation]:
             for attempt in range(3):
@@ -170,7 +170,7 @@ class TaskBrowserService:
                 return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, str(exc))
         elif action_id is not None or expected_frame_sha256 is not None:
             return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, 'Input metadata requires browser_input.')
-        owner = self.dependencies.account_key()
+        owner = _bound_owner[0] if _bound_owner else self.dependencies.account_key()
         claimed = False
         input_sent: bool | None = False
         observed: dict[str, Any] | None = None
@@ -181,12 +181,16 @@ class TaskBrowserService:
             if not now or owner is not None and owner != now:
                 return self._account_failure()
             owner = now
-            if _bound_owner is not None:
+            if _bound_owner is not None and not _bound_owner:
                 _bound_owner.append(owner)
             client = self.dependencies.client_provider()
+            if self.dependencies.account_key() != owner:
+                return self._account_failure()
             phase = 'action_lookup'
             if browser_input is not None and action_id is not None:
                 previous = self.store.read(owner, action_id)
+                if self.dependencies.account_key() != owner:
+                    return self._account_failure()
                 if previous is not None:
                     if previous.get('candidate_id') is not None and previous['candidate_id'] != candidate_id:
                         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, 'The action ID belongs to another candidate.')
@@ -217,19 +221,25 @@ class TaskBrowserService:
             candidate = observed.get('candidate')
             rid = observed.get('response_id')
             if (not isinstance(candidate, list) or not candidate or not isinstance(rid, str)
+                    or not _RID.fullmatch(rid) or not isinstance(candidate[0], str) or not _RCID.fullmatch(candidate[0])
+                    or observed.get('candidate_id') not in (None, candidate[0])
                     or response_id is not None and rid != response_id
                     or candidate_id is not None and candidate[0] != candidate_id):
                 raise ValueError('The browser response identity did not match.')
-            response_id, candidate_id = rid, candidate[0]
+            response_id, candidate_id = rid, cast(str, candidate[0])
             phase = 'connect'
             async with self.dependencies.connection(client, observed) as rfb:
+                if self.dependencies.account_key() != owner:
+                    return self._account_failure()
                 phase = 'capture_frame'
                 before = await await_before_deadline(rfb.screenshot_png(), timeout=30)
                 if self.dependencies.account_key() != owner:
                     return self._account_failure()
                 if browser_input is not None:
                     if hashlib.sha256(before).hexdigest() != expected_frame_sha256:
-                        artifact, digest = _save_frame(before, chat_id, rid, self.store.path.resolve().parent)
+                        artifact, digest = _save_frame(before, chat_id, rid, candidate_id, owner, self.store.path.resolve().parent)
+                        if self.dependencies.account_key() != owner:
+                            return self._account_failure()
                         return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED,
                             'The browser frame changed; inspect the new screenshot before sending a new action.',
                             data=TaskBrowserObservation(chat_id, rid, candidate_id or '', 'frame_changed', digest, (artifact,)),
@@ -246,12 +256,17 @@ class TaskBrowserService:
                     claim = self.store.claim(account_key=owner, chat_id=chat_id, response_id=rid, action_id=action_id or '',
                                              action=browser_input['kind'], expected_frame_sha256=expected_frame_sha256 or '',
                                              candidate_id=candidate_id)
+                    if self.dependencies.account_key() != owner:
+                        return self._account_failure()
                     if not claim['new']:
                         return DomainResult.success(TaskBrowserObservation(chat_id, rid, candidate_id or '', 'duplicate',
                             action_id=action_id, action_state=claim['state'], input_sent=False), verification_status='browser_input_not_repeated')
                     claimed = True
                     phase = 'dispatch'
-                    self.store.finish(owner, action_id or '', state='dispatched')
+                    if not self.store.finish(owner, action_id or '', state='dispatched'):
+                        raise RuntimeError('The browser input dispatch checkpoint was not saved.')
+                    if self.dependencies.account_key() != owner:
+                        return self._account_failure()
                     input_sent = None
                     kind = browser_input['kind']
                     if kind == 'click':
@@ -277,11 +292,14 @@ class TaskBrowserService:
                             frame_sha256=known_frame_sha256, upstream_status=status,
                         ), verification_status='browser_frame_hash_matched')
                 phase = 'save_frame'
-                artifact, digest = _save_frame(frame, chat_id, rid, self.store.path.resolve().parent)
+                artifact, digest = _save_frame(frame, chat_id, rid, candidate_id, owner, self.store.path.resolve().parent)
                 if self.dependencies.account_key() != owner:
                     return self._account_failure()
                 if claimed:
-                    self.store.finish(owner, action_id or '', state='verified', artifact_id=artifact.id)
+                    if not self.store.finish(owner, action_id or '', state='verified', artifact_id=artifact.id):
+                        raise RuntimeError('The browser input verification checkpoint was not saved.')
+                    if self.dependencies.account_key() != owner:
+                        return self._account_failure()
                 return DomainResult.success(TaskBrowserObservation(chat_id, rid, candidate_id or '', 'input_sent' if claimed else 'frame_ready',
                     digest, (artifact,), action_id, 'verified' if claimed else None, input_sent, status),
                     warnings=(DomainWarning(code='browser_effect_unverified', message='Input was dispatched and a subsequent frame saved; website effects need independent verification.'),) if claimed else (),

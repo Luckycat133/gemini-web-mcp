@@ -132,17 +132,63 @@ def test_observer_switch_or_failure_is_safe(environment):
     task(store, 'op_missing', CID)
     service = AsyncMock()
     service.delete_task.return_value = verified()
-    def switched(_cid):
+    def switched(_cid, *, expected_account):
+        assert expected_account == current_account_key()
         monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-b')
         raise ValueError('PRIVATE ERROR')
     result = execute(service, store, switched)
     assert not result.ok and result.error.code == DomainErrorCode.AUTH_REQUIRED and result.data is None
     monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-a')
-    def failed(_cid):
+    def failed(_cid, *, expected_account):
+        assert expected_account == current_account_key()
         raise ValueError('PRIVATE ERROR')
     result = execute(service, store, failed)
     assert result.ok and any(w.code == 'local_cleanup_unverified' for w in result.warnings)
     assert 'PRIVATE ERROR' not in str(result)
+
+
+def test_cleanup_observer_receives_explicit_owner_to_prevent_other_account_reconciliation(environment):
+    store, cleanup, monkeypatch = environment
+    original_owner = current_account_key()
+    task(store, 'op_owned', CID)
+    cleanup._store.schedule(original_owner, CID, 0, 'synthetic', retain=False)
+    monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-b')
+    another_owner = current_account_key()
+    cleanup._store.schedule(another_owner, CID, 0, 'synthetic', retain=False)
+    monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-a')
+    service = AsyncMock()
+    service.delete_task.return_value = verified()
+
+    def observer(cid, *, expected_account=None):
+        monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-b')
+        cleanup.record_explicit_verified_absence(cid, expected_account=expected_account)
+
+    result = execute(service, store, observer)
+    assert not result.ok and result.data is None
+    assert cleanup._store.get(another_owner, CID)['state'] == 'pending'
+    assert cleanup._store.get(original_owner, CID)['state'] == 'pending'
+
+
+def test_account_change_during_local_store_creation_never_reconciles_foreign_task(environment, monkeypatch):
+    from src.services import task_account_lifecycle
+    from unittest.mock import Mock
+
+    store, _, _ = environment
+    task(store, 'op_owned', CID)
+    observer = Mock()
+    service = AsyncMock()
+    service.delete_task.return_value = verified()
+
+    def changed_store():
+        monkeypatch.setenv('GEMINI_PSID', 'synthetic-account-b')
+        return type('LocalStore', (), {'observe_task_deletion': observer})()
+
+    monkeypatch.setattr(task_account_lifecycle, 'OperationStore', changed_store)
+    result = asyncio.run(delete_task_and_reconcile(service, CID))
+    assert not result.ok and result.data is None
+    observer.assert_not_called()
+    assert store.get('op_owned').cleanup_protected
+    assert store.get('op_owned').phase == 'observed'
 
 
 def test_old_pre_post_task_details_are_removed(environment):

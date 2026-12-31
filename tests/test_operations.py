@@ -319,7 +319,8 @@ def test_result_finalizes_only_own_chat_and_preserves_inline_report(tmp_path):
     assert result.ok and result.data.report == "body with sources"
     assert result.data.cleanup.state == CleanupState.COMPLETED
     assert result.data.continuation_possible is False
-    finalize.assert_awaited_once_with("c_1", retain_chat=False, delete_after_seconds=42, source="gemini_research")
+    finalize.assert_awaited_once_with("c_1", retain_chat=False, delete_after_seconds=42, source="gemini_research",
+                                      expected_account=store.get("op_1").account_key)
     assert store.get("op_1").cleanup_state == "completed"
     cached = asyncio.run(service.get_result("op_1"))
     assert cached.meta.verification_status == "research_artifact_verified"
@@ -889,3 +890,25 @@ def test_account_change_during_first_report_read_prevents_second_read(monkeypatc
     assert not result.ok and result.meta.verification_status == "account_mismatch_or_unbound"
     assert client.fetch_latest_chat_response.await_count == 1
     assert store.get("bound").cleanup_protected
+
+
+def test_research_account_switch_during_cleanup_release_never_invokes_finalizer(tmp_path, monkeypatch):
+    store = OperationStore(tmp_path / "operations.sqlite")
+    store.create("op_release_switch", "gemini_research")
+    store.update("op_release_switch", state="running", phase="start_returned", upstream_chat_id="c_owned")
+    document = SimpleNamespace(ready=True, content="PRIVATE_SYNTHETIC_REPORT", markdown="PRIVATE_SYNTHETIC_REPORT")
+    client = SimpleNamespace(fetch_latest_chat_response=AsyncMock(
+        return_value=SimpleNamespace(deep_research_document=document)))
+    original = store.release_cleanup
+
+    def switched(*args, **kwargs):
+        original(*args, **kwargs)
+        monkeypatch.setenv("GEMINI_PSID", "different-synthetic-account")
+
+    monkeypatch.setattr(store, "release_cleanup", switched)
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_owned"))
+    result = asyncio.run(OperationService(store, lambda: client, AsyncMock(), finalize).get_result("op_release_switch"))
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
+    finalize.assert_not_awaited()
+    assert store.get("op_release_switch").cleanup_state == "not_scheduled"

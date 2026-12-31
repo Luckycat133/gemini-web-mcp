@@ -372,7 +372,12 @@ def test_launch_detached_worker_does_not_mutate_process_environ(monkeypatch, tmp
     monkeypatch.setattr("gemini_web_core.cookie_manager.get_cookie_manager",
                         lambda: SimpleNamespace(get_cookie=lambda: SimpleNamespace(source="browser_chrome")))
 
-    store = SimpleNamespace(path=tmp_path / "operations.sqlite")
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-detached-worker-account")
+    store = OperationStore(tmp_path / "operations.sqlite")
+    store.create("op_1", "gemini_generate_media")
+    assert store.claim_worker("op_1", "t")
     payload = {"kind": "media", "operation_id": "op_1", "worker_token": "t", "request": {}}
 
     # No explicit snapshot: must not mutate process-global os.environ.

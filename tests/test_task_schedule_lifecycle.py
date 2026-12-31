@@ -1,7 +1,7 @@
 """Only verified schedule deletion may release owned disposable Tasks."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -69,6 +69,7 @@ def test_verified_last_plan_deletes_only_owned_disposable_task(environment):
     result = execute(service, store, cleanup)
     assert result.ok and not guards.protects('c_owned', state['owner'])
     assert cleanup.await_count == 1 and cleanup.await_args.args[0] == 'c_owned'
+    assert cleanup.await_args.kwargs['expected_account'] == state['owner']
     assert store.get('op_owned').cleanup_state == 'completed'
     assert all(guards.protects(cid, state['owner']) for cid in ('c_retained', 'c_unsaved', 'c_user'))
 
@@ -126,6 +127,68 @@ def test_account_change_during_cleanup_scrubs_result(environment):
     assert not result.ok and result.error.code == DomainErrorCode.AUTH_REQUIRED and result.data is None
     state['restore']()
     assert store.get('op_owned').cleanup_state != 'completed'
+
+
+@pytest.mark.parametrize("mismatch", ["schedule_id", "action", "verified"])
+def test_only_exact_verified_delete_can_release_a_schedule_guard(environment, mismatch):
+    state, store, guards = environment
+    owned_task(store, handle="op_owned", chat_id="c_owned")
+    guards.replace_chat(state["owner"], "c_owned", ["schedule-fixture"])
+    fields = {"action": "delete", "schedule_id": "schedule-fixture", "verified": True, "changed": True}
+    fields[mismatch] = {"schedule_id": "different-schedule", "action": "update", "verified": 1}[mismatch]
+    service = AsyncMock()
+    service.delete_schedule.return_value = DomainResult.success(TaskScheduleMutationData(**fields))
+    cleanup = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED))
+    result = execute(service, store, cleanup)
+    assert not result.ok and result.meta.verification_status == "schedule_identity_unverified"
+    assert guards.protects("c_owned", state["owner"])
+    cleanup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["guard_lookup", "record_lookup", "client_provider"])
+def test_account_change_before_owned_task_cleanup_never_dispatches_finalizer(environment, monkeypatch, stage):
+    state, store, guards = environment
+    owned_task(store, handle="op_owned", chat_id="c_owned")
+    guards.replace_chat(state["owner"], "c_owned", ["schedule-fixture"])
+    service = AsyncMock()
+    service.delete_schedule.return_value = deletion()
+    cleanup = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED))
+    def provider():
+        return object()
+    if stage == "guard_lookup":
+        original = TaskScheduleGuardStore.chats_for_schedule
+
+        def lookup(self, *args, **kwargs):
+            chats = original(self, *args, **kwargs)
+            state["switch"]()
+            return chats
+
+        monkeypatch.setattr(TaskScheduleGuardStore, "chats_for_schedule", lookup)
+        forget = Mock()
+        monkeypatch.setattr(TaskScheduleGuardStore, "forget_verified_absent", forget)
+    elif stage == "record_lookup":
+        original = store.disposable_task_records
+
+        def lookup(*args, **kwargs):
+            records = original(*args, **kwargs)
+            state["switch"]()
+            return records
+
+        monkeypatch.setattr(store, "disposable_task_records", lookup)
+    else:
+        def provider():
+            state["switch"]()
+            return object()
+    result = asyncio.run(task_schedule_lifecycle.delete_schedule_and_release(
+        service, "schedule-fixture", max_chars=10, client_provider=provider,
+        finalize_cleanup=cleanup, store=store))
+    assert not result.ok and result.error.code == DomainErrorCode.AUTH_REQUIRED
+    assert result.data is None
+    cleanup.assert_not_awaited()
+    state["restore"]()
+    assert store.get("op_owned").cleanup_state != "completed"
+    if stage == "guard_lookup":
+        forget.assert_not_called()
 
 
 @pytest.mark.parametrize('kind', ['retained', 'unsaved', 'unowned'])

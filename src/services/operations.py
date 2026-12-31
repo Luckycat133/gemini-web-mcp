@@ -141,6 +141,8 @@ class OperationService:
                 except TimeoutError:
                     pass
                 else:
+                    if not operation_account_matches(record):
+                        return _account_mismatch()
                     data = result.data
                     if (not result.ok or data is None or data.state == OperationState.COMPLETED
                             or data.input_required or data.needs_attention or data.setup_required
@@ -150,7 +152,11 @@ class OperationService:
                                 await on_progress(float(wait_seconds), float(wait_seconds), f"{record.operation}: finished")
                             except Exception:
                                 pass
+                        if not operation_account_matches(record):
+                            return _account_mismatch()
                         return result
+            if not operation_account_matches(record):
+                return _account_mismatch()
             now_mono = clock()
             remaining = deadline - now_mono
             if remaining <= 0:
@@ -171,6 +177,8 @@ class OperationService:
                     )
                 except Exception:
                     pass
+                if not operation_account_matches(record):
+                    return _account_mismatch()
             await asyncio.sleep(min(_next_wait_poll_seconds(now_mono - started), remaining))
 
     def _load_operation(
@@ -307,15 +315,21 @@ class OperationService:
             if record.state == "completed" and not artifacts:
                 raise ValueError("completed operation has no saved artifacts")
         except (OSError, ValueError):
+            if not operation_account_matches(record):
+                return _account_mismatch()
             return DomainResult.failure(
                 DomainErrorCode.CAPABILITY_UNAVAILABLE, "A saved media artifact is missing or no longer matches its verification.",
                 verification_status="local_artifact_unavailable",
             )
+        if not operation_account_matches(record):
+            return _account_mismatch()
         if upstream_id and not active and (
             record.state == "running"
             or (include_artifacts and not artifacts)
         ):
             await resume_media_worker(self.store, record)
+            if not operation_account_matches(record):
+                return _account_mismatch()
             record = self.store.get(record.operation_id) or record
             if not operation_account_matches(record):
                 return _account_mismatch()
@@ -330,15 +344,26 @@ class OperationService:
                 and (record.cleanup_protected or record.cleanup_state == "not_scheduled")
                 and self.finalize_chat_cleanup is not None):
             # Verified local metadata makes result reads repeatable even after deletion.
-            if operation_account_matches(record) and self.store.release_completed_media_cleanup(record.operation_id):
+            if not operation_account_matches(record):
+                return _account_mismatch()
+            released = self.store.release_completed_media_cleanup(record.operation_id)
+            if not operation_account_matches(record):
+                return _account_mismatch()
+            if released:
                 try:
                     cleanup = await self.finalize_chat_cleanup(
                         record.upstream_chat_id, retain_chat=False, delete_after_seconds=record.delete_after_seconds,
-                        source=record.operation,
+                        source=record.operation, expected_account=record.account_key,
                     )
+                    if not operation_account_matches(record):
+                        return _account_mismatch()
                     self.store.update_cleanup(record.operation_id, cleanup.state.value)
                 except Exception:
+                    if not operation_account_matches(record):
+                        return _account_mismatch()
                     warnings = (DomainWarning(code="cleanup_unverified", message="Media cleanup remains pending."),)
+        if not operation_account_matches(record):
+            return _account_mismatch()
         state = OperationState.COMPLETED if artifacts else OperationState(record.state)
         if not artifacts and not active and not upstream_id and state not in {OperationState.FAILED, OperationState.UNAVAILABLE}:
             state = OperationState.PARTIAL
@@ -397,11 +422,16 @@ class OperationService:
                         if not self._research_access(record):
                             return _account_mismatch()
                         return self._report_partial(record, "research_artifact_unverified")
+                    if not self._research_access(record):
+                        return _account_mismatch()
                     if verified is None:
                         return self._report_partial(record, "research_artifact_unverified")
                     self.store.release_cleanup(record.operation_id)
+                    if not self._research_access(record):
+                        return _account_mismatch()
                     cleanup = await self.finalize_chat_cleanup(record.upstream_chat_id, retain_chat=False,
-                        delete_after_seconds=record.delete_after_seconds, source=record.operation)
+                        delete_after_seconds=record.delete_after_seconds, source=record.operation,
+                        expected_account=record.account_key)
                     if not self._research_access(record):
                         return _account_mismatch()
                     self.store.update_cleanup(record.operation_id, cleanup.state.value)
@@ -424,6 +454,8 @@ class OperationService:
                 if not self._research_access(record):
                     return _account_mismatch()
                 return self._report_partial(record, "research_artifact_unverified")
+        if not self._research_access(record):
+            return _account_mismatch()
         preview = full_text[:RESEARCH_REPORT_PREVIEW_CHARS] if full_text is not None and include_report else None
         inline = None
         if preview is not None:

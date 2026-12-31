@@ -613,12 +613,16 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
         # Scheduling and initialization are awaits; recheck all local bytes
         # immediately before the atomic cleanup release.
         _revalidate_task_output(record, store)
+        if not operation_account_matches(record):
+            return None, ()
         if not schedules and finalize is None:
             # The answer may be returned now, but the original cleanup policy
             # has not been applied. Leave protection for a later result read.
             raise RuntimeError('cleanup callback unavailable')
         terminal = 'failed' if state == OperationState.FAILED else 'completed'
         if not store.release_task_result_cleanup(record.operation_id, terminal_state=terminal):
+            return None, ()
+        if not operation_account_matches(record):
             return None, ()
         if schedules:
             store.update_cleanup(record.operation_id, CleanupState.RETAINED.value)
@@ -627,7 +631,7 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
                               message='The Task thread is retained because deleting it would also delete its schedules.'),)
         observation = await finalize(record.upstream_chat_id, retain_chat=record.retain_chat,
                                      delete_after_seconds=record.delete_after_seconds,
-                                     source=record.operation, client=client)
+                                     source=record.operation, client=client, expected_account=record.account_key)
         if not operation_account_matches(record):
             return None, ()
         store.update_cleanup(record.operation_id, observation.state.value)

@@ -181,6 +181,45 @@ def test_account_switch_during_initialization_keeps_all_targets_unverified(tmp_p
     assert instance._store.get("account-a", "c_owned")["state"] == "pending"
 
 
+@pytest.mark.parametrize("action", ["retry", "recheck"])
+def test_owned_cleanup_switch_during_last_observation_scrubs_original_chat(tmp_path, monkeypatch, action):
+    account = ["account-a"]
+    instance = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3",
+                                       account_key_provider=lambda: account[0], cleanup_guard=lambda cid: False)
+    instance._store.schedule("account-a", "c_original_private", 0, "mcp", retain=False)
+
+    async def cleanup(cid, **kwargs):
+        account[0] = "account-b"
+        return CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id=cid)
+
+    name = "recheck_cleanup_result" if action == "recheck" else "delete_chat_result"
+    mocked = AsyncMock(side_effect=cleanup)
+    monkeypatch.setattr(instance, name, mocked)
+    result = asyncio.run(owned_cleanup_result(action, chat_id="c_original_private", manager=instance,
+        initializer=AsyncMock(), client_provider=lambda: object()))
+    assert result.meta.operation_state.value == "partial"
+    assert result.meta.verification_status == "account_changed_cleanup_unverified"
+    assert result.data["items"] == [] and result.data["verified_absent_count"] == 0
+    assert "c_original_private" not in str(result.to_dict())
+    mocked.assert_awaited_once()
+
+
+def test_owned_cleanup_listing_scrubs_prior_account_after_guard_read(tmp_path):
+    account = ["account-a"]
+
+    def guard(cid):
+        account[0] = "account-b"
+        return False
+
+    instance = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite3",
+                                       account_key_provider=lambda: account[0], cleanup_guard=guard)
+    instance._store.schedule("account-a", "c_original_private", 0, "mcp", retain=False)
+    result = asyncio.run(owned_cleanup_result("list", manager=instance, initializer=AsyncMock(),
+        client_provider=lambda: object()))
+    assert not result.ok and result.data is None
+    assert "c_original_private" not in str(result.to_dict())
+
+
 def test_recheck_honors_retention_changed_while_absence_read_is_in_flight(tmp_path):
     instance = manager(tmp_path)
     instance._store.schedule("account", "c_owned", 0, "mcp", retain=False)

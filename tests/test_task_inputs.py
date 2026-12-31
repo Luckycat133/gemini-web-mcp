@@ -29,7 +29,10 @@ def waiting(tmp_path, monkeypatch):
     monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock())
     monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: SimpleNamespace())
     monkeypatch.setattr(web_context_transport, "fetch_task_metadata", AsyncMock(return_value={"chat_id": "c_task", "upstream_status": 5}))
-    monkeypatch.setattr(web_context_transport, "fetch_workflow_turn", AsyncMock(return_value={"input_required": True, "input_options": [{"label": "Confirm", "prompt": "PRIVATE_EXPLICIT_USER_REPLY"}]}))
+    monkeypatch.setattr(web_context_transport, "fetch_workflow_turn", AsyncMock(return_value={
+        "chat_id": "c_task", "rid": "r_card", "rcid": "rc_card",
+        "input_required": True, "input_options": [{"label": "Confirm", "prompt": "PRIVATE_EXPLICIT_USER_REPLY"}],
+    }))
     dispatched = []
     monkeypatch.setattr(background, "_launch_detached_worker", lambda payload, store: dispatched.append(payload) or 12345)
     return store, record, task_inputs.input_handle(record), dispatched
@@ -228,6 +231,93 @@ def test_selected_native_option_fails_closed_before_claim_on_card_or_identity_ch
     assert not result.ok and not dispatched and not store.task_input_dispatched(record.operation_id, token)
 
 
+@pytest.mark.parametrize("change", ["chat_id", "rid", "rcid", "missing_identity", "setup_card_present", "setup_required"])
+def test_explicit_card_requires_exact_returned_turn_and_never_answers_setup(waiting, monkeypatch, change):
+    store, record, token, dispatched = waiting
+    turn = _choice_turn()
+    option = turn["input_options"][0]
+    if change == "missing_identity":
+        turn.pop("rcid")
+    elif change in {"setup_card_present", "setup_required"}:
+        # Even a contradictory adapter payload containing a valid-looking
+        # approval option cannot turn a native setup card into a text reply.
+        turn[change] = True
+    else:
+        turn[change] = "wrong-turn-identity"
+    monkeypatch.setattr(web_context_transport, "fetch_workflow_turn", AsyncMock(return_value=turn))
+    result = asyncio.run(task_inputs.submit_task_input({
+        "input_id": token, "input_option_id": option["input_option_id"], "prompt": option["prompt"],
+    }, operation_id=record.operation_id))
+    assert not result.ok and not dispatched
+    assert not store.task_input_dispatched(record.operation_id, token)
+
+
+@pytest.mark.parametrize("unbound", [False, True])
+def test_foreign_or_unbound_task_refuses_before_initializing(waiting, monkeypatch, unbound):
+    store, record, token, dispatched = waiting
+    if unbound:
+        with store._connect() as db:
+            db.execute("UPDATE operations SET account_key=NULL WHERE operation_id=?", (record.operation_id,))
+    else:
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+    initialize = AsyncMock()
+    monkeypatch.setattr(client_wrapper, "initialize_client", initialize)
+    result = asyncio.run(task_inputs.submit_task_input({
+        "input_id": token, "prompt": "PRIVATE_EXPLICIT_USER_REPLY",
+    }, operation_id=record.operation_id))
+    assert not result.ok and result.data is None and not dispatched
+    initialize.assert_not_awaited()
+    web_context_transport.fetch_task_metadata.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["claim", "launch_queue"])
+def test_account_switch_between_card_claim_and_worker_spawn_never_dispatches(waiting, monkeypatch, stage):
+    store, record, token, dispatched = waiting
+    if stage == "claim":
+        original = OperationStore.begin_task_input
+
+        def claim_then_switch(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            assert result
+            monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+            return result
+
+        monkeypatch.setattr(OperationStore, "begin_task_input", claim_then_switch)
+    else:
+        original = background._run_launch_detached_worker
+
+        def switch_while_queued(payload, operation_store):
+            monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+            return original(payload, operation_store)
+
+        monkeypatch.setattr(background, "_run_launch_detached_worker", switch_while_queued)
+    result = asyncio.run(task_inputs.submit_task_input({
+        "input_id": token, "prompt": "PRIVATE_EXPLICIT_USER_REPLY",
+    }, operation_id=record.operation_id))
+    assert not result.ok and result.data is None and not dispatched
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-task-input-account")
+    assert store.task_input_dispatched(record.operation_id, token)
+    saved = store.get(record.operation_id)
+    assert saved.cleanup_protected and saved.worker_token is None
+
+
+def test_consumed_card_read_cannot_return_previous_account_metadata_after_switch(waiting, monkeypatch):
+    store, record, token, dispatched = waiting
+    request = {"input_id": token, "prompt": "PRIVATE_EXPLICIT_USER_REPLY"}
+    assert asyncio.run(task_inputs.submit_task_input(request, operation_id=record.operation_id)).ok
+    original = OperationStore.task_input_dispatched
+
+    def read_then_switch(self, *args, **kwargs):
+        consumed = original(self, *args, **kwargs)
+        if consumed:
+            monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return consumed
+
+    monkeypatch.setattr(OperationStore, "task_input_dispatched", read_then_switch)
+    result = asyncio.run(task_inputs.submit_task_input(request, operation_id=record.operation_id))
+    assert not result.ok and result.data is None and len(dispatched) == 1
+
+
 def test_account_switch_after_goal_read_never_reads_the_turn_or_claims_a_reply(waiting, monkeypatch):
     store, record, token, dispatched = waiting
     async def switched(client, cid):
@@ -244,7 +334,7 @@ def test_account_switch_after_goal_read_never_reads_the_turn_or_claims_a_reply(w
 
 def test_duplicate_button_prompts_without_a_unique_option_are_not_interpreted_as_a_choice(waiting, monkeypatch):
     _store, record, token, dispatched = waiting
-    turn = {'input_required': True, 'input_options': [
+    turn = {'chat_id': 'c_task', 'rid': 'r_card', 'rcid': 'rc_card', 'input_required': True, 'input_options': [
         {'label': 'Once', 'prompt': 'same'}, {'label': 'Always', 'prompt': 'same'},
     ]}
     monkeypatch.setattr(web_context_transport, 'fetch_workflow_turn', AsyncMock(return_value=turn))
@@ -479,6 +569,23 @@ def test_auto_approve_task_input_fails_closed_on_history_or_account_failures(mon
     dispatch.assert_not_awaited()
 
 
+def test_mac_history_from_a_switched_account_never_marks_original_task(waiting, monkeypatch):
+    store, record, token, dispatched = waiting
+    monkeypatch.setattr(task_inputs, "task_auto_approve_enabled", lambda: True)
+
+    async def switched(*args, **kwargs):
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return [{"chat_id": "c_task", "bound_device": ["synthetic-mac"]}]
+
+    monkeypatch.setattr(web_context_transport, "fetch_recent_task_turns", switched)
+    mark = AsyncMock()
+    monkeypatch.setattr(store, "mark_mac_attached_chat", mark)
+    asyncio.run(task_inputs.auto_approve_task_input(
+        store, record, _choice_turn(label="Allow once"), worker_token="old", client=SimpleNamespace()))
+    mark.assert_not_called()
+    assert not dispatched
+
+
 def test_auto_approve_task_input_dispatches_verified_web_chat_with_limit_20(monkeypatch):
     from gemini_web_core.services import web_context_transport as core_wct
 
@@ -501,3 +608,20 @@ def test_auto_approve_task_input_dispatches_verified_web_chat_with_limit_20(monk
     asyncio.run(task_inputs.auto_approve_task_input(fake_store, record, turn, worker_token="test", client=client))
     recent_mock.assert_awaited_once_with(client, "c_task", limit=20)
     dispatch.assert_awaited_once()
+
+
+def test_auto_approval_account_switch_during_guard_read_never_reads_history(waiting, monkeypatch):
+    store, record, token, dispatched = waiting
+    monkeypatch.setattr(task_inputs, "task_auto_approve_enabled", lambda: True)
+
+    def switch(*args):
+        monkeypatch.setenv("GEMINI_PSID", "foreign-synthetic-account")
+        return False
+
+    monkeypatch.setattr(store, "is_mac_attached_chat", switch)
+    recent = AsyncMock(return_value=[{"chat_id": "c_task"}])
+    monkeypatch.setattr(web_context_transport, "fetch_recent_task_turns", recent)
+    asyncio.run(task_inputs.auto_approve_task_input(
+        store, record, _choice_turn(label="Allow once"), worker_token="old", client=SimpleNamespace()))
+    recent.assert_not_awaited()
+    assert not dispatched
