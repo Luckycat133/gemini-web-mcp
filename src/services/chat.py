@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, cast
 
 from ..domain import (
@@ -125,8 +126,71 @@ class ChatOperationData:
     stream_text: str = field(default="", metadata={"domain_exclude": True})
 
 
+class _ChatAccountChanged(RuntimeError):
+    """Account binding changed while a conversation call was in progress."""
+
+
+class _ChatIdentityChanged(RuntimeError):
+    """Two explicit observations describe different upstream replies."""
+
+
+@dataclass(frozen=True)
+class _ReplyIdentity:
+    cid: str | None = None
+    rid: str | None = None
+    rcid: str | None = None
+
+    @staticmethod
+    def _string(value: Any) -> str | None:
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @classmethod
+    def observed(cls, value: Any) -> "_ReplyIdentity":
+        metadata = getattr(value, "metadata", None)
+        values = metadata if isinstance(metadata, (tuple, list)) else ()
+        explicit = getattr(value, "cid", None)
+        cid = explicit if is_valid_remote_chat_id(explicit) else None
+        meta_cid = values[0] if values and is_valid_remote_chat_id(values[0]) else None
+        if cid and meta_cid and cid != meta_cid:
+            raise _ChatIdentityChanged("Conflicting explicit chat identities")
+        rid = cls._string(values[1]) if len(values) > 1 else None
+        # ModelOutput.rcid identifies the selected candidate; its metadata
+        # may still contain the first candidate in the upstream envelope.
+        rcid = cls._string(getattr(value, "rcid", None))
+        if rcid is None and len(values) > 2:
+            rcid = cls._string(values[2])
+        return cls(cid or meta_cid, rid, rcid)
+
+    def merge(self, observed: "_ReplyIdentity") -> "_ReplyIdentity":
+        for current, new in zip((self.cid, self.rid, self.rcid), (observed.cid, observed.rid, observed.rcid)):
+            if current and new and current != new:
+                raise _ChatIdentityChanged("A different reply was returned")
+        return _ReplyIdentity(self.cid or observed.cid, self.rid or observed.rid, self.rcid or observed.rcid)
+
+
+def _cleanup_evidence(
+    value: Any, cid: str | None, *, retain: bool, source: str, allow_completed: bool = False,
+    allow_legacy_id: bool = False,
+) -> CleanupObservation:
+    """An unrelated, absent, or contradictory callback is not proof."""
+    if cid is None:
+        return CleanupObservation(source=source)
+    observation = value if isinstance(value, CleanupObservation) else getattr(value, "cleanup_observation", None)
+    allowed = {CleanupState.RETAINED} if retain else {CleanupState.PENDING}
+    if not retain and allow_completed:
+        allowed.update((CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED))
+    if isinstance(observation, CleanupObservation):
+        if observation.upstream_chat_id == cid and observation.state in allowed:
+            return observation
+    elif allow_legacy_id and value == cid:
+        # Older response-scheduling adapters return the exact scheduled CID,
+        # never evidence of an upstream deletion.
+        return cleanup_observation_for_policy(cid, retain_chat=retain, source=source)
+    return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=source)
+
+
 class _FrameCleanup:
-    """Keep a task-local durable fallback for every observed conversation."""
+    """Track acceptance independently of durable cleanup registration."""
 
     def __init__(self, service: "ChatService", *, retain_chat: bool, delay: int | None, source: str, owner: str,
                  reschedule_pending: bool = False, hold_in_flight: bool = False):
@@ -137,50 +201,61 @@ class _FrameCleanup:
         self.owner = owner
         self.reschedule_pending = reschedule_pending
         self.hold_in_flight = hold_in_flight
+        self.observed: set[str] = set()
         self.registered: set[str] = set()
         self.failed: set[str] = set()
+        self.observations: dict[str, CleanupObservation] = {}
+
+    def _schedule(self, cid: str, *, retain: bool, delay: int | None, reschedule: bool) -> CleanupObservation:
+        try:
+            options: dict[str, Any] = {
+                "retain_chat": retain, "delete_after_seconds": delay, "source": self.source,
+                "_owner_account": self.owner,
+            }
+            if reschedule:
+                options["reschedule_pending"] = True
+            value = self.service._dependencies.schedule_chat_cleanup(cid, **options)
+            return _cleanup_evidence(value, cid, retain=retain, source=self.source,
+                                     allow_completed=not self.hold_in_flight or reschedule)
+        except Exception:
+            return CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=self.source)
+
+    def _record(self, cid: str, observation: CleanupObservation) -> None:
+        self.observations[cid] = observation
+        if observation.state is CleanupState.FAILED:
+            self.failed.add(cid)
+            self.registered.discard(cid)
+        else:
+            self.failed.discard(cid)
+            self.registered.add(cid)
 
     def observe(self, value: Any) -> None:
         cid = self.service._response_chat_id(value)
-        if not cid or cid in self.registered:
+        if not cid or cid in self.observed:
             return
-        try:
-            options: dict[str, Any] = {
-                "retain_chat": self.retain_chat or self.hold_in_flight,
-                "delete_after_seconds": None if self.hold_in_flight else self.delay,
-                "source": self.source,
-            }
-            if self.reschedule_pending:
-                options["reschedule_pending"] = True
-            if self.service._dependencies.account_key_provider() != self.owner:
-                options["_owner_account"] = self.owner
-            result = self.service._dependencies.schedule_chat_cleanup(cid, **options)
-            if isinstance(result, CleanupObservation) and result.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}:
-                self.failed.add(cid)
-                return
-        except Exception:
-            self.failed.add(cid)
-            return
-        self.failed.discard(cid)
-        self.registered.add(cid)
+        # Receiving a CID proves the request might have committed even when
+        # the cleanup database is unavailable. Never replay on that basis.
+        self.observed.add(cid)
+        self._record(cid, self._schedule(cid, retain=self.retain_chat or self.hold_in_flight,
+            delay=None if self.hold_in_flight else self.delay, reschedule=self.reschedule_pending))
+
+    def finalize(self, cid: str, value: Any, *, delete_after_seconds: int | None) -> CleanupObservation:
+        self.observed.add(cid)
+        observed = _cleanup_evidence(value, cid, retain=self.retain_chat, source=self.source,
+                                     allow_completed=True, allow_legacy_id=True)
+        self._record(cid, observed)
+        if cid in self.failed:
+            self.fallback(immediate=True, delete_after_seconds=delete_after_seconds)
+            observed = self.observations[cid]
+        return observed
 
     def fallback(self, *, immediate: bool, delete_after_seconds: int | None = None) -> None:
-        for cid in self.registered | self.failed:
-            try:
-                options: dict[str, Any] = {"retain_chat": self.retain_chat,
-                                           "delete_after_seconds": delete_after_seconds if immediate else self.delay,
-                                           "source": self.source}
-                if immediate or self.reschedule_pending:
-                    options["reschedule_pending"] = True
-                if self.service._dependencies.account_key_provider() != self.owner:
-                    options["_owner_account"] = self.owner
-                result = self.service._dependencies.schedule_chat_cleanup(cid, **options)
-                if isinstance(result, CleanupObservation) and result.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}:
-                    self.failed.add(cid)
-                else:
-                    self.failed.discard(cid)
-            except Exception:
-                self.failed.add(cid)
+        for cid in sorted(self.observed):
+            self._record(cid, self._schedule(cid, retain=self.retain_chat,
+                delay=delete_after_seconds if immediate else self.delay,
+                reschedule=immediate or self.reschedule_pending))
+
+
 
 
 class ChatService:
@@ -195,267 +270,216 @@ class ChatService:
                                     verification_status="account_mismatch_or_unbound")
 
     async def generate(self, request: ChatRequest) -> DomainResult[ChatOperationData]:
+        return await self._generate(request, stream=False)
+
+    async def generate_stream(self, request: ChatRequest) -> DomainResult[ChatOperationData]:
+        return await self._generate(request, stream=True)
+
+    async def _generate(self, request: ChatRequest, *, stream: bool) -> DomainResult[ChatOperationData]:
+        """Own one-shot submission, observation, retry, and exact cleanup for both surfaces."""
+        initiating_owner = self._dependencies.account_key_provider()
         normalized_model = self._dependencies.normalize_model(request.model)
         effective_model = self._dependencies.resolve_model(normalized_model)
-        client = await self._prepare_client()
-        owner = self._dependencies.account_key_provider()
-        if not owner:
+        if self._dependencies.account_key_provider() != initiating_owner:
             return self._account_failure()
-        request_kwargs = self._one_shot_kwargs(
-            request,
-            effective_model=effective_model,
-        )
-        observer = _FrameCleanup(self, retain_chat=request.retain_chat,
-                                 delay=(request.delete_after_seconds if request.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
-        factory = getattr(type(client), "create_cleanup_chat", None)
-        chat = factory(client) if callable(factory) else None
-        if chat is not None:
-            request_kwargs["chat"] = chat
-        completed = False
-        def late_response(done: Any) -> None:
-            if not done.cancelled() and done.exception() is None:
-                observer.observe(done.result())
-            observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
-        generation_cancelled = False
         try:
-            for attempt in range(2):
-                if attempt > 0:
-                    chat = factory(client) if callable(factory) else None
-                    if chat is not None:
-                        request_kwargs["chat"] = chat
-                    else:
-                        request_kwargs.pop("chat", None)
-                try:
-                    with observe_cleanup_frames(observer.observe):
-                        with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
-                            try:
-                                response = await await_before_deadline(
-                                    client.generate_content(**request_kwargs), timeout=None,
-                                    on_late=late_response,
-                                )
-                            except asyncio.CancelledError:
-                                current = asyncio.current_task()
-                                generation_cancelled = current is not None and current.cancelling() > 0
-                                raise
-                        observer.observe(response)
-                except Exception as error:
-                    if attempt == 0 and not observer.registered and not isinstance(error, TimeoutError):
-                        from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
+            client, owner = await self._prepare_client(expected_owner=initiating_owner)
+        except _ChatAccountChanged:
+            return self._account_failure()
 
-                        if is_transient_error(error) or await try_auto_refresh_auth(error):
-                            client = self._dependencies.client_provider()
-                            await asyncio.sleep(0.5)
-                            if self._dependencies.account_key_provider() != owner:
-                                return self._account_failure()
-                            continue
-                    raise
-                if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None))
-                        and not extract_response_artifacts(response)):
-                    try:
-                        if self._dependencies.account_key_provider() == owner:
-                            await self._finalize_one_shot(response, request, expected_account=owner)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.5)
-                    continue
-                break
-            if self._dependencies.account_key_provider() == owner:
-                scheduled = await self._finalize_one_shot(response, request, expected_account=owner)
-            else:
-                scheduled = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=self._response_chat_id(response),
-                                               source=request.cleanup_source)
-            if self._dependencies.account_key_provider() != owner:
-                scheduled = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=self._response_chat_id(response),
-                                               source=request.cleanup_source)
-            if self._dependencies.account_key_provider() == owner and isinstance(scheduled, CleanupObservation) and scheduled.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}:
-                observer.failed.add(self._response_chat_id(response) or "")
-            completed = True
-        finally:
-            if chat is not None:
-                observer.observe(chat)
-            if not generation_cancelled and (
-                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
+        for attempt in range(2):
+            observer = _FrameCleanup(self, retain_chat=request.retain_chat,
+                delay=(request.delete_after_seconds if request.retain_chat else
+                       max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0)),
+                source=request.cleanup_source, owner=owner, hold_in_flight=True)
+            identity = _ReplyIdentity()
+            conflict = False
+            responses: list[Any] = []
+            collector = StreamTextAccumulator()
+            cleanup_response = None
+            chat = None
+            completed = False
+            generation_cancelled = False
+
+            def observe(value: Any, *, response_frame: bool = False) -> None:
+                nonlocal identity, conflict, cleanup_response
+                try:
+                    got = _ReplyIdentity.observed(value)
+                    # A single reply can contain multiple selected candidates.
+                    # CID/RID must remain exact; candidate selection will be
+                    # resolved from the terminal frame, without mixing text.
+                    identity = identity.merge(replace(got, rcid=None))
+                except _ChatIdentityChanged:
+                    conflict = True
+                    return
+                if got.cid:
+                    observer.observe(value)
+                    if response_frame or cleanup_response is None:
+                        cleanup_response = value
+
+            def ensure_scope() -> None:
+                if self._dependencies.account_key_provider() != owner:
+                    raise _ChatAccountChanged("Conversation account changed")
+                if conflict:
+                    raise _ChatIdentityChanged("Conversation reply identity changed")
+
+            async def collect() -> Any:
+                ensure_scope()
+                if not stream:
+                    output = await client.generate_content(**request_kwargs)
+                    responses.append(output)
+                    observe(output, response_frame=True)
+                    ensure_scope()
+                    return output
+                async for output in client.generate_content_stream(**request_kwargs):
+                    responses.append(output)
+                    observe(output, response_frame=True)
+                    ensure_scope()
+                return responses[-1] if responses else None
+
+            def late(done: asyncio.Future[Any]) -> None:
+                if not done.cancelled() and done.exception() is None and done.result() is not None:
+                    observe(done.result(), response_frame=True)
+                if chat is not None:
+                    observe(chat)
                 observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
-        if observer.failed:
-            raise RuntimeError("Conversation cleanup could not be persisted.")
-        remote_chat_id, cleanup = self._scheduled_cleanup(
-            scheduled,
-            fallback_chat_id=self._response_chat_id(response),
-            retain_chat=request.retain_chat,
-            source=request.cleanup_source,
-        )
-        return self._reply_result(
-            ChatOperationData(
-                requested_model=request.model,
-                normalized_model=normalized_model,
-                effective_model=effective_model,
-                lifecycle=ConversationLifecycleMetadata.stateless(
-                    upstream_chat_id=remote_chat_id,
-                    retain_chat=request.retain_chat,
-                    delete_after_seconds=request.delete_after_seconds,
-                    cleanup=cleanup,
-                ),
-                temporary=request.temporary,
-                remote_chat_id=remote_chat_id,
-                response=response,
-            )
-        )
 
-    async def generate_stream(
-        self,
-        request: ChatRequest,
-    ) -> DomainResult[ChatOperationData]:
-        normalized_model = self._dependencies.normalize_model(request.model)
-        effective_model = self._dependencies.resolve_model(normalized_model)
-        client = await self._prepare_client()
-        owner = self._dependencies.account_key_provider()
-        if not owner:
-            return self._account_failure()
-        request_kwargs = self._one_shot_kwargs(
-            request,
-            effective_model=effective_model,
-        )
-        responses: list[Any] = []
-        collector = StreamTextAccumulator()
-        known_responses: dict[str, Any] = {}
-        observer = _FrameCleanup(self, retain_chat=request.retain_chat,
-                                 delay=max(DEFAULT_SESSION_MAX_AGE_SECONDS, request.delete_after_seconds or 0),
-                                 source=request.cleanup_source, owner=owner, hold_in_flight=True)
-        factory = getattr(type(client), "create_cleanup_chat", None)
-        chat = factory(client) if callable(factory) else None
-        if chat is not None:
-            request_kwargs["chat"] = chat
-        completed = False
-        async def collect_stream() -> None:
-            async for response in client.generate_content_stream(**request_kwargs):
-                responses.append(response)
-                observer.observe(response)
-                cid = self._response_chat_id(response)
-                if cid:
-                    known_responses[cid] = response
-                collector.consume(response)
-
-        def late_stream(_done: Any) -> None:
-            observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
-
-        generation_cancelled = False
-        try:
-            for attempt in range(2):
-                if attempt > 0:
-                    responses.clear()
-                    known_responses.clear()
-                    collector = StreamTextAccumulator()
-                    chat = factory(client) if callable(factory) else None
-                    if chat is not None:
-                        request_kwargs["chat"] = chat
-                    else:
-                        request_kwargs.pop("chat", None)
+            try:
+                ensure_scope()
+                request_kwargs = self._one_shot_kwargs(request, effective_model=effective_model)
+                factory = getattr(type(client), "create_cleanup_chat", None)
+                chat = factory(client) if callable(factory) else None
+                if chat is not None:
+                    request_kwargs["chat"] = chat
+                ensure_scope()
                 try:
-                    with observe_cleanup_frames(observer.observe):
-                        with model_policy_scope("query", allow_fallback=True, requested_alias=normalized_model):
-                            try:
-                                await await_before_deadline(collect_stream(), timeout=None,
-                                                            on_late=late_stream)
-                            except asyncio.CancelledError:
-                                current = asyncio.current_task()
-                                generation_cancelled = current is not None and current.cancelling() > 0
-                                raise
-                    break
+                    with observe_cleanup_frames(observe), model_policy_scope(
+                        "query", allow_fallback=True, requested_alias=normalized_model,
+                    ):
+                        response = await await_before_deadline(collect(), timeout=None, on_late=late)
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    generation_cancelled = current is not None and current.cancelling() > 0
+                    raise
+                except (_ChatAccountChanged, _ChatIdentityChanged):
+                    raise
                 except Exception as error:
-                    if attempt == 0 and not observer.registered and not responses and not isinstance(error, TimeoutError):
+                    if chat is not None:
+                        observe(chat)
+                    ensure_scope()
+                    # A failed cleanup write is still acceptance evidence.
+                    if attempt == 0 and not observer.observed and not responses and not isinstance(error, TimeoutError):
                         from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
-
                         if is_transient_error(error) or await try_auto_refresh_auth(error):
-                            client = self._dependencies.client_provider()
+                            ensure_scope()
                             await asyncio.sleep(0.5)
-                            if self._dependencies.account_key_provider() != owner:
-                                return self._account_failure()
+                            ensure_scope()
+                            client = self._dependencies.client_provider()
+                            ensure_scope()
                             continue
                     raise
-            with observe_cleanup_frames(observer.observe):
-                final_response = responses[-1] if responses else None
-                remote_chat_id = None
-                cleanup = CleanupObservation()
-                if final_response is not None:
-                    cleanup_response = final_response
-                    if not self._response_chat_id(cleanup_response) and known_responses:
-                        cleanup_response = next(reversed(known_responses.values()))
-                    if self._dependencies.account_key_provider() == owner:
-                        scheduled = await self._finalize_one_shot(cleanup_response, request, expected_account=owner)
-                    else:
-                        scheduled = CleanupObservation(state=CleanupState.FAILED,
-                                                       upstream_chat_id=self._response_chat_id(cleanup_response),
-                                                       source=request.cleanup_source)
-                    if self._dependencies.account_key_provider() != owner:
-                        scheduled = CleanupObservation(state=CleanupState.FAILED,
-                                                       upstream_chat_id=self._response_chat_id(cleanup_response),
-                                                       source=request.cleanup_source)
-                    remote_chat_id, cleanup = self._scheduled_cleanup(
-                        scheduled, fallback_chat_id=self._response_chat_id(cleanup_response),
-                        retain_chat=request.retain_chat, source=request.cleanup_source,
+
+                if chat is not None:
+                    observe(chat)
+                ensure_scope()
+                if response is None:
+                    observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
+                    ensure_scope()
+                    cleanup = observer.observations.get(identity.cid or "", CleanupObservation(source=request.cleanup_source))
+                    completed = True
+                    return DomainResult.failure(
+                        DomainErrorCode.UPSTREAM_CHANGED, "Gemini returned no response frames.",
+                        requested_backend=request.model, verification_status="upstream_response_missing",
+                        details={"service": "chat", "lifecycle": ConversationLifecycleMetadata.stateless(
+                            upstream_chat_id=identity.cid, retain_chat=request.retain_chat,
+                            delete_after_seconds=request.delete_after_seconds, cleanup=cleanup)},
                     )
-                    if (self._dependencies.account_key_provider() == owner and
-                            cleanup.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}):
-                        observer.failed.add(remote_chat_id or "")
-                completed = final_response is not None
-        finally:
-            if chat is not None:
-                observer.observe(chat)
-            if not generation_cancelled and (
-                    not completed or observer.failed or self._dependencies.account_key_provider() != owner):
-                observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
-        if observer.failed:
-            raise RuntimeError("Conversation cleanup could not be persisted.")
-        if final_response is None:
-            observed_id = self._response_chat_id(chat) if chat is not None else None
-            return DomainResult.failure(
-                DomainErrorCode.UPSTREAM_CHANGED,
-                "Gemini returned no response frames; completion and the effective model could not be verified.",
-                requested_backend=request.model,
-                verification_status="upstream_response_missing",
-                details={"service": "chat", "lifecycle": ConversationLifecycleMetadata.stateless(
-                    upstream_chat_id=observed_id, retain_chat=request.retain_chat,
-                    delete_after_seconds=request.delete_after_seconds,
-                    cleanup=cleanup_observation_for_policy(observed_id, retain_chat=request.retain_chat,
-                                                          source=request.cleanup_source),
-                )},
-            )
-        return self._reply_result(
-            ChatOperationData(
-                requested_model=request.model,
-                normalized_model=normalized_model,
-                effective_model=effective_model,
-                lifecycle=ConversationLifecycleMetadata.stateless(
-                    upstream_chat_id=remote_chat_id,
-                    retain_chat=request.retain_chat,
-                    delete_after_seconds=request.delete_after_seconds,
-                    cleanup=cleanup,
-                ),
-                temporary=request.temporary,
-                stream=collector.metadata,
-                remote_chat_id=remote_chat_id,
-                response=final_response,
-                responses=tuple(responses),
-                stream_text=collector.text,
-            )
-        )
+                if stream:
+                    selected = _ReplyIdentity.observed(response).rcid
+                    candidates = {_ReplyIdentity.observed(value).rcid for value in responses}
+                    identified = {candidate for candidate in candidates if candidate}
+                    if selected is None and len(identified) > 1:
+                        raise _ChatIdentityChanged("The final candidate could not be established")
+                    selected = selected or next(iter(identified), None)
+                    # Candidate-less legacy frames are compatible only when
+                    # there is no evidence of competing selected candidates.
+                    responses = [value for value in responses
+                                 if _ReplyIdentity.observed(value).rcid == selected
+                                 or (_ReplyIdentity.observed(value).rcid is None and len(identified) <= 1)]
+                    for value in responses:
+                        collector.consume(value)
+                # Cleanup must use the exact proven chat, not a last frame
+                # which omitted its identity or an unrelated callback CID.
+                cleanup_target = cleanup_response if cleanup_response is not None else response
+                target_identity = _ReplyIdentity.observed(cleanup_target)
+                if identity.cid and target_identity.cid not in (None, identity.cid):
+                    raise _ChatIdentityChanged("The cleanup target's identity changed")
+                if identity.cid and target_identity.cid is None:
+                    # The SDK may clear a mutable ModelOutput's metadata
+                    # after its frame was delivered. Use the original immutable
+                    # CID observation, never adopt a contradictory new CID.
+                    cleanup_target = SimpleNamespace(cid=identity.cid, metadata=[identity.cid])
+                try:
+                    scheduled = await self._finalize_one_shot(cleanup_target, request,
+                        expected_account=owner, chat_id=identity.cid)
+                except Exception:
+                    scheduled = None
+                ensure_scope()
+                cleanup = (observer.finalize(identity.cid, scheduled, delete_after_seconds=request.delete_after_seconds)
+                           if identity.cid else CleanupObservation(source=request.cleanup_source))
+                ensure_scope()
+                completed = True  # finalization and bounded pinned fallback have both run
+                if observer.failed:
+                    raise RuntimeError("Conversation cleanup could not be persisted.")
+                if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None) or collector.text)
+                        and not extract_response_artifacts(response)):
+                    # This is an explicit rejected answer, not an ambiguous
+                    # accepted transport failure. Its own chat is already finalized.
+                    await asyncio.sleep(0.5)
+                    ensure_scope()
+                    continue
+                return self._reply_result(ChatOperationData(
+                    requested_model=request.model, normalized_model=normalized_model, effective_model=effective_model,
+                    lifecycle=ConversationLifecycleMetadata.stateless(
+                        upstream_chat_id=identity.cid, retain_chat=request.retain_chat,
+                        delete_after_seconds=request.delete_after_seconds, cleanup=cleanup,
+                    ),
+                    temporary=request.temporary, remote_chat_id=identity.cid,
+                    response=response, responses=tuple(responses) if stream else (),
+                    stream=collector.metadata if stream else None, stream_text=collector.text if stream else "",
+                ))
+            except _ChatAccountChanged:
+                return self._account_failure()
+            except _ChatIdentityChanged:
+                return DomainResult.failure(DomainErrorCode.UPSTREAM_CHANGED,
+                    "Gemini returned inconsistent reply identities; no reply was returned.",
+                    verification_status="upstream_response_identity_mismatch")
+            finally:
+                if not generation_cancelled and not completed:
+                    if chat is not None:
+                        observe(chat)
+                    observer.fallback(immediate=True, delete_after_seconds=request.delete_after_seconds)
+        raise AssertionError("Unreachable chat retry state")
 
     async def start_session(
         self,
         request: StartSessionRequest,
     ) -> DomainResult[ChatOperationData]:
+        initiating_owner = self._dependencies.account_key_provider()
         normalized_model = self._dependencies.normalize_model(request.model)
         effective_model = self._dependencies.resolve_model(normalized_model)
-        client = await self._prepare_client()
-        owner = self._dependencies.account_key_provider()
-        if not owner:
+        if self._dependencies.account_key_provider() != initiating_owner:
+            return self._account_failure()
+        try:
+            client, owner = await self._prepare_client(expected_owner=initiating_owner)
+        except _ChatAccountChanged:
             return self._account_failure()
         start_kwargs: dict[str, Any] = {"model": effective_model}
         if request.include_gem_argument:
             start_kwargs["gem"] = request.gem_id
         session = client.start_chat(**start_kwargs)
+        if self._dependencies.account_key_provider() != owner:
+            return self._account_failure()
         created = self._dependencies.create_session(
             session,
             normalized_model,
@@ -465,6 +489,8 @@ class ChatService:
             retain_chat=request.retain_chat,
             delete_after_seconds=request.delete_after_seconds,
         )
+        if self._dependencies.account_key_provider() != owner:
+            return self._account_failure()
         if not created.ok or created.session is None:
             return self._copy_failure(created)
         state = created.session
@@ -484,10 +510,13 @@ class ChatService:
             verification_status=created.meta.verification_status,
         )
 
-    async def send_session(
-        self,
-        request: SessionMessageRequest,
-    ) -> DomainResult[ChatOperationData]:
+    async def send_session(self, request: SessionMessageRequest) -> DomainResult[ChatOperationData]:
+        return await self._send_session(request, stream=False)
+
+    async def send_session_stream(self, request: SessionMessageRequest) -> DomainResult[ChatOperationData]:
+        return await self._send_session(request, stream=True)
+
+    async def _send_session(self, request: SessionMessageRequest, *, stream: bool) -> DomainResult[ChatOperationData]:
         lookup = self._dependencies.lookup_session(request.session_id)
         if not lookup.ok or lookup.session is None:
             return self._copy_failure(lookup)
@@ -498,43 +527,96 @@ class ChatService:
                     DomainErrorCode.SESSION_NOT_FOUND, "The session no longer exists.",
                     suggested_action="Start a new session explicitly with ask-gemini and start_session=true.",
                 )
-            return await self._send_session_locked(request, state)
+            return await self._send_session_locked(request, state, stream=stream)
+
+    def _session_owned(self, state: SessionData, owner: str) -> bool:
+        return bool(state.account_key == owner and state.lifecycle_state is SessionLifecycleState.ACTIVE
+                    and self._dependencies.account_key_provider() == owner)
 
     async def _send_session_locked(
-        self, request: SessionMessageRequest, state: SessionData,
+        self, request: SessionMessageRequest, state: SessionData, *, stream: bool,
     ) -> DomainResult[ChatOperationData]:
-        if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
+        owner = state.account_key
+        if not owner or not self._session_owned(state, owner):
             return self._account_failure()
         if request.recover_only:
             return await self._recover_session_pending(request, state)
         if state.pending_turn is not None:
             return self._session_pending_failure()
-        policy, failure = self._apply_session_policy(request, state)
+        try:
+            original = _ReplyIdentity.observed(state.session)
+        except _ChatIdentityChanged:
+            return self._session_pending_failure()
+        prior_cid = state.upstream_chat_id if is_valid_remote_chat_id(state.upstream_chat_id) else original.cid
+        if prior_cid and original.cid and prior_cid != original.cid:
+            return self._session_pending_failure()
+        prior_metadata = tuple(getattr(state.session, "metadata", ()) or ())
+        prior_output = getattr(state.session, "last_output", None)
+        if not prior_metadata and prior_cid:
+            prior_metadata = (prior_cid,)
+
+        # Authenticate first, but save any explicit retention change before
+        # running the due-cleanup pass. The policy lock protects the live chat.
+        prepared_client = None
+        try:
+            if request.prepare_client:
+                prepared_client, _ = await self._prepare_client(expected_owner=owner, run_cleanup=False)
+        except _ChatAccountChanged:
+            return self._account_failure()
+        if not self._session_owned(state, owner):
+            return self._account_failure()
+        policy, failure = self._apply_session_policy(request, state, owner=owner)
         if failure is not None:
             return failure
-        if request.prepare_client:
-            await self._prepare_client()
-
-        if self._dependencies.account_key_provider() != state.account_key:
+        if prepared_client is not None:
+            await self._dependencies.cleanup_due_remote_chats(prepared_client)
+            if not self._session_owned(state, owner):
+                return self._account_failure()
+        # A queued send must still refer to the exact session it locked.
+        current = self._dependencies.lookup_session(request.session_id)
+        if current.session is not state or not self._session_owned(state, owner):
             return self._account_failure()
+
         request_kwargs = self._session_request_kwargs(request, state)
         observer = _FrameCleanup(self, retain_chat=state.retain_chat,
-                                 delay=(state.delete_after_seconds if state.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=state.account_key, reschedule_pending=True)
-        prior_metadata = tuple(getattr(state.session, "metadata", ()) or ())
-        def observe_session(value: Any) -> None:
-            cid = self._response_chat_id(value)
-            if cid:
-                if self._remember_session_turn(state, value, cid, prior_metadata):
-                    state.unverified_chat_ids.add(cid)
-            observer.observe(value)
+            delay=(state.delete_after_seconds if state.retain_chat else
+                   max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)),
+            source=request.cleanup_source, owner=owner, reschedule_pending=True)
 
+        def preserve_binding() -> None:
+            if state.account_key != owner:
+                return
+            # The shared SDK may update its mutable local session even when
+            # its returned candidate was not the requested conversation.
+            state.upstream_chat_id = prior_cid
+            if hasattr(state.session, "metadata"):
+                state.session.metadata = list(prior_metadata)
+            if hasattr(state.session, "cid") and self._response_chat_id(state.session) != prior_cid:
+                state.session.cid = prior_cid or ""
+            if hasattr(state.session, "last_output"):
+                state.session.last_output = prior_output
+
+        def observe_session(value: Any, *, register: bool = True) -> None:
+            if state.account_key != owner:
+                return
+            try:
+                identity = _ReplyIdentity.observed(value)
+            except _ChatIdentityChanged:
+                return
+            cid = identity.cid
+            if not cid or (prior_cid and prior_cid != cid):
+                return
+            if state.pending_turn is not None and state.pending_turn[0] not in ("", cid):
+                return
+            if self._remember_session_turn(state, value, cid, prior_metadata):
+                state.unverified_chat_ids.add(cid)
+            if register:
+                observer.observe(value)
+
+        send = self._dependencies.send_session_message_stream if stream else self._dependencies.send_session_message
         try:
-            sent = await self._send_session_request(
-                self._dependencies.send_session_message, request.session_id, request_kwargs,
-                observe=observe_session,
-            )
+            sent = await self._send_session_request(send, request.session_id, request_kwargs,
+                                                    observe=observe_session, expected_state=state)
         except BaseException as error:
             observe_session(state.session)
             if observer.failed:
@@ -543,147 +625,106 @@ class ChatService:
                 self._protect_ambiguous_session_turn(state, prior_metadata)
                 if isinstance(error, asyncio.CancelledError):
                     raise
+                if not self._session_owned(state, owner):
+                    return self._account_failure()
                 return await self._recover_session_pending(request, state)
+            if not self._session_owned(state, owner):
+                return self._account_failure()
             raise
-        if observer.failed:
-            raise RuntimeError("Conversation cleanup could not be persisted.")
-        if self._dependencies.account_key_provider() != state.account_key:
-            return self._account_failure()
+
         if not sent.ok or sent.session is None:
+            if not self._session_owned(state, owner):
+                return self._account_failure()
             return self._copy_failure(sent)
-        state = sent.session
-        response = sent.response
-        if not self._session_reply_matches_pending(state, response):
-            return await self._recover_session_pending(request, state)
-        if not self._session_reply_has_content(response):
-            observe_session(response if self._response_chat_id(response) else state.session)
+        if sent.session is not state:
             self._protect_ambiguous_session_turn(state, prior_metadata)
-            if observer.failed:
-                raise RuntimeError("Conversation cleanup could not be persisted.")
-            return await self._recover_session_pending(request, state)
-        completed_cid = self._response_chat_id(response)
-        if completed_cid:
-            state.unverified_chat_ids.discard(completed_cid)
-            state.pending_turn = None
-            if completed_cid in observer.registered:
-                policy = self._completed_session_policy(request, state, completed_cid)
-        remote_chat_id, cleanup = self._session_cleanup_after_send(request, state, response, policy)
-        return self._session_reply_result(
-            request,
-            state,
-            response=response,
-            remote_chat_id=remote_chat_id,
-            cleanup=cleanup,
-            request_id=sent.meta.request_id,
-            verification_status=sent.meta.verification_status,
-        )
-
-    async def send_session_stream(
-        self,
-        request: SessionMessageRequest,
-    ) -> DomainResult[ChatOperationData]:
-        lookup = self._dependencies.lookup_session(request.session_id)
-        if not lookup.ok or lookup.session is None:
-            return self._copy_failure(lookup)
-        state = lookup.session
-        async with state._policy_lock:
-            if state.lifecycle_state is not SessionLifecycleState.ACTIVE:
-                return DomainResult.failure(
-                    DomainErrorCode.SESSION_NOT_FOUND, "The session no longer exists.",
-                    suggested_action="Start a new session explicitly with ask-gemini and start_session=true.",
-                )
-            return await self._send_session_stream_locked(request, state)
-
-    async def _send_session_stream_locked(
-        self, request: SessionMessageRequest, state: SessionData,
-    ) -> DomainResult[ChatOperationData]:
-        if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
-        if request.recover_only:
-            return await self._recover_session_pending(request, state)
-        if state.pending_turn is not None:
+        if stream and not isinstance(sent.response, (list, tuple)):
+            self._protect_ambiguous_session_turn(state, prior_metadata)
             return self._session_pending_failure()
-        policy, failure = self._apply_session_policy(request, state)
-        if failure is not None:
-            return failure
-        if request.prepare_client:
-            await self._prepare_client()
+        responses = tuple(sent.response or ()) if stream else (sent.response,)
+        final_response = responses[-1] if responses else None
 
-        if self._dependencies.account_key_provider() != state.account_key:
-            return self._account_failure()
-        request_kwargs = self._session_request_kwargs(request, state)
-        observer = _FrameCleanup(self, retain_chat=state.retain_chat,
-                                 delay=(state.delete_after_seconds if state.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=state.account_key, reschedule_pending=True)
-        prior_metadata = tuple(getattr(state.session, "metadata", ()) or ())
-        def observe_session(value: Any) -> None:
-            cid = self._response_chat_id(value)
-            if cid:
-                if self._remember_session_turn(state, value, cid, prior_metadata):
-                    state.unverified_chat_ids.add(cid)
-            observer.observe(value)
-
+        # Bind a returned terminal identity even if an older client did not
+        # call the early-frame observer. Never bind an unrelated/preceding turn.
         try:
-            streamed = await self._send_session_request(
-                self._dependencies.send_session_message_stream, request.session_id, request_kwargs,
-                observe=observe_session,
-            )
-        except BaseException as error:
-            observe_session(state.session)
+            returned = _ReplyIdentity.observed(final_response)
+        except _ChatIdentityChanged:
+            preserve_binding()
+            self._protect_ambiguous_session_turn(state, prior_metadata)
+            self._hold_pending_session(state, prior_cid, owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        if prior_cid and returned.cid and returned.cid != prior_cid:
+            preserve_binding()
+            self._protect_ambiguous_session_turn(state, prior_metadata)
+            self._hold_pending_session(state, prior_cid, owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        prior_rid = prior_metadata[1] if len(prior_metadata) > 1 else None
+        if state.pending_turn is None and prior_rid and (not returned.rid or returned.rid == prior_rid):
+            preserve_binding()
+            self._protect_ambiguous_session_turn(state, prior_metadata)
+            self._hold_pending_session(state, prior_cid, owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        observe_session(final_response, register=False)
+        if not self._session_owned(state, owner):
+            # The original request may have committed. Keep only its opaque
+            # identity and its old-account grace period, not its private reply.
+            observe_session(final_response)
+            self._protect_ambiguous_session_turn(state, prior_metadata)
+            return self._account_failure()
+        if not self._session_reply_matches_pending(state, final_response):
+            preserve_binding()
+            self._hold_pending_session(state, state.pending_turn[0] if state.pending_turn else prior_cid,
+                                       owner=owner, source=request.cleanup_source)
+            return await self._recover_session_pending(request, state)
+
+        matching = tuple(response for response in responses if self._session_reply_matches_pending(state, response))
+        collector = StreamTextAccumulator()
+        if stream:
+            for response in matching:
+                collector.consume(response)
+        if not collector.text.strip() and not any(self._session_reply_has_content(value) for value in matching):
+            observe_session(final_response if returned.cid else state.session)
+            self._protect_ambiguous_session_turn(state, prior_metadata)
             if observer.failed:
                 observer.fallback(immediate=False)
-            if self._ambiguous_session_error(error):
-                self._protect_ambiguous_session_turn(state, prior_metadata)
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return await self._recover_session_pending(request, state)
-            raise
-        if observer.failed:
-            raise RuntimeError("Conversation cleanup could not be persisted.")
-        if self._dependencies.account_key_provider() != state.account_key:
+            return await self._recover_session_pending(request, state)
+
+        cid = returned.cid or prior_cid or self._session_chat_id(state)
+        pending_before = state.pending_turn
+        if cid and pending_before is None:
+            # Keep the original conversation protected while applying its
+            # final cleanup policy, including old SDK replies without metadata.
+            state.pending_turn = (cid, returned.rid or "", returned.rcid)
+            state.unverified_chat_ids.add(cid)
+            pending_before = state.pending_turn
+        cleanup = self._completed_session_cleanup(request, state, cid, owner=owner, policy=policy,
+                                                  refresh=bool(observer.observed))
+        if not self._session_owned(state, owner):
+            self._hold_pending_session(state, cid, owner=owner, source=request.cleanup_source)
             return self._account_failure()
-        if not streamed.ok or streamed.session is None:
-            return self._copy_failure(streamed)
-        state = streamed.session
-        responses = tuple(streamed.response or ())
-        final_response = responses[-1] if responses else None
-        if not self._session_reply_matches_pending(state, final_response):
-            return await self._recover_session_pending(request, state)
-        matching_responses = tuple(response for response in responses if self._session_reply_matches_pending(state, response))
-        collector = StreamTextAccumulator()
-        for response in matching_responses:
-            collector.consume(response)
-        if not collector.text.strip() and not any(self._session_reply_has_content(response) for response in matching_responses):
-            observe_session(final_response if self._response_chat_id(final_response) else state.session)
-            self._protect_ambiguous_session_turn(state, prior_metadata)
-            if observer.failed:
-                raise RuntimeError("Conversation cleanup could not be persisted.")
-            return await self._recover_session_pending(request, state)
-        completed_cid = self._response_chat_id(final_response)
-        if completed_cid:
-            state.unverified_chat_ids.discard(completed_cid)
+        if state.pending_turn != pending_before:
+            self._hold_pending_session(state, state.pending_turn[0] if state.pending_turn else cid,
+                                       owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure()
+        if cleanup.state is CleanupState.FAILED:
+            self._hold_pending_session(state, cid, owner=owner, source=request.cleanup_source)
+            return self._session_cleanup_failure()
+        if cid:
+            state.upstream_chat_id = cid
+            state.unverified_chat_ids.discard(cid)
             state.pending_turn = None
-            if completed_cid in observer.registered:
-                policy = self._completed_session_policy(request, state, completed_cid)
-        remote_chat_id, cleanup = self._session_cleanup_after_send(request, state, final_response, policy)
         return self._session_reply_result(
-            request,
-            state,
-            response=final_response,
-            responses=responses,
-            stream_text=collector.text,
-            stream=collector.metadata,
-            remote_chat_id=remote_chat_id,
-            cleanup=cleanup,
-            request_id=streamed.meta.request_id,
-            verification_status=streamed.meta.verification_status,
+            request, state, response=final_response, responses=matching if stream else (),
+            stream_text=collector.text if stream else "", stream=collector.metadata if stream else None,
+            remote_chat_id=cid, cleanup=cleanup, request_id=sent.meta.request_id,
+            verification_status=sent.meta.verification_status,
         )
 
     @staticmethod
     async def _send_session_request(
         send: Callable[..., Awaitable[SessionOperationResult]], session_id: str, arguments: dict[str, Any],
-        *, observe: Callable[[Any], None],
+        *, observe: Callable[[Any], None], expected_state: SessionData,
     ) -> SessionOperationResult:
         from gemini_web_core.thinking_client import strict_session_recovery_scope
 
@@ -692,16 +733,31 @@ class ChatService:
             with strict_session_recovery_scope(), observe_cleanup_frames(observe), model_policy_scope("query"):
                 return await send(session_id, **arguments)
 
+        def late(done: asyncio.Future[Any]) -> None:
+            if done.cancelled() or done.exception() is not None:
+                return
+            result = done.result()
+            if not isinstance(result, SessionOperationResult) or result.session is not expected_state:
+                return
+            values = result.response if isinstance(result.response, (tuple, list)) else (result.response,)
+            # The terminal selected reply defines the candidate if the
+            # transport did not provide an earlier identity observation.
+            for value in reversed(values):
+                observe(value)
+
         return cast(SessionOperationResult, await await_before_deadline(
-            send_once(), timeout=None,
+            send_once(), timeout=None, on_late=late,
         ))
 
     @staticmethod
     def _remember_session_turn(state: SessionData, value: Any, cid: str, previous: tuple[Any, ...]) -> bool:
-        metadata = getattr(value, "metadata", None)
-        values = metadata if isinstance(metadata, (tuple, list)) and metadata and metadata[0] == cid else ()
-        rid = values[1] if len(values) > 1 and isinstance(values[1], str) else ""
-        rcid = values[2] if len(values) > 2 and isinstance(values[2], str) and values[2] else None
+        try:
+            observed = _ReplyIdentity.observed(value)
+        except _ChatIdentityChanged:
+            return False
+        if observed.cid != cid:
+            return False
+        rid, rcid = observed.rid or "", observed.rcid
         if len(previous) > 1 and previous[0] == cid and previous[1] and (not rid or rid == previous[1]):
             return False  # Do not recover the preceding reply as the current one.
         if len(previous) > 2 and rid and rid != previous[1] and rcid == previous[2]:
@@ -712,6 +768,8 @@ class ChatService:
         elif (current[0] == cid and (not current[1] or not rid or current[1] == rid)
               and (not current[2] or not rcid or current[2] == rcid)):
             state.pending_turn = (cid, rid or current[1], rcid or current[2])
+        else:
+            return False
         return True
 
     @staticmethod
@@ -723,7 +781,7 @@ class ChatService:
         # rejection classes below are not evidence that a turn was accepted.
         # API/parse errors and EOF, however, may follow an accepted request even
         # when no response identity reached the client.
-        return (isinstance(error, (TimeoutError, APIError, GeminiError, asyncio.CancelledError))
+        return (isinstance(error, (TimeoutError, ConnectionError, EOFError, APIError, GeminiError, asyncio.CancelledError))
                 and not isinstance(error, (UsageLimitExceededError, ModelInvalidError, TemporarilyBlockedError)))
 
     @staticmethod
@@ -741,13 +799,13 @@ class ChatService:
         pending = state.pending_turn
         if pending is None:
             return True
-        metadata = getattr(response, "metadata", ())
-        if not isinstance(metadata, (tuple, list)) or not metadata or metadata[0] != pending[0]:
+        try:
+            observed = _ReplyIdentity.observed(response)
+        except _ChatIdentityChanged:
             return False
-        rid = metadata[1] if len(metadata) > 1 else None
-        rcid = getattr(response, "rcid", None) or (metadata[2] if len(metadata) > 2 else None)
-        return bool(pending[0] and (not pending[1] or rid == pending[1])
-                    and (pending[2] is None or rcid == pending[2]))
+        return bool(pending[0] and observed.cid == pending[0]
+                    and (not pending[1] or observed.rid == pending[1])
+                    and (pending[2] is None or observed.rcid == pending[2]))
 
     @staticmethod
     def _session_reply_has_content(response: Any) -> bool:
@@ -769,66 +827,104 @@ class ChatService:
         from gemini_web_core.services.web_context_transport import fetch_workflow_turn
 
         pending = state.pending_turn
-        if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
+        owner = state.account_key
+        if not owner or not self._session_owned(state, owner):
             return self._account_failure()
-        # The session service holds this lock until the original SDK call
-        # exits, even if the caller already timed out.
-        if not pending or not pending[1] or state._send_lock.locked():
+        if not pending or not pending[0] or not pending[1] or state._send_lock.locked():
             return self._session_pending_failure()
         cid, rid, rcid = pending
-        client = getattr(state.session, "geminiclient", None) or self._dependencies.client_provider()
+        try:
+            client = getattr(state.session, "geminiclient", None) or self._dependencies.client_provider()
+        except Exception:
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        if not self._session_owned(state, owner):
+            return self._account_failure()
+        if state.pending_turn != pending:
+            return self._session_pending_failure()
         try:
             result = await fetch_workflow_turn(client, cid, rid, rcid)
         except Exception:
-            return self._session_pending_failure()
-        if self._dependencies.account_key_provider() != state.account_key:
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        if not self._session_owned(state, owner):
             return self._account_failure()
+        if state.pending_turn != pending:
+            return self._session_pending_failure()
         if (not isinstance(result, dict) or result.get("chat_id") != cid or result.get("rid") != rid
                 or (rcid is not None and result.get("rcid") != rcid) or result.get("completed") is not True
                 or result.get("input_required") or not isinstance(result.get("text"), str)
-                or not result["text"].strip() or not isinstance(result.get("rcid"), str)):
+                or not result["text"].strip() or not isinstance(result.get("rcid"), str)
+                or not result["rcid"].strip()):
             return self._session_pending_failure()
         metadata = [cid, rid, result["rcid"]]
         output = ModelOutput(metadata=metadata, candidates=[Candidate(rcid=result["rcid"], text=result["text"])])
+        cleanup = self._completed_session_cleanup(request, state, cid, owner=owner, policy=None, refresh=True)
+        if not self._session_owned(state, owner):
+            self._hold_pending_session(state, cid, owner=owner, source=request.cleanup_source)
+            return self._account_failure()
+        if state.pending_turn != pending:
+            self._hold_pending_session(state, state.pending_turn[0] if state.pending_turn else cid,
+                                       owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure()
+        if cleanup.state is CleanupState.FAILED:
+            self._hold_pending_session(state, cid, owner=owner, source=request.cleanup_source)
+            return self._session_cleanup_failure()
         state.session.metadata = metadata
         state.session.last_output = output
         state.upstream_chat_id = cid
         state.pending_turn = None
         state.unverified_chat_ids.discard(cid)
-        policy = self._completed_session_policy(request, state, cid)
-        remote_chat_id, cleanup = self._session_cleanup_after_send(request, state, output, policy)
         return self._session_reply_result(
-            request, state, response=output, stream_text=output.text, remote_chat_id=remote_chat_id, cleanup=cleanup,
+            request, state, response=output, stream_text=output.text, remote_chat_id=cid, cleanup=cleanup,
             request_id=SessionOperationResult.success(state, output).meta.request_id,
             verification_status="original_session_reply_verified",
         )
 
-    async def _prepare_client(self) -> Any:
-        client = self._dependencies.client_provider()
+    async def _prepare_client(self, *, expected_owner: str | None = None, run_cleanup: bool = True) -> tuple[Any, str]:
+        initial = expected_owner if expected_owner is not None else self._dependencies.account_key_provider()
+
+        def verify_initial() -> None:
+            if initial is not None and self._dependencies.account_key_provider() != initial:
+                raise _ChatAccountChanged("Conversation account changed while authenticating")
+
+        verify_initial()
         try:
             await self._dependencies.client_initializer()
         except Exception as error:
+            verify_initial()
             from gemini_web_core.services.resilience import is_transient_error, try_auto_refresh_auth
-
             if is_transient_error(error):
                 await asyncio.sleep(0.5)
-                client = self._dependencies.client_provider()
+                verify_initial()
                 await self._dependencies.client_initializer()
             elif not await try_auto_refresh_auth(error):
+                verify_initial()
                 raise
-            else:
-                client = self._dependencies.client_provider()
-        await self._dependencies.cleanup_due_remote_chats(client)
-        return client
+        verify_initial()
+        owner = self._dependencies.account_key_provider()
+        if not owner:
+            raise _ChatAccountChanged("Conversation account could not be verified")
+        # Authentication can replace the process-global client instance.
+        client = self._dependencies.client_provider()
+        if self._dependencies.account_key_provider() != owner:
+            raise _ChatAccountChanged("Conversation account changed during client acquisition")
+        if run_cleanup:
+            await self._dependencies.cleanup_due_remote_chats(client)
+            if self._dependencies.account_key_provider() != owner:
+                raise _ChatAccountChanged("Conversation account changed while cleaning earlier chats")
+        return client, owner
 
     async def _finalize_one_shot(
-        self, response: Any, request: ChatRequest, *, expected_account: str,
+        self, response: Any, request: ChatRequest, *, expected_account: str, chat_id: str | None,
     ) -> CleanupObservation | str | None:
         finalize = self._dependencies.finalize_response_cleanup
         kwargs = dict(retain_chat=request.retain_chat, delete_after_seconds=request.delete_after_seconds,
                       source=request.cleanup_source)
         if finalize is not None:
             return await finalize(response, expected_account=expected_account, **kwargs)
+        if chat_id:
+            return self._dependencies.schedule_chat_cleanup(
+                chat_id, **kwargs, reschedule_pending=True, _owner_account=expected_account)
+        # Legacy response seam cannot identify a chat we have not observed.
         return self._dependencies.schedule_response_cleanup(response, **kwargs)
 
     @staticmethod
@@ -873,114 +969,71 @@ class ChatService:
             request_kwargs["learning_mode"] = learning_mode
         return request_kwargs
 
-    def _schedule_session_cleanup(
-        self,
-        request: SessionMessageRequest,
-        state: SessionData,
-        response: Any,
-    ) -> tuple[str | None, CleanupObservation]:
-        retain_chat = state.retain_chat if request.retain_chat is None else request.retain_chat
-        delete_after_seconds = request.delete_after_seconds
-        if delete_after_seconds is None:
-            delete_after_seconds = state.delete_after_seconds
-        if delete_after_seconds is None:
-            # Active sessions need their upstream conversation until reset or
-            # expiry; this finite hold is not an explicit indefinite retention.
-            delete_after_seconds = DEFAULT_SESSION_MAX_AGE_SECONDS
-
-        if request.cleanup_strategy in {
-            CleanupStrategy.RESPONSE,
-            CleanupStrategy.RESPONSE_THEN_SESSION,
-        }:
-            scheduled = self._dependencies.schedule_response_cleanup(
-                response,
-                retain_chat=retain_chat,
-                delete_after_seconds=delete_after_seconds,
-                source=request.cleanup_source,
-            )
-            remote_chat_id, cleanup = self._scheduled_cleanup(
-                scheduled,
-                fallback_chat_id=self._response_chat_id(response),
-                retain_chat=retain_chat,
-                source=request.cleanup_source,
-            )
-            if remote_chat_id or request.cleanup_strategy == CleanupStrategy.RESPONSE:
-                return remote_chat_id, cleanup
-
-        remote_chat_id = self._session_chat_id(state)
-        scheduled = self._dependencies.schedule_chat_cleanup(
-            remote_chat_id,
-            retain_chat=retain_chat,
-            delete_after_seconds=delete_after_seconds,
-            source=request.cleanup_source,
-        )
-        return self._scheduled_cleanup(
-            scheduled,
-            fallback_chat_id=remote_chat_id,
-            retain_chat=retain_chat,
-            source=request.cleanup_source,
-        )
+    @staticmethod
+    def _session_cleanup_failure() -> DomainResult[ChatOperationData]:
+        return DomainResult.failure(DomainErrorCode.INTERNAL_ERROR,
+            "The session reply cannot be released until its cleanup policy is saved.",
+            verification_status="cleanup_policy_not_saved",
+            suggested_action="Use recover_only to read the original turn; do not resend.")
 
     def _apply_session_policy(
-        self, request: SessionMessageRequest, state: SessionData,
-    ) -> tuple[tuple[str, CleanupObservation | None] | None, DomainResult[ChatOperationData] | None]:
-        """Persist explicit session policy before a due-cleanup pass or upstream send."""
+        self, request: SessionMessageRequest, state: SessionData, *, owner: str,
+    ) -> tuple[tuple[str, CleanupObservation] | None, DomainResult[ChatOperationData] | None]:
+        """Persist the exact account/CID policy before any remote send."""
         if request.retain_chat is None and request.delete_after_seconds is None:
             return None, None
         retain = state.retain_chat if request.retain_chat is None else request.retain_chat
         ttl = state.delete_after_seconds if request.delete_after_seconds is None else max(0, request.delete_after_seconds)
         cid = self._session_chat_id(state)
-        policy: tuple[str, CleanupObservation | None] | None = None
+        policy = None
         if cid:
             effective_ttl = DEFAULT_SESSION_MAX_AGE_SECONDS if ttl is None else ttl
             try:
-                reschedule = {"reschedule_pending": True} if request.delete_after_seconds is not None else {}
-                observation = self._dependencies.schedule_chat_cleanup(
-                    cid, retain_chat=retain, delete_after_seconds=effective_ttl, source=request.cleanup_source,
-                    **reschedule,
+                value = self._dependencies.schedule_chat_cleanup(
+                    cid, retain_chat=retain, delete_after_seconds=effective_ttl,
+                    source=request.cleanup_source, _owner_account=owner,
+                    reschedule_pending=request.delete_after_seconds is not None,
                 )
             except Exception:
-                return None, DomainResult.failure(
-                    DomainErrorCode.INTERNAL_ERROR, "The session cleanup policy could not be saved; no message was sent.",
-                    verification_status="cleanup_policy_not_saved",
-                )
-            if isinstance(observation, CleanupObservation) and observation.state is CleanupState.FAILED:
-                return None, DomainResult.failure(
-                    DomainErrorCode.INTERNAL_ERROR, "The session cleanup policy could not be saved; no message was sent.",
-                    verification_status="cleanup_policy_not_saved",
-                )
+                value = None
+            if not self._session_owned(state, owner):
+                return None, self._account_failure()
+            observation = _cleanup_evidence(value, cid, retain=retain, source=request.cleanup_source)
+            if observation.state is CleanupState.FAILED:
+                return None, self._session_cleanup_failure()
             policy = (cid, observation)
-        state.retain_chat = retain
-        state.delete_after_seconds = ttl
+        if not self._session_owned(state, owner):
+            return None, self._account_failure()
+        state.retain_chat, state.delete_after_seconds = retain, ttl
         return policy, None
 
-    def _session_cleanup_after_send(
-        self, request: SessionMessageRequest, state: SessionData, response: Any,
-        policy: tuple[str, CleanupObservation | None] | None,
-    ) -> tuple[str | None, CleanupObservation]:
-        response_cid = self._response_chat_id(response)
-        actual_cid = response_cid or self._session_chat_id(state)
-        if policy is not None and actual_cid == policy[0]:
-            return self._scheduled_cleanup(
-                policy[1], fallback_chat_id=policy[0], retain_chat=state.retain_chat, source=request.cleanup_source,
-            )
-        return self._schedule_session_cleanup(request, state, response)
+    def _hold_pending_session(self, state: SessionData, cid: str | None, *, owner: str, source: str) -> None:
+        """Do not leave a recoverable original turn with an expired cleanup deadline."""
+        if not cid or not is_valid_remote_chat_id(cid) or state.account_key != owner:
+            return
+        delay = (state.delete_after_seconds if state.retain_chat else
+                 max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0))
+        observer = _FrameCleanup(self, retain_chat=state.retain_chat, delay=delay,
+                                 source=source, owner=owner, reschedule_pending=True)
+        observer.observe(_ReplyIdentity(cid=cid))
 
-    def _completed_session_policy(
-        self, request: SessionMessageRequest, state: SessionData, cid: str,
-    ) -> tuple[str, CleanupObservation | None]:
-        """Replace the in-flight hold only after the exact session reply completes."""
-        delay = state.delete_after_seconds
-        if delay is None:
-            delay = DEFAULT_SESSION_MAX_AGE_SECONDS
+    def _completed_session_cleanup(
+        self, request: SessionMessageRequest, state: SessionData, cid: str | None, *, owner: str,
+        policy: tuple[str, CleanupObservation] | None, refresh: bool,
+    ) -> CleanupObservation:
+        if cid is None:
+            return CleanupObservation(source=request.cleanup_source)
+        if not refresh and policy is not None and cid == policy[0]:
+            return policy[1]
+        delay = state.delete_after_seconds if state.delete_after_seconds is not None else DEFAULT_SESSION_MAX_AGE_SECONDS
         try:
-            observation = self._dependencies.schedule_chat_cleanup(
+            value = self._dependencies.schedule_chat_cleanup(
                 cid, retain_chat=state.retain_chat, delete_after_seconds=delay,
-                source=request.cleanup_source, reschedule_pending=True,
+                source=request.cleanup_source, reschedule_pending=refresh, _owner_account=owner,
             )
         except Exception:
-            observation = CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid)
-        return cid, observation
+            value = None
+        return _cleanup_evidence(value, cid, retain=state.retain_chat, source=request.cleanup_source)
 
     def _session_reply_result(
         self,
@@ -1029,42 +1082,16 @@ class ChatService:
 
     @staticmethod
     def _session_chat_id(state: SessionData) -> str | None:
-        cid = getattr(state.session, "cid", None)
-        return cid if is_valid_remote_chat_id(cid) else state.upstream_chat_id
+        if is_valid_remote_chat_id(state.upstream_chat_id):
+            return state.upstream_chat_id
+        return ChatService._response_chat_id(state.session)
 
     @staticmethod
     def _response_chat_id(response: Any) -> str | None:
-        cid = getattr(response, "cid", None)
-        if is_valid_remote_chat_id(cid):
-            return cid
-        metadata = getattr(response, "metadata", None)
-        if isinstance(metadata, list) and metadata:
-            candidate = metadata[0]
-            if is_valid_remote_chat_id(candidate):
-                return candidate
-        return None
-
-    @staticmethod
-    def _scheduled_cleanup(
-        scheduled: CleanupObservation | str | None,
-        *,
-        fallback_chat_id: str | None,
-        retain_chat: bool,
-        source: str,
-    ) -> tuple[str | None, CleanupObservation]:
-        if isinstance(scheduled, CleanupObservation):
-            remote_chat_id = scheduled.upstream_chat_id or fallback_chat_id
-            return remote_chat_id, scheduled
-        embedded = getattr(scheduled, "cleanup_observation", None)
-        if isinstance(embedded, CleanupObservation):
-            remote_chat_id = embedded.upstream_chat_id or fallback_chat_id
-            return remote_chat_id, embedded
-        remote_chat_id = scheduled if is_valid_remote_chat_id(scheduled) else fallback_chat_id
-        return remote_chat_id, cleanup_observation_for_policy(
-            remote_chat_id,
-            retain_chat=retain_chat,
-            source=source,
-        )
+        try:
+            return _ReplyIdentity.observed(response).cid
+        except _ChatIdentityChanged:
+            return None
 
     @staticmethod
     def _session_lifecycle(

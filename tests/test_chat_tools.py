@@ -94,8 +94,18 @@ def _patch_chat_client_env(monkeypatch, client, *, captured_schedule=None,
 
         assert expected_account == current_account_key()
         fake_schedule_from_response(response, **kwargs)
-        return CleanupObservation(state=CleanupState.RETAINED if kwargs["retain_chat"] else CleanupState.COMPLETED)
+        metadata = getattr(response, "metadata", None)
+        cid = metadata[0] if metadata else None
+        return CleanupObservation(state=(CleanupState.RETAINED if kwargs["retain_chat"] else CleanupState.COMPLETED)
+                                  if cid else CleanupState.NOT_APPLICABLE, upstream_chat_id=cid)
     monkeypatch.setattr(chat_tools, "finalize_remote_chat_cleanup_from_response", fake_finalize)
+    def fake_hold(cid, *, retain_chat, _owner_account, **kwargs):
+        from src.domain import CleanupObservation, CleanupState
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert _owner_account == current_account_key()
+        return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+                                  upstream_chat_id=cid)
+    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", fake_hold)
 
     def fake_create(session, model, **kwargs):
         session_id = "sess_0123456789abcdef0123456789abcdef"
@@ -568,15 +578,18 @@ def _patch_stream_session_env(monkeypatch, session_data, *, captured_schedule=No
     monkeypatch.setattr(chat_tools, "lookup_session", fake_lookup)
     monkeypatch.setattr(chat_tools, "send_session_message_stream", fake_stream)
 
-    def fake_schedule(response, *, retain_chat, delete_after_seconds, source):
+    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source, _owner_account, **kwargs):
+        from src.domain import CleanupObservation, CleanupState
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert _owner_account == current_account_key()
         if captured_schedule is not None:
             captured_schedule.append({
-                "response": response,
-                "retain_chat": retain_chat,
-                "delete_after_seconds": delete_after_seconds,
-                "source": source,
+                "cid": cid, "retain_chat": retain_chat,
+                "delete_after_seconds": delete_after_seconds, "source": source,
             })
-    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup_from_response", fake_schedule)
+        return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+                                  upstream_chat_id=cid)
+    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", fake_schedule)
 
 
 def test_send_message_stream_unknown_session_returns_early(monkeypatch):
@@ -643,8 +656,11 @@ def test_send_message_stream_empty_stream_preserves_known_chat_for_recovery(monk
         {"session": fake_session, "thinking_level": "standard"},
         captured_schedule=response_cleanup,
     )
-    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup",
-                        lambda chat_id, **kwargs: deferred_cleanup.append((chat_id, kwargs)))
+    def defer(chat_id, **kwargs):
+        from src.domain import CleanupObservation, CleanupState
+        deferred_cleanup.append((chat_id, kwargs))
+        return CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=chat_id)
+    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", defer)
 
     mcp = _make_mcp()
 
@@ -662,6 +678,8 @@ def test_send_message_stream_empty_stream_preserves_known_chat_for_recovery(monk
         "delete_after_seconds": DEFAULT_SESSION_MAX_AGE_SECONDS,
         "source": "gemini_send_message_stream",
         "reschedule_pending": True,
+        "_owner_account": __import__("gemini_web_core.infrastructure.account_identity",
+                                     fromlist=["current_account_key"]).current_account_key(),
     })]
 
 
@@ -680,7 +698,11 @@ def test_send_message_stream_persists_explicit_retention_before_sending(monkeypa
     def save_policy(cid, **policy):
         assert fake_session.captured_kwargs is None
         policy_calls.append((cid, policy))
+        from src.domain import CleanupObservation, CleanupState
+        assert policy["_owner_account"] == data_owner()
+        return CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=cid)
 
+    from gemini_web_core.infrastructure.account_identity import current_account_key as data_owner
     monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", save_policy)
 
     mcp = _make_mcp()

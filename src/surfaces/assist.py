@@ -43,6 +43,7 @@ from gemini_web_core.client_wrapper import (
     server_lifespan,
 )
 from gemini_web_core.constants import normalize_model_alias, resolve_model_name
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
 from ..services.search import response_evidence
 from ..services import (
@@ -771,7 +772,23 @@ def register_lean_assist_tools(server: MCPServer) -> None:
 
         resolved_model = "helium" if model is None else model
         resolved_thinking = "medium" if thinking_level is None else thinking_level
+        initial_owner = current_account_key()
         await report_tool_progress(ctx, 0.0, 1.0, "Sending ask-gemini request...")
+        from ..services.session_access import session_account_failure
+        if current_account_key() != initial_owner:
+            failure = session_account_failure()
+            return domain_text(failure, domain_failure_text(failure))
+
+        async def complete() -> list[TextContent] | None:
+            reply_owner = current_account_key()
+            if initial_owner is not None and reply_owner != initial_owner:
+                failure = session_account_failure()
+                return domain_text(failure, domain_failure_text(failure))
+            await report_tool_progress(ctx, 1.0, 1.0, "Completed")
+            if current_account_key() != reply_owner:
+                failure = session_account_failure()
+                return domain_text(failure, domain_failure_text(failure))
+            return None
 
         if in_session:
             from ..tools.utils import MAX_IMAGE_ATTACHMENT_BYTES, validate_local_file_path
@@ -805,8 +822,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 recover_only=False,
                 files=tuple(session_files), compact=True,
             )
-            await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-            return response
+            completion_failure = await complete()
+            return completion_failure if completion_failure is not None else response
 
         if cleaned_inputs:
             understand_result = await _understand_service.understand(
@@ -819,8 +836,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     retain_chat=bool(retain_chat),
                 )
             )
-            await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-            return _render_understand_response(understand_result, compact=True)
+            completion_failure = await complete()
+            return completion_failure if completion_failure is not None else _render_understand_response(understand_result, compact=True)
 
         if notebook_ids:
             response = await _ask_notebook(
@@ -839,8 +856,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
             compact=True,
         )
-        await report_tool_progress(ctx, 1.0, 1.0, "Completed")
-        return response
+        completion_failure = await complete()
+        return completion_failure if completion_failure is not None else response
 
     from ..services.operations import MAX_RESULT_WAIT_SECONDS
 

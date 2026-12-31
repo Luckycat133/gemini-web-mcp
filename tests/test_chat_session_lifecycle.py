@@ -74,6 +74,7 @@ def test_reset_session_unknown_id_does_not_delete(monkeypatch):
         reset_ids.append(session_id)
         return SessionOperationResult.not_found()
     monkeypatch.setattr(chat_tools, "reset_session", fake_reset)
+    monkeypatch.setattr(chat_tools, "lookup_session", SessionOperationResult.not_found)
 
     mcp = _register_chat_tools()
 
@@ -81,7 +82,7 @@ def test_reset_session_unknown_id_does_not_delete(monkeypatch):
         return await _call_tool(mcp, "gemini_reset_session", session_id="sess-unknown")
 
     result = asyncio.run(run())
-    assert reset_ids == ["sess-unknown"]
+    assert reset_ids == []  # unknown handle is not dispatched to destructive reset
     assert len(result) == 1
     assert "sess-unknown" in result[0].text
     assert "SESSION_NOT_FOUND" in result[0].text
@@ -91,11 +92,13 @@ def test_reset_session_unknown_id_does_not_delete(monkeypatch):
 def test_reset_session_delegates_single_id_to_shared_service(monkeypatch):
     """工具层不维护第二份状态，只把单个 ID 交给共享服务。"""
     reset_ids = []
+    state = SessionData(session=object(), session_id="sess-1")
 
     async def fake_reset(session_id):
         reset_ids.append(session_id)
-        return SessionOperationResult.success(SessionData(session=object(), session_id=session_id))
+        return SessionOperationResult.success(state)
     monkeypatch.setattr(chat_tools, "reset_session", fake_reset)
+    monkeypatch.setattr(chat_tools, "lookup_session", lambda sid: SessionOperationResult.success(state))
 
     mcp = _register_chat_tools()
 
@@ -133,6 +136,10 @@ def test_list_sessions_non_empty_renders_each(monkeypatch):
         "sess-b": {"model": "pro", "retain_chat": True, "session": object()},
     }
     monkeypatch.setattr(chat_tools, "list_sessions", lambda: sessions)
+    typed = {sid: SessionData(session=data["session"], session_id=sid,
+                               model=data["model"], retain_chat=data["retain_chat"])
+             for sid, data in sessions.items()}
+    monkeypatch.setattr(chat_tools, "lookup_session", lambda sid: SessionOperationResult.success(typed[sid]))
 
     mcp = _register_chat_tools()
 
@@ -206,7 +213,10 @@ def _patch_send_message_env(monkeypatch, session_data, *, captured_schedule=None
     monkeypatch.setattr(chat_tools, "lookup_session", fake_lookup)
     monkeypatch.setattr(chat_tools, "send_session_message", fake_send)
 
-    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source, reschedule_pending=False):
+    def fake_schedule(cid, *, retain_chat, delete_after_seconds, source, reschedule_pending=False, _owner_account=None):
+        from src.domain import CleanupObservation, CleanupState
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert _owner_account == current_account_key()
         if captured_schedule is not None:
             captured_schedule.append({
                 "cid": cid,
@@ -214,6 +224,8 @@ def _patch_send_message_env(monkeypatch, session_data, *, captured_schedule=None
                 "delete_after_seconds": delete_after_seconds,
                 "source": source,
             })
+        return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+                                  upstream_chat_id=cid)
 
     monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", fake_schedule)
 

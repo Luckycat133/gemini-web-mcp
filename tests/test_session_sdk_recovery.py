@@ -51,10 +51,11 @@ class Transport:
 def offline_sdk(monkeypatch):
     policy = SimpleNamespace(clock=time.time, flash_exhausted=lambda *_args: False,
                              clear_flash_exhausted=lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("gemini_web_core.thinking_client.ModelPolicyStore", lambda: policy)
+    monkeypatch.setattr("gemini_web_core.thinking_client_generation.ModelPolicyStore", lambda: policy)
     monkeypatch.setattr(GeminiClient, "_sync_activity", AsyncMock())
     monkeypatch.setattr(GeminiClient, "_fetch_usage_info", AsyncMock())
-    monkeypatch.setattr(GeminiClient, "_check_account_status", lambda _client: True)
+    monkeypatch.setattr(GeminiClient, "_check_account_status", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(GeminiClient, "close", AsyncMock())
 
 
 def _client(response):

@@ -32,6 +32,7 @@ from ..services import (
     SessionMessageRequest,
     StartSessionRequest,
 )
+from ..services.session_access import read_session_inventory, public_session_items, reset_owned_session
 from .annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READ_ONLY_LOCAL
 from .utils import parse_response, validate_image_paths
 
@@ -226,7 +227,7 @@ def _register_session_tools(mcp: MCPServer, chat_service) -> None:
     @domain_error_boundary("gemini_reset_session", logger)
     async def gemini_reset_session(session_id: str) -> list[TextContent]:
         """只重置指定会话；未知 ID 不影响其他会话并返回 SESSION_NOT_FOUND。"""
-        result = await reset_session(session_id)
+        result = await reset_owned_session(session_id, lookup_session, reset_session)
         if not result.ok:
             return domain_text(
                 result,
@@ -246,28 +247,18 @@ def _register_session_tools(mcp: MCPServer, chat_service) -> None:
     @domain_error_boundary("gemini_list_sessions", logger)
     async def gemini_list_sessions() -> list[TextContent]:
         """列出 primary 与 compact 入口共享的本地会话。"""
-        sessions = list_sessions()
-        public_sessions = [
-            {
-                "session_id": sid,
-                "model": data["model"],
-                "retain_chat": data.get("retain_chat", False),
-                "lifecycle_state": data.get("lifecycle_state", "active"),
-            }
-            for sid, data in sessions.items()
-        ]
-        result = DomainResult.success(
-            {
-                "count": len(public_sessions),
-                "sessions": public_sessions,
-            }
-        )
-        if not sessions:
+        inventory, failure = read_session_inventory(list_sessions, lookup_session)
+        if failure is not None:
+            return domain_text(failure, domain_failure_text(failure))
+        assert inventory is not None
+        public_sessions = public_session_items(inventory)
+        result = DomainResult.success({"count": len(public_sessions), "sessions": public_sessions})
+        if not public_sessions:
             return domain_text(result, "暂无活跃会话", use_result_data=True)
         session_list = ["活跃会话:"]
-        for i, (sid, data) in enumerate(sessions.items(), 1):
-            retain_text = "保留" if data.get("retain_chat", False) else "自动清理"
-            session_list.append(f"{i}. {sid} - {describe_model_name(data['model'])} ({retain_text})")
+        for i, data in enumerate(public_sessions, 1):
+            retain_text = "保留" if data["retain_chat"] else "自动清理"
+            session_list.append(f"{i}. {data['session_id']} - {describe_model_name(data['model'])} ({retain_text})")
         return domain_text(result, "\n".join(session_list), use_result_data=True)
 
 

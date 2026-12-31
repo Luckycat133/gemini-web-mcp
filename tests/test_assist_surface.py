@@ -113,7 +113,12 @@ def _patch_ask_client_env(monkeypatch, client, *, captured_schedule=None):
     """Patch the client/cleanup seams the assist surface binds to ChatService."""
     monkeypatch.setenv("GEMINI_PSID", "synthetic-assist-test-account")
     monkeypatch.setattr(assist, "get_gemini_client", lambda: client)
-    monkeypatch.setattr(assist, "schedule_remote_chat_cleanup", lambda *_args, **_kwargs: None)
+    def fake_hold(cid, *, retain_chat, _owner_account, **kwargs):
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert _owner_account == current_account_key()
+        return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+                                  upstream_chat_id=cid)
+    monkeypatch.setattr(assist, "schedule_remote_chat_cleanup", fake_hold)
 
     async def fake_initialize():
         return None
@@ -139,9 +144,13 @@ def _patch_ask_client_env(monkeypatch, client, *, captured_schedule=None):
     monkeypatch.setattr(assist, "schedule_remote_chat_cleanup_from_response", fake_schedule_from_response)
 
     async def fake_finalize_from_response(response, *, retain_chat, delete_after_seconds, source, client, expected_account):
-        return fake_schedule_from_response(
-            response, retain_chat=retain_chat, delete_after_seconds=delete_after_seconds, source=source,
-        )
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert expected_account == current_account_key()
+        fake_schedule_from_response(response, retain_chat=retain_chat, delete_after_seconds=delete_after_seconds, source=source)
+        metadata = getattr(response, "metadata", None)
+        cid = metadata[0] if metadata else None
+        return CleanupObservation(state=(CleanupState.RETAINED if retain_chat else CleanupState.COMPLETED)
+                                  if cid else CleanupState.NOT_APPLICABLE, upstream_chat_id=cid)
 
     monkeypatch.setattr(assist, "finalize_remote_chat_cleanup_from_response", fake_finalize_from_response)
 
@@ -208,7 +217,9 @@ def _patch_research_client_env(monkeypatch, client, *, captured_schedule=None):
 
     monkeypatch.setattr(assist, "cleanup_due_remote_chats", fake_cleanup_due)
 
-    def fake_schedule_chat_cleanup(cid, *, retain_chat, delete_after_seconds, source):
+    def fake_schedule_chat_cleanup(cid, *, retain_chat, delete_after_seconds, source, _owner_account):
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert _owner_account == current_account_key()
         if captured_schedule is not None:
             captured_schedule.append(
                 {
@@ -619,7 +630,10 @@ def test_gemini_search_preserves_early_structured_citations_and_finalizes_cleanu
     finalizations = []
     _patch_ask_client_env(monkeypatch, client, captured_schedule=finalizations)
     checkpoints = []
-    monkeypatch.setattr(assist, "schedule_remote_chat_cleanup", lambda cid, **kwargs: checkpoints.append((cid, kwargs)))
+    def hold(cid, **kwargs):
+        checkpoints.append((cid, kwargs))
+        return CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=cid)
+    monkeypatch.setattr(assist, "schedule_remote_chat_cleanup", hold)
 
     content = asyncio.run(_call_tool("gemini_search", query="NASA Artemis"))
     domain = content[0].meta["domain_result"]
@@ -1423,7 +1437,7 @@ def test_gemini_research_reports_capability_unavailable_without_native_api(monke
     assert domain_result["meta"]["verification_status"] == "capability_not_available"
 
 
-def test_gemini_research_failure_is_typed_with_the_issued_handle(monkeypatch):
+def test_gemini_research_confirmation_transport_failure_preserves_uncertain_claim(monkeypatch):
     class _ExplodingStartClient(_FakeResearchClient):
         async def start_deep_research(self, plan, chat=None):
             raise RuntimeError("upstream exploded")
@@ -1435,16 +1449,20 @@ def test_gemini_research_failure_is_typed_with_the_issued_handle(monkeypatch):
     content = asyncio.run(_call_tool("gemini_research", query="Research this."))
 
     domain_result = content[0].meta["domain_result"]
-    assert domain_result["ok"] is False
-    assert domain_result["error"]["code"] == "INTERNAL_ERROR"
-    assert domain_result["meta"]["verification_status"] == "exception_classified"
+    # The R12 durable confirmation claim may already have committed. The
+    # transport exception is not proof that upstream rejected the request.
+    assert domain_result["ok"] is True
+    assert domain_result["meta"]["verification_status"] == "start_outcome_unverified"
     data = domain_result["data"]
-    assert data["state"] == "failed"
-    # The handle issued before the failure is still reported for diagnostics.
+    assert data["state"] == "partial" and not data["report_available"]
+    # The original handle is recoverable, but cannot issue another confirmation.
     assert re.fullmatch(r"op_[0-9a-f]{32}", data["operation_id"])
     assert data["upstream_operation_id"] == "r_123"
     assert data["upstream_chat_id"] == "c_plan1"
-    # The started research chat is still scheduled for retention-aware cleanup.
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+    saved = OperationStore().get(data["operation_id"])
+    assert saved.phase == "confirmation_requested" and saved.cleanup_protected
+    assert saved.upstream_chat_id == "c_plan1" and saved.state == "partial"
     assert captured_schedule == [
         {"cid": "c_plan1", "retain_chat": False, "delete_after_seconds": 1800, "source": "gemini_research"}
     ]

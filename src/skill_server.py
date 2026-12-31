@@ -1671,30 +1671,33 @@ async def _session_send(
 
 
 def _session_list() -> list[TextContent]:
-    sessions = list_sessions()
-    items = [f"{i}. {sid} ({data['model']})" for i, (sid, data) in enumerate(sessions.items(), 1)]
-    result = DomainResult.success(
-        {
-            "count": len(sessions),
-            "sessions": [
-                {
-                    "session_id": sid,
-                    "model": data["model"],
-                    "retain_chat": data.get("retain_chat", False),
-                    "lifecycle_state": data.get("lifecycle_state", "active"),
-                }
-                for sid, data in sessions.items()
-            ],
-        }
-    )
+    from .services.session_access import read_session_inventory, public_session_items
+    inventory, failure = read_session_inventory(list_sessions, lookup_session)
+    if failure is not None:
+        return domain_text(failure, domain_failure_text(failure))
+    assert inventory is not None
+    sessions = public_session_items(inventory)
+    items = [f"{i}. {data['session_id']} ({data['model']})" for i, data in enumerate(sessions, 1)]
+    result = DomainResult.success({"count": len(sessions), "sessions": sessions})
     if not items:
         return domain_text(result, "No active sessions", use_result_data=True)
     return domain_text(result, "\n".join(items), use_result_data=True)
 
 
 async def _session_reset(session_id: Optional[str], *, reset_all: bool = False) -> list[TextContent]:
+    from .services.session_access import read_session_inventory, reset_owned_session, session_account_failure
     if reset_all:
+        inventory, failure = read_session_inventory(list_sessions, lookup_session)
+        if failure is not None:
+            return domain_text(failure, domain_failure_text(failure))
+        assert inventory is not None
+        if not inventory.all_owned:
+            result = session_account_failure()
+            return domain_text(result, "Reset all is unavailable while other or unbound accounts have sessions.")
         reset_result = await reset_client_async()
+        if current_account_key() != inventory.owner:
+            result = session_account_failure()
+            return domain_text(result, domain_failure_text(result))
         if isinstance(reset_result, DomainResult):
             return domain_text(
                 reset_result,
@@ -1712,7 +1715,7 @@ async def _session_reset(session_id: Optional[str], *, reset_all: bool = False) 
             _invalid_argument_result(message),
             f"INVALID_ARGUMENT: {message}",
         )
-    result = await reset_session(session_id)
+    result = await reset_owned_session(session_id, lookup_session, reset_session)
     if not result.ok:
         return domain_text(
             result,

@@ -74,8 +74,15 @@ def _make_service(
         events.append(("cleanup_response", response, kwargs))
         return response_cleanup_id
 
-    def schedule_chat_cleanup(chat_id: str | None, **kwargs: Any) -> None:
+    def schedule_chat_cleanup(chat_id: str | None, **kwargs: Any) -> CleanupObservation:
         events.append(("cleanup_chat", chat_id, kwargs))
+        return CleanupObservation(state=CleanupState.RETAINED if kwargs["retain_chat"] else CleanupState.PENDING,
+                                  upstream_chat_id=chat_id)
+
+    async def finalize_response_cleanup(response: Any, *, expected_account: str, **kwargs: Any):
+        from gemini_web_core.infrastructure.account_identity import current_account_key
+        assert expected_account == current_account_key()
+        return schedule_response_cleanup(response, **kwargs)
 
     service = ChatService(
         ChatServiceDependencies(
@@ -88,6 +95,7 @@ def _make_service(
             send_session_message_stream=sessions.send_message_stream,
             schedule_response_cleanup=schedule_response_cleanup,
             schedule_chat_cleanup=schedule_chat_cleanup,
+            finalize_response_cleanup=finalize_response_cleanup,
             normalize_model=lambda model: {"f": "flash"}.get(model, model),
             resolve_model=lambda model: f"web-{model}",
         )
@@ -131,7 +139,7 @@ def test_generate_preserves_adapter_specific_request_shape(
     assert result.ok is True
     assert result.data is not None
     assert result.data.response is client.response
-    assert events[:3] == ["provider", "initialize", "cleanup_due"]
+    assert events[:3] == ["initialize", "provider", "cleanup_due"]
     request_kwargs = events[3][1]
     assert request_kwargs == {
         "prompt": "hello",
@@ -142,10 +150,12 @@ def test_generate_preserves_adapter_specific_request_shape(
         "timeout": 0,
         **expected_optional,
     }
+    from gemini_web_core.infrastructure.account_identity import current_account_key
     assert events[4][2] == {
         "retain_chat": True,
         "delete_after_seconds": None,
         "source": "gemini_chat" if include_gem else "skill_chat",
+        "_owner_account": current_account_key(),
     }
     payload = result.to_dict()
     assert payload["data"]["effective_model"] == "web-flash"
@@ -248,7 +258,7 @@ def test_session_request_fallback_and_cleanup_strategy_are_centralized():
 
     assert result.ok is True
     assert result.data is not None
-    assert events[:3] == ["provider", "initialize", "cleanup_due"]
+    assert events[:3] == ["initialize", "provider", "cleanup_due"]
     assert events[3] == (
         "session_send",
         {
@@ -259,14 +269,16 @@ def test_session_request_fallback_and_cleanup_strategy_are_centralized():
             "timeout": 0,
         },
     )
-    assert events[4][0] == "cleanup_response"
-    assert events[5] == (
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    assert events[4] == (
         "cleanup_chat",
         "c_session",
         {
             "retain_chat": True,
             "delete_after_seconds": 120,
             "source": "compact:session",
+            "reschedule_pending": False,
+            "_owner_account": current_account_key(),
         },
     )
     payload = result.to_dict()
@@ -317,7 +329,8 @@ def test_explicit_session_policy_is_saved_before_send_and_used_at_reset(
 def test_concurrent_session_policy_changes_are_serialized(tmp_path, first_retain, second_retain):
     service, _client, _events, sessions = _make_service()
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite", account_key_provider=lambda: "a")
-    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result)
+    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result,
+                                    account_key_provider=lambda: "a")
 
     async def run():
         started = asyncio.Event()
@@ -336,6 +349,7 @@ def test_concurrent_session_policy_changes_are_serialized(tmp_path, first_retain
                 return SimpleNamespace(text="answer", metadata=[self.cid])
 
         state = sessions.store_session("sess_shared", RuntimeSession(), retain_chat=not first_retain)
+        state.account_key = "a"
         first = asyncio.create_task(service.send_session(
             SessionMessageRequest(session_id="sess_shared", message="one", retain_chat=first_retain),
         ))
@@ -357,7 +371,8 @@ def test_concurrent_session_policy_changes_are_serialized(tmp_path, first_retain
 def test_shutdown_waits_for_inflight_session_retain_policy(tmp_path):
     service, _client, _events, sessions = _make_service()
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite", account_key_provider=lambda: "a")
-    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result)
+    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result,
+                                    account_key_provider=lambda: "a")
     lifecycle = ConversationLifecycleService(session_provider=lambda: sessions, cleanup_provider=lambda: manager)
     delete = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_session"))
 
@@ -372,7 +387,8 @@ def test_shutdown_waits_for_inflight_session_retain_policy(tmp_path):
                 await release.wait()
                 return SimpleNamespace(text="answer", metadata=[self.cid])
 
-        sessions.store_session("sess_shared", RuntimeSession())
+        state = sessions.store_session("sess_shared", RuntimeSession())
+        state.account_key = "a"
         send = asyncio.create_task(service.send_session(
             SessionMessageRequest(session_id="sess_shared", message="hi", retain_chat=True),
         ))
@@ -392,7 +408,8 @@ def test_expiry_waits_for_inflight_session_policy(tmp_path):
     sessions = SessionService(max_age=1)
     service, _client, _events, _ = _make_service(session_service=sessions)
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite", account_key_provider=lambda: "a")
-    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result)
+    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result,
+                                    account_key_provider=lambda: "a")
     lifecycle = ConversationLifecycleService(session_provider=lambda: sessions, cleanup_provider=lambda: manager)
 
     async def run():
@@ -407,6 +424,7 @@ def test_expiry_waits_for_inflight_session_policy(tmp_path):
                 return SimpleNamespace(text="answer", metadata=[self.cid])
 
         state = sessions.store_session("sess_shared", RuntimeSession())
+        state.account_key = "a"
         send = asyncio.create_task(service.send_session(
             SessionMessageRequest(session_id="sess_shared", message="hi", retain_chat=True),
         ))
@@ -429,11 +447,13 @@ def test_expiry_waits_for_inflight_session_policy(tmp_path):
 def test_session_does_not_send_when_retain_cannot_cancel_inflight_delete(tmp_path):
     service, _client, _events, sessions = _make_service()
     manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite", account_key_provider=lambda: "a")
-    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result)
+    service._dependencies = replace(service._dependencies, schedule_chat_cleanup=manager.schedule_cleanup_result,
+                                    account_key_provider=lambda: "a")
     manager._store.schedule("a", "c_session", 0, "test", retain=False)
     assert manager._store.claim("a", "c_session") is not None
     session = SimpleNamespace(cid="c_session", send_message=AsyncMock())
     state = sessions.store_session("sess_shared", session, retain_chat=False)
+    state.account_key = "a"
 
     result = asyncio.run(service.send_session(
         SessionMessageRequest(session_id="sess_shared", message="hi", retain_chat=True),
@@ -558,8 +578,12 @@ def test_stream_finalization_keeps_the_observed_cid_when_last_chunk_omits_it():
     assert result.data.remote_chat_id == "c_observed"
     assert result.data.stream_text == "firstlast"
     assert result.data.response.text_delta == "last"
-    assert events[-1][0] == "cleanup_response"
-    assert events[-1][1].cid == "c_observed"
+    # Missing finalization proof falls back to one exact, owner-pinned job.
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    assert events[-2][0] == "cleanup_response" and events[-2][1].cid == "c_observed"
+    assert events[-1][0:2] == ("cleanup_chat", "c_observed")
+    assert events[-1][2]["_owner_account"] == current_account_key()
+    assert result.data.lifecycle.cleanup.state is CleanupState.PENDING
 
 
 def test_session_stream_normalizes_cumulative_chunks_before_returning_once():
@@ -948,7 +972,8 @@ def test_late_oneshot_cid_is_registered_to_original_account_after_switch(monkeyp
     assert all(job[2]["_owner_account"] == owner for job in jobs)
     assert [job[2]["retain_chat"] for job in jobs] == [True, False]
     finalize.assert_not_awaited()
-    assert result.ok and result.data.lifecycle.cleanup.state == CleanupState.FAILED
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
 
 
 def test_session_account_switch_refuses_send_before_policy_changes(monkeypatch):
@@ -1000,7 +1025,8 @@ def test_account_change_while_finalizer_awaits_never_reports_cleanup_complete(mo
         return CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_service")
     service._dependencies = replace(service._dependencies, finalize_response_cleanup=switching_finalize)
     result = asyncio.run(service.generate(ChatRequest(message="test")))
-    assert result.ok and result.data.lifecycle.cleanup.state == CleanupState.FAILED
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
 
 
 def test_late_cid_is_persisted_in_original_account_cleanup_store(monkeypatch, tmp_path):
@@ -1024,7 +1050,8 @@ def test_late_cid_is_persisted_in_original_account_cleanup_store(monkeypatch, tm
     client.generate_content = switched
     result = asyncio.run(service.generate(ChatRequest(message="test")))
     other = current_account_key()
-    assert result.ok and result.data.lifecycle.cleanup.state == CleanupState.FAILED
+    assert not result.ok and result.data is None
+    assert result.meta.verification_status == "account_mismatch_or_unbound"
     assert manager._store.get(owner, "c_late_ledger")["state"] == "pending"
     assert manager._store.get(other, "c_late_ledger") is None
     finalize.assert_not_awaited()

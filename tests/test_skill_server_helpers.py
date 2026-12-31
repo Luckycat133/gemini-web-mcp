@@ -79,6 +79,14 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _pinned_chat_cleanup(cid, *, retain_chat, _owner_account, **kwargs):
+    from src.domain import CleanupObservation, CleanupState
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    assert _owner_account == current_account_key()
+    return CleanupObservation(state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+                              upstream_chat_id=cid)
+
+
 def _patch_shared_sessions(monkeypatch, entries=None):
     """Give compact-adapter tests one real shared lifecycle service."""
     service = SessionService()
@@ -675,7 +683,7 @@ def test_chat_session_path_uses_session_send_message(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     result = _run(skill_server.chat(message="hi", session_id="sess_1"))
     assert "session response" in result[0].text
     kwargs = fake_session.send_message.call_args.kwargs
@@ -700,7 +708,7 @@ def test_chat_session_path_explicit_learning_mode_overrides_session(monkeypatch)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     _run(skill_server.chat(message="hi", session_id="sess_1", learning_mode="explicit"))
     kwargs = fake_session.send_message.call_args.kwargs
     assert kwargs["learning_mode"] == "explicit"
@@ -722,7 +730,7 @@ def test_chat_session_path_no_learning_mode_anywhere_omits_kwarg(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     _run(skill_server.chat(message="hi", session_id="sess_1", learning_mode=None))
     kwargs = fake_session.send_message.call_args.kwargs
     assert "learning_mode" not in kwargs
@@ -1552,7 +1560,7 @@ def test_session_send_injects_learning_mode_from_session(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     _run(_session_send("s1", "msg", "standard", None, None, "flash"))
     kwargs = fake_session.send_message.call_args.kwargs
     assert kwargs["learning_mode"] == "default_quiz"
@@ -1571,7 +1579,7 @@ def test_session_send_explicit_learning_mode_overrides(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     _run(_session_send("s1", "msg", "standard", "explicit", None, "flash"))
     kwargs = fake_session.send_message.call_args.kwargs
     assert kwargs["learning_mode"] == "explicit"
@@ -1591,7 +1599,7 @@ def test_session_send_uses_session_thinking_level_when_default(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     _run(_session_send("s1", "msg", "standard", None, None, "flash"))
     kwargs = fake_session.send_message.call_args.kwargs
     assert kwargs["thinking_level"] == "extended"
@@ -2062,7 +2070,7 @@ def test_session_main_dispatches_send(monkeypatch):
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response",
                         lambda _r, source, **_kwargs: None)
     monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup",
-                        lambda _cid, source, **_kwargs: None)
+                        _pinned_chat_cleanup)
     result = _run(skill_server.session(action="send", session_id="s1", message="hello"))
     assert "sent" in result[0].text
 

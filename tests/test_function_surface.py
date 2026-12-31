@@ -16,6 +16,16 @@ from gemini_web_core.session_manager import SessionService
 from src.surfaces import assist, function
 
 
+@pytest.fixture(autouse=True)
+def _offline_function_fixture(monkeypatch):
+    """This file exercises synthetic tool routing, not the live maintenance daemon."""
+    from gemini_web_core import client_wrapper
+    monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "false")
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_maintenance_hooks", [])
+    monkeypatch.setattr(client_wrapper, "_shutdown_hooks", [])
+
+
 EXPECTED = {
     "ask-gemini",
     "generate-image",
@@ -325,7 +335,8 @@ def test_function_ask_recovers_the_original_turn_only_for_its_owner(monkeypatch)
         create_session=sessions.create_session, lookup_session=sessions.lookup_session,
         send_session_message=AsyncMock(), send_session_message_stream=send,
         schedule_response_cleanup=lambda *_a, **_k: None,
-        schedule_chat_cleanup=lambda cid, **_k: CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid),
+        schedule_chat_cleanup=lambda cid, **kwargs: CleanupObservation(
+            state=CleanupState.RETAINED if kwargs["retain_chat"] else CleanupState.PENDING, upstream_chat_id=cid),
         normalize_model=lambda value: value, resolve_model=lambda value: value,
         account_key_provider=lambda: account[0],
     ))
