@@ -294,7 +294,8 @@ def test_newer_concurrent_quota_evidence_is_not_cleared_by_older_success(tmp_pat
 
 @pytest.mark.parametrize("variant", ["extended", "learning"])
 def test_extended_or_learning_flash_success_does_not_clear_base_quota(monkeypatch, variant):
-    from gemini_web_core.thinking_client import WebRequestOptions, _web_request
+    from gemini_web_core.thinking_client import WebRequestOptions
+    from tests._thinking_context import _web_request
 
     async def fake(_client, **_kwargs):
         yield ModelOutput(metadata=["c_fixture", "r_fixture"], candidates=[Candidate(rcid="rc", text="answer")])

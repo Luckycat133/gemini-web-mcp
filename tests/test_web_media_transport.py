@@ -12,7 +12,8 @@ from gemini_web_core.infrastructure.rpc_contracts import (
     WebWorkflowTransportChanged, apply_image_generation_transport, apply_music_generation_transport,
 )
 from gemini_web_core.services.model_policy import model_policy_scope
-from gemini_web_core.thinking_client import WebRequestOptions, _web_request, inject_web_request_options
+from gemini_web_core.thinking_client import WebRequestOptions, inject_web_request_options
+from tests._thinking_context import _web_request
 from tests.test_web_model_selection import discovered_client
 
 

@@ -9,7 +9,8 @@ from src.services.search import (
     _classify_grounding,
     observed_sources_from_frames,
 )
-from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, _candidate_evidence
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
+from tests._thinking_context import _candidate_evidence
 
 
 def candidate(url="https://www.python.org/downloads/release/python-3140/"):

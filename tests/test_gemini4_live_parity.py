@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from gemini_webapi import GeminiClient
 
 from gemini_web_core import constants
 from src.cli import _extract_domain_payload
@@ -25,6 +26,7 @@ from src.services import gems as gems_service
 from src.services import research as research_service
 from src.services.operations import _operation_read_result
 from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, inject_web_request_options
+from tests._thinking_context import _web_request
 
 
 def _run(coro):
@@ -97,8 +99,11 @@ def test_canvas_and_guided_learning_modes_encode_web_fields():
 def test_thinking_client_parse_candidate_merges_canvas_immersive_document(monkeypatch):
     client = ThinkingLevelGeminiClient()
 
+    # Stub the SDK parser, not a core mixin that implements the merge under test.
+    sdk_parser = next(base for base in GeminiClient.__mro__ if "_parse_candidate" in vars(base))
+    assert sdk_parser in type(client).__mro__
     monkeypatch.setattr(
-        ThinkingLevelGeminiClient.__bases__[0],
+        sdk_parser,
         "_parse_candidate",
         lambda self, candidate_data, cid, rid, rcid: ("Intro line", "", [], [], [], [], []),
     )
@@ -109,13 +114,11 @@ def test_thinking_client_parse_candidate_merges_canvas_immersive_document(monkey
     doc[4] = "<svg>clock</svg>"
     candidate_data[30] = [doc]
 
-    from gemini_web_core import thinking_client as tc
-
-    token = tc._web_request.set(WebRequestOptions(learning_mode_id=8, learning_x9b_field="QLd", learning_x9b_value=2))
+    token = _web_request.set(WebRequestOptions(learning_mode_id=8, learning_x9b_field="QLd", learning_x9b_value=2))
     try:
         parsed = client._parse_candidate(candidate_data, "c_1", "r_1", "rc_1")
     finally:
-        tc._web_request.reset(token)
+        _web_request.reset(token)
 
     assert parsed[0] == "Intro line\n\n## Clock Widget\n\n<svg>clock</svg>"
 

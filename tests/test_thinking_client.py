@@ -41,7 +41,10 @@ from gemini_webapi import GeminiClient
 from gemini_webapi.constants import AccountStatus, Endpoint
 from gemini_webapi.exceptions import APIError
 from gemini_webapi.types import AvailableModel
+from packaging.version import Version
 
+from gemini_web_core import __version__ as core_version
+from gemini_web_core.client_manager import ClientManager
 from gemini_web_core.infrastructure.rpc_contracts import VIDEO_GENERATION_TRANSPORT, VideoTransportChanged, apply_video_generation_transport
 
 from gemini_web_core.thinking_client import (
@@ -49,10 +52,10 @@ from gemini_web_core.thinking_client import (
     WebRequestOptions,
     _encode_learning_goa,
     _encode_learning_x9b,
-    _web_request,
     inject_thinking_level,
     inject_web_request_options,
 )
+from tests._thinking_context import _web_request
 
 
 @pytest.fixture(autouse=True)
@@ -181,11 +184,19 @@ def test_media_readback_scope_isolated_from_parallel_and_later_chat_after_cancel
         await inherited[0]
 
     asyncio.run(run())
+    # Core 0.1.28 introduced both the cooldown API and non-closing ordinary RPCs.
+    # Source-only checkouts have no installed distribution metadata.
+    protects_shared_client = (
+        callable(getattr(ClientManager, "rate_limit_cooldown_remaining", None))
+        if core_version == "0+unknown"
+        else Version(core_version) >= Version("0.1.28")
+    )
+    chat_kwargs = {"close_on_error": False} if protects_shared_client else {}
     assert captured == {
         "c_media": {"current_retry": 0, "close_on_error": False},
-        "c_parallel_chat": {},
-        "c_after_same_task": {},
-        "c_after_inherited": {},
+        "c_parallel_chat": chat_kwargs,
+        "c_after_same_task": chat_kwargs,
+        "c_after_inherited": chat_kwargs,
     }
 
 

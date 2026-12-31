@@ -1,5 +1,6 @@
 """Complete Task answers as independently verified local artifacts before cleanup."""
 
+import codecs
 from dataclasses import replace
 import hashlib
 import os
@@ -28,6 +29,33 @@ def _destination(store: Any, record: Any) -> Path:
     return path
 
 
+_PREVIEW_CHARS = 4001  # One extra character signals truncation to the caller.
+
+
+def _verified_preview(path: Path, item: Any, include_text: bool) -> tuple[str, str | None]:
+    """Hash once; never reopen a verified pathname to obtain the response text."""
+    checksum = hashlib.sha256()
+    prefix = bytearray()
+    size = 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(128 * 1024):
+            size += len(chunk)
+            checksum.update(chunk)
+            if include_text and len(prefix) < 4 * _PREVIEW_CHARS:
+                # UTF-8 uses at most four bytes per character, including the
+                # worst case for universal-newline conversion (two for CRLF).
+                prefix.extend(chunk[:4 * _PREVIEW_CHARS - len(prefix)])
+    digest = checksum.hexdigest()
+    if size != item["size_bytes"] or digest != item["sha256"]:
+        raise TaskResultUnavailable("Task artifact bytes changed.")
+    if not include_text:
+        return digest, None
+    # The bounded prefix can end inside a multibyte character.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    decoded = decoder.decode(bytes(prefix), final=len(prefix) == size)
+    return digest, decoded.replace("\r\n", "\n").replace("\r", "\n")[:_PREVIEW_CHARS]
+
+
 def load_task_result(store: Any, record: Any, *, include_text: bool) -> tuple[Artifact, str | None] | None:
     saved = store.get_media_artifacts(record.operation_id)
     if not saved:
@@ -40,10 +68,7 @@ def load_task_result(store: Any, record: Any, *, include_text: bool) -> tuple[Ar
     path = Path(item["local_path"]).resolve()
     if path != expected or item["kind"] != "report" or not path.is_file():
         raise TaskResultUnavailable("Task artifact was removed or changed.")
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if path.stat().st_size != item["size_bytes"] or digest != item["sha256"]:
-        raise TaskResultUnavailable("Task artifact bytes changed.")
+    digest, text = _verified_preview(path, item, include_text)
     artifact = artifact_from_local_path(ArtifactKind.REPORT, str(path), title="Task response",
                                         source_chat_id=record.upstream_chat_id,
                                         requested_backend=record.requested_model)
@@ -52,10 +77,6 @@ def load_task_result(store: Any, record: Any, *, include_text: bool) -> tuple[Ar
     artifact = replace(artifact, mime_type="text/markdown", verification=ArtifactVerification(
         ArtifactVerificationStatus.VERIFIED, methods=(*artifact.verification.methods, "sha256_checked"),
         details={"sha256": digest}))
-    text = None
-    if include_text:
-        with path.open(encoding="utf-8") as stream:
-            text = stream.read(4001)
     if not operation_account_matches(record):
         raise TaskResultUnavailable("Task artifact account changed.")
     return artifact, text

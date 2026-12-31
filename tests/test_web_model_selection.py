@@ -10,7 +10,8 @@ from gemini_webapi.types import AvailableModel, Candidate, ModelOutput
 import pytest
 
 from gemini_web_core.services.model_policy import ModelPolicyError, model_policy_scope, model_selection_from_response
-from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions, _web_request
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient, WebRequestOptions
+from tests._thinking_context import _web_request
 
 
 @pytest.fixture(autouse=True)

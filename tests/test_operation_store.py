@@ -4,8 +4,16 @@ import sqlite3
 
 import pytest
 
-from gemini_web_core.infrastructure.operation_store import SCHEMA_VERSION, OperationStore
+from gemini_web_core.infrastructure.operation_store import OperationStore
 from src.services.task_result_storage import save_task_result
+
+try:
+    from gemini_web_core.infrastructure.operation_schema import SCHEMA_VERSION
+except ModuleNotFoundError as exc:
+    # Core 0.1.22 predates the schema split. Don't mask a missing dependency.
+    if exc.name != "gemini_web_core.infrastructure.operation_schema":
+        raise
+    from gemini_web_core.infrastructure.operation_store import SCHEMA_VERSION
 
 
 def test_v6_operation_store_adds_image_lineage_without_changing_main_table(tmp_path, monkeypatch):
@@ -64,6 +72,7 @@ def test_current_version_missing_auxiliary_table_is_repaired_on_read(tmp_path):
         assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert store.get("job").state == "accepted"
         assert connection.execute("SELECT count(*) FROM task_inputs").fetchone()[0] == 0
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     finally:
         connection.close()
 
