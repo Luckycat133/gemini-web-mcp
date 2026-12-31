@@ -24,11 +24,13 @@ def register_notebook_admin_tools(mcp: MCPServer) -> None:
         """Manage an exact native Notebook and its sources with fresh metadata verification.
 
         Existing notebooks are discovered with gemini_notebooks(source="gemini").
-        get/list_sources paginate local results (limit 1..100). For add_source, supply
+        get/list_sources paginate local results (limit 1..100, offset 0..10000). For add_source, supply
         a title and exactly one of plaintext in text, a web URL in url, or a local
         UTF-8 .txt file up to 1 MiB in file_path. Use list_sources to check the same
         source_id until source state 2 confirms indexing. The URL or upload reference
-        is verified separately from the source contents. Notebook deletion also removes
+        is verified separately from the source contents. Text-source metadata observed
+        without an exact creation receipt does not prove this write created the source.
+        Notebook deletion also removes
         its conversations and requires explicit intent. Each write is dispatched once.
         """
         result = await _service().run(action, notebook_id=notebook_id, source_id=source_id, title=title,
@@ -38,6 +40,8 @@ def register_notebook_admin_tools(mcp: MCPServer) -> None:
         else:
             message = {
                 "source_processing": "Notebook source added. Indexing is in progress.",
+                "source_text_metadata_verified": "Notebook text source indexed. Source contents are not verified.",
+                "source_metadata_observed_without_receipt": "Matching source metadata observed; this creation is not independently attributed.",
                 "source_url_ready_verified": "Notebook URL source indexed and URL verified.",
                 "source_url_unobserved": "Notebook source indexed. Original URL remains unverified.",
                 "source_file_ready_verified": "Notebook file source indexed and upload reference verified.",

@@ -128,6 +128,7 @@ from .services.manifest import (
     tool_manifest_payload as _tool_manifest_payload,
     web_capabilities_payload as _web_capabilities_payload,
 )
+from .services.notebook_evidence import notebook_account_scope
 from .services.notebooks import fetch_native_notebooks as _fetch_native_notebooks
 from .services.scheduled import (
     create_daily_action as _create_daily_action_service,
@@ -873,7 +874,7 @@ async def _account_notebooks(client: Any) -> list[TextContent]:
     if not notebooks:
         return [TextContent(type="text", text="No native Gemini notebooks")]
     lines = [
-        f"{item.get('title') or '(untitled)'} ({item.get('id', '')}) sources={item.get('source_count', 0)}".strip()
+        f"{item.get('title') or '(untitled)'} ({item.get('id', '')}) sources={item.get('source_count') if item.get('source_count') is not None else 'unknown'}".strip()
         for item in notebooks[:30]
     ]
     return [TextContent(type="text", text="\n".join(lines))]
@@ -966,11 +967,26 @@ async def account(
         if auth_free_handler is not None:
             return await auth_free_handler()
 
+        if action == "notebooks":
+            previous_owner = current_account_key()
+            await initialize_client()
+            owner = current_account_key()
+            if not owner or (previous_owner is not None and previous_owner != owner):
+                raise PermissionError
+            with notebook_account_scope(owner, current_account_key) as account_scope:
+                client = get_gemini_client()
+                account_scope.check()
+                return await _ACCOUNT_CLIENT_ACTIONS[action](client)
         client = get_gemini_client()
         await initialize_client()
         handler = _ACCOUNT_CLIENT_ACTIONS.get(action, _account_status)
         return await handler(client)
     except Exception as e:
+        if action == "notebooks":
+            if isinstance(e, PermissionError):
+                return [TextContent(type="text", text="Gemini account changed or is unavailable.")]
+            logger.warning("Gemini Notebook catalog could not be verified")
+            return [TextContent(type="text", text="Notebook catalog could not be verified.")]
         return _error_text(e, "Account")
 
 

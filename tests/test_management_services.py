@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pytest
 from types import SimpleNamespace
 
@@ -75,7 +76,9 @@ def test_notebook_move_reports_verified_read_back():
             assert payloads[0].rpcid
             assert source_path == "/app"
             assert close_on_error is False
-            return SimpleNamespace(status_code=200, text="response")
+            return SimpleNamespace(status_code=200, text=json.dumps([[
+                "wrb.fr", payloads[0].rpcid, json.dumps([None, ["chat-1", "Chat"]]), None, None, None,
+            ]]))
 
     async def fetch_notebooks(_client, _locale):
         return ([{"id": "notebook-1", "title": "Work", "project_type": 2}], {})
@@ -90,7 +93,7 @@ def test_notebook_move_reports_verified_read_back():
             notebook_id="notebook-1",
             fetch_notebooks=fetch_notebooks,
             fetch_chats=fetch_chats,
-            extract_bodies=lambda _text, _rpc_id: [[None, ["chat-1", "Chat"]]],
+
         )
         assert result["ok"] is True
         assert result["verification_status"] == "verified"
@@ -102,7 +105,9 @@ def test_notebook_move_reports_verified_read_back():
 def test_notebook_move_changed_rpc_shape_without_read_back_is_not_accepted():
     class Client:
         async def _batch_execute(self, payloads, *, source_path, close_on_error, current_retry=None):
-            return SimpleNamespace(status_code=200, text="response")
+            return SimpleNamespace(status_code=200, text=json.dumps([[
+                "wrb.fr", payloads[0].rpcid, json.dumps([None, "unexpected"]), None, None, None,
+            ]]))
 
     async def fetch_notebooks(_client, _locale):
         return ([{"id": "notebook-1", "title": "Work", "project_type": 2}], {})
@@ -116,7 +121,7 @@ def test_notebook_move_changed_rpc_shape_without_read_back_is_not_accepted():
         notebook_id="notebook-1",
         fetch_notebooks=fetch_notebooks,
         fetch_chats=fetch_chats,
-        extract_bodies=lambda _text, _rpc_id: [[None, "unexpected"]],
+
     ))
 
     assert result["parser_status"] == "changed_shape"
@@ -127,7 +132,9 @@ def test_notebook_move_changed_rpc_shape_without_read_back_is_not_accepted():
 def test_notebook_move_acceptance_without_read_back_is_not_success():
     class Client:
         async def _batch_execute(self, payloads, *, source_path, close_on_error, current_retry=None):
-            return SimpleNamespace(status_code=200, text="response")
+            return SimpleNamespace(status_code=200, text=json.dumps([[
+                "wrb.fr", payloads[0].rpcid, json.dumps([None, ["chat-1", "Chat"]]), None, None, None,
+            ]]))
 
     async def fetch_notebooks(_client, _locale):
         return ([{"id": "notebook-1", "title": "Work", "project_type": 2}], {})
@@ -141,7 +148,7 @@ def test_notebook_move_acceptance_without_read_back_is_not_success():
         notebook_id="notebook-1",
         fetch_notebooks=fetch_notebooks,
         fetch_chats=fetch_chats,
-        extract_bodies=lambda _text, _rpc_id: [[None, ["chat-1", "Chat"]]],
+
     ))
 
     assert result["accepted"] is True

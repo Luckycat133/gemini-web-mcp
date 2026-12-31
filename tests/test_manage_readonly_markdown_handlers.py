@@ -541,7 +541,7 @@ def test_list_notebooks_empty_placeholder(monkeypatch):
 
 
 def test_list_notebooks_top_level_exception(monkeypatch):
-    """_fetch_native_notebooks 抛异常 → 顶层 except '❌ 读取 Gemini Notebooks 失败: {e}'。"""
+    """_fetch_native_notebooks 抛异常 → 顶层 except 固定错误，不暴露私密上游内容。"""
     client = _FakeBatchClient(responses=["r1"], status_code=200)
     _patch_seams(monkeypatch, client)
     monkeypatch.setattr(
@@ -552,7 +552,7 @@ def test_list_notebooks_top_level_exception(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_notebooks"))
     assert "❌ 读取 Gemini Notebooks 失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "rpc down" not in result[0].text
 
 
 # ===========================================================================

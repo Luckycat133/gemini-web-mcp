@@ -15,6 +15,16 @@ from src.surfaces.account import build_server, mcp
 from src.tools import chat_management, web_tasks
 
 
+@pytest.fixture(autouse=True)
+def _offline_account_fixture(monkeypatch):
+    """Synthetic account tools do not exercise the real maintenance daemon."""
+    from gemini_web_core import client_wrapper
+    monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "false")
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_maintenance_hooks", [])
+    monkeypatch.setattr(client_wrapper, "_shutdown_hooks", [])
+
+
 EXPECTED = {
     "gemini_history", "gemini_manage_chat", "gemini_delete_chat", "gemini_notebooks",
     "gemini_manage_notebook", "gemini_tasks",
@@ -167,7 +177,7 @@ def test_lean_chat_move_requires_same_account_and_independent_exact_membership(m
     assert "Private fixture" not in str(result)
     assert calls.count(get_contract("notebooks.list").rpc_id) == 1
     assert calls.count(get_contract("notebooks.move_chat").rpc_id) == int(mode not in {"target_missing", "account_changed"})
-    assert calls.count(get_contract("notebooks.chats").rpc_id) == int(mode in {"verified", "read_back_missing", "http_failure"})
+    assert calls.count(get_contract("notebooks.chats").rpc_id) == int(mode in {"verified", "read_back_missing"})
     if mode == "account_changed":
         assert result["error"]["code"] == "AUTH_REQUIRED" and result["data"] is None
     else:

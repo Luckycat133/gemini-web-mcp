@@ -67,7 +67,7 @@ class _FakeBatchClient:
         self.call_count = 0
         self.captured_payloads = []
 
-    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False):
+    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False, current_retry=None):
         self.call_count += 1
         self.captured_payloads.append(raw_rpc_list)
         if self._raise_exc is not None:
@@ -1076,7 +1076,7 @@ def test_list_notebook_chats_top_level_exception(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_notebook_chats", notebook_id="n_1"))
     assert "❌ 读取 Gemini Notebook 对话失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "rpc down" not in result[0].text
 
 
 def test_list_notebook_chats_untitled_when_title_missing(monkeypatch):

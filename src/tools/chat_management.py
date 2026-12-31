@@ -11,6 +11,7 @@ from ..domain.chat_management import ChatAction, ChatMetadata, ChatMutationReque
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..services.chat_management import ChatManagementDependencies, ChatManagementService
 from ..services.chat_metadata import mutate_chat_metadata, read_chat_metadata
+from ..services.notebook_evidence import is_native_notebook_identity
 from ..services.notebooks import move_chat_to_notebook
 from .annotations import MUTATES_REMOTE, UPDATES_REMOTE_METADATA
 
@@ -44,7 +45,7 @@ async def _move_to_notebook(
     chat_id: str, notebook_id: str | None, title: str | None, expected_title: str | None,
 ) -> DomainResult[dict[str, Any]]:
     if (not is_valid_remote_chat_id(chat_id) or chat_id != chat_id.strip()
-            or notebook_id is None or not notebook_id.strip() or notebook_id != notebook_id.strip()):
+            or notebook_id is None or not is_native_notebook_identity(notebook_id)):
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Exact chat_id and notebook_id are required.")
     if title is not None:
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "title is only valid for rename.")
@@ -60,11 +61,25 @@ async def _move_to_notebook(
     owner = current_account_key()
     if not owner or (previous_owner and owner != previous_owner):
         return account_changed()
-    client = get_gemini_client()
+    try:
+        client = get_gemini_client()
+    except Exception:
+        if current_account_key() != owner:
+            return account_changed()
+        raise
+    if current_account_key() != owner:
+        return account_changed()
     if not hasattr(client, "_batch_execute"):
         return DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Notebook move is unavailable.")
     if expected_title is not None:
-        metadata = await _read_metadata(client, chat_id)
+        if current_account_key() != owner:
+            return account_changed()
+        try:
+            metadata = await _read_metadata(client, chat_id)
+        except Exception:
+            if current_account_key() != owner:
+                return account_changed()
+            raise
         if current_account_key() != owner:
             return account_changed()
         if metadata is None or metadata.chat_id != chat_id or metadata.title != expected_title:
@@ -96,6 +111,9 @@ async def _move_to_notebook(
     data.update(mutation_sent=True, accepted=outcome.get("accepted"), verified=outcome["ok"])
     if outcome["ok"]:
         return DomainResult.success(data, verification_status=status)
+    if status == "rpc_rejected":
+        return DomainResult.failure(DomainErrorCode.UPSTREAM_REJECTED, "Gemini rejected the Notebook move.",
+                                    data=data, verification_status=status)
     if status == "verified":
         status = "move_unverified"
     return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED, "The Notebook move is unverified.",

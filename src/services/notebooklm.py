@@ -21,6 +21,8 @@ from typing import Any
 from ..domain import DomainErrorCode, DomainResult, result_from_exception
 from ..domain.notebooklm import NotebookLMListData, NotebookLMNotebook, NotebookLMSelectionData
 from gemini_web_core.infrastructure.account_identity import current_account_key
+from gemini_web_core.services.deadlines import await_before_deadline
+from .notebook_evidence import is_notebook_identity
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +33,8 @@ _MIN_OFFSET = 0
 _MAX_OFFSET = 10000
 _MIN_RESOLVE_IDS = 1
 _MAX_RESOLVE_IDS = 10
-_MAX_ID_LENGTH = 256
+_INIT_TIMEOUT = 30.0
+_FETCH_TIMEOUT = 35.0
 
 
 @dataclass(frozen=True)
@@ -71,13 +74,25 @@ class NotebookLMService:
     async def _prepare_client(self) -> DomainResult[tuple[Any, str]]:
         """Bind the owner during init; optional pre-init owner must match post-init owner."""
         pre_owner = self._dependencies.account_key_provider()
-        await self._dependencies.client_initializer()
-        client = self._dependencies.client_provider()
+        try:
+            await await_before_deadline(self._dependencies.client_initializer(), timeout=_INIT_TIMEOUT)
+        except Exception:
+            if pre_owner is not None and self._dependencies.account_key_provider() != pre_owner:
+                return self._account_failure("The NotebookLM account changed during initialization.")
+            raise
         owner = self._dependencies.account_key_provider()
         if not owner:
             return self._account_failure("Authentication is required for NotebookLM.")
         if pre_owner is not None and owner != pre_owner:
             return self._account_failure("The NotebookLM account changed during initialization.")
+        try:
+            client = self._dependencies.client_provider()
+        except Exception:
+            if self._dependencies.account_key_provider() != owner:
+                return self._account_failure("The NotebookLM account changed during client acquisition.")
+            raise
+        if self._dependencies.account_key_provider() != owner:
+            return self._account_failure("The NotebookLM account changed during client acquisition.")
         return DomainResult.success((client, owner))
 
     def _fence(self, owner: str) -> DomainResult[Any] | None:
@@ -105,8 +120,7 @@ class NotebookLMService:
         for item in notebooks:
             if not isinstance(item, NotebookLMNotebook):
                 return _reject()
-            if (not isinstance(item.notebook_id, str) or not item.notebook_id.strip()
-                    or len(item.notebook_id) > _MAX_ID_LENGTH or item.notebook_id in seen):
+            if not is_notebook_identity(item.notebook_id) or item.notebook_id in seen:
                 return _reject()
             seen.add(item.notebook_id)
             if not isinstance(item.title, str):
@@ -118,6 +132,34 @@ class NotebookLMService:
             if item.created_at is not None and not isinstance(item.created_at, str):
                 return _reject()
         return None
+
+    async def _fresh_verified_notebooks(self, operation: str) -> DomainResult[tuple[NotebookLMNotebook, ...]]:
+        """One account-bound fetch is shared by list and exact selection."""
+        try:
+            prepared = await self._prepare_client()
+        except Exception as error:
+            return result_from_exception(error, logger=logger, operation=operation)
+        if not prepared.ok:
+            return prepared  # type: ignore[return-value]
+        assert prepared.data is not None
+        client, owner = prepared.data
+        if (fence := self._fence(owner)) is not None:
+            return fence
+        try:
+            async def issue() -> tuple[NotebookLMNotebook, ...]:
+                if self._dependencies.account_key_provider() != owner:
+                    raise PermissionError("Gemini account changed or is unavailable.")
+                return await self._dependencies.fetch_notebooks(client)
+            notebooks = await await_before_deadline(issue(), timeout=_FETCH_TIMEOUT)
+        except Exception as error:
+            if (fence := self._fence(owner)) is not None:
+                return fence
+            return result_from_exception(error, logger=logger, operation=operation)
+        if (fence := self._fence(owner)) is not None:
+            return fence
+        if (rejected := self._verify_fetched(notebooks)) is not None:
+            return rejected
+        return DomainResult.success(tuple(notebooks))
 
     async def list_notebooks(
         self,
@@ -137,31 +179,11 @@ class NotebookLMService:
                 f"offset must be an integer between {_MIN_OFFSET} and {_MAX_OFFSET}."
             )
 
-        try:
-            prepared = await self._prepare_client()
-        except Exception as error:
-            return result_from_exception(error, logger=logger, operation="gemini_notebooklm_list_notebooks")
-        if not prepared.ok:
-            return prepared  # type: ignore[return-value]
-        assert prepared.data is not None
-        client, owner = prepared.data
-
-        fence = self._fence(owner)
-        if fence is not None:
-            return fence  # type: ignore[return-value]
-
-        try:
-            notebooks = await self._dependencies.fetch_notebooks(client)
-        except Exception as error:
-            return result_from_exception(error, logger=logger, operation="gemini_notebooklm_list_notebooks")
-
-        fence = self._fence(owner)
-        if fence is not None:
-            return fence  # type: ignore[return-value]
-
-        rejected = self._verify_fetched(notebooks)
-        if rejected is not None:
-            return rejected
+        fetched = await self._fresh_verified_notebooks("gemini_notebooklm_list_notebooks")
+        if not fetched.ok:
+            return fetched  # type: ignore[return-value]
+        assert fetched.data is not None
+        notebooks = fetched.data
 
         query_fold = query.casefold()
         if query_fold:
@@ -201,44 +223,20 @@ class NotebookLMService:
         seen: set[str] = set()
         ordered: list[str] = []
         for notebook_id in notebook_ids:
-            if (
-                not isinstance(notebook_id, str)
-                or not notebook_id.strip()
-                or len(notebook_id) > _MAX_ID_LENGTH
-            ):
+            if not is_notebook_identity(notebook_id):
                 return self._invalid_argument(
                     "Each notebook ID must be a nonblank string of at most 256 characters."
                 )
             if notebook_id in seen:
-                return self._invalid_argument(f"Duplicate notebook ID: {notebook_id}")
+                return self._invalid_argument("Duplicate notebook ID.")
             seen.add(notebook_id)
             ordered.append(notebook_id)
 
-        try:
-            prepared = await self._prepare_client()
-        except Exception as error:
-            return result_from_exception(error, logger=logger, operation="gemini_notebooklm_resolve_notebooks")
-        if not prepared.ok:
-            return prepared  # type: ignore[return-value]
-        assert prepared.data is not None
-        client, owner = prepared.data
-
-        fence = self._fence(owner)
-        if fence is not None:
-            return fence  # type: ignore[return-value]
-
-        try:
-            notebooks = await self._dependencies.fetch_notebooks(client)
-        except Exception as error:
-            return result_from_exception(error, logger=logger, operation="gemini_notebooklm_resolve_notebooks")
-
-        fence = self._fence(owner)
-        if fence is not None:
-            return fence  # type: ignore[return-value]
-
-        rejected = self._verify_fetched(notebooks)
-        if rejected is not None:
-            return rejected
+        fetched = await self._fresh_verified_notebooks("gemini_notebooklm_resolve_notebooks")
+        if not fetched.ok:
+            return fetched  # type: ignore[return-value]
+        assert fetched.data is not None
+        notebooks = fetched.data
 
         index = {notebook.notebook_id: notebook for notebook in notebooks}
         missing = [notebook_id for notebook_id in ordered if notebook_id not in index]

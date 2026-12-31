@@ -31,6 +31,9 @@ def test_add_source_only_verifies_observed_metadata():
     service = NotebookAdminService(NotebookAdminDependencies(lambda: object(), AsyncMock(), request, AsyncMock(return_value=([{"id": "project", "project_type": 2, "project_subtype": 1}], {})), lambda: "account"))
     result = asyncio.run(service.run("add_source", notebook_id="project", title="fixture", text="nonce"))
     assert result.ok and result.data.source_id == "src" and not result.data.content_verified
+    assert result.meta.operation_state is OperationState.ACCEPTED
+    assert result.meta.verification_status == "source_metadata_observed_without_receipt"
+    assert result.data.changed is None and not result.data.verified and result.data.source_state == 1
     assert request.await_count == 3
 
 

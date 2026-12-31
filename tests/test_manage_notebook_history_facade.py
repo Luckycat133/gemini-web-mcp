@@ -6,7 +6,7 @@
 
 1. ``gemini_move_chat_to_notebook`` [3271-3359]：78 行 mutation 工具（MUTATES_REMOTE），
    最大连续未覆盖块。空 chat_id / 缺 notebook 标识 / 无 _batch_execute 早退、
-   _find_notebook 未命中（空 / 非空可用标题）、project_type int/非 int 回退、
+   _find_notebook 未命中（空 / 非空可用标题）、显式不匹配或损坏的 project_type 拒绝、
    MUAZcd RPC + _extract_rpc_bodies 解析 updated_entry（body[1] list/非 list）、
    _fetch_notebook_chats 验证 verified_in_target_notebook、ok 矩阵
    （status+body_present）、3 种 markdown 渲染（✅ ok+verified / ⚠️ ok+not verified /
@@ -142,6 +142,11 @@ def _conv_entry(chat_id, title="Chat"):
     return [chat_id, title]
 
 
+def _move_response(body):
+    """Use the verified wire envelope, not a body-only extraction seam."""
+    return json.dumps([["wrb.fr", "MUAZcd", json.dumps(body), None, None, None]])
+
+
 # ===========================================================================
 # Section A: _move_chat_to_notebook_payload + gemini_move_chat_to_notebook
 # ===========================================================================
@@ -240,14 +245,12 @@ def test_move_chat_to_notebook_notebook_not_found_json_payload(monkeypatch):
 
 def test_move_chat_to_notebook_ok_and_verified_renders_success(monkeypatch):
     """ok=True + verified=True → '✅ 已移动聊天...'。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1", "Moved Chat")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
     # bodies 非空 → body_present=True；body[1] 为 list → updated_entry 解析
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1", "Moved Chat")]])
     # verify_items 含 c_1 → verified=True
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "Moved Chat", "time": ""}], {
@@ -264,17 +267,16 @@ def test_move_chat_to_notebook_ok_and_verified_renders_success(monkeypatch):
     assert client.call_count == 1
     rpc = client.captured_payloads[0][0]
     assert rpc.rpcid == "MUAZcd"
+    assert json.loads(rpc.payload)[2][13] == [2]
 
 
 def test_move_chat_to_notebook_ok_but_not_verified_renders_warning(monkeypatch):
     """ok=True + verified=False → '⚠️ Gemini 接受了移动请求...'。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1")]])
     # verify_items 不含 c_1 → verified=False
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "other", "title": "Other", "time": ""}], {
@@ -292,13 +294,11 @@ def test_move_chat_to_notebook_ok_but_not_verified_renders_warning(monkeypatch):
 
 def test_move_chat_to_notebook_not_ok_renders_failure(monkeypatch):
     """ok=False（status_code != 200）→ '❌ 移动聊天失败'。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=500)
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1")])], status_code=500)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1")]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([], {
                             "total_count": 0, "count": 0, "offset": 0, "limit": 100,
@@ -313,12 +313,11 @@ def test_move_chat_to_notebook_not_ok_renders_failure(monkeypatch):
 
 def test_move_chat_to_notebook_empty_bodies_makes_not_ok(monkeypatch):
     """An HTTP response without an RPC body leaves the move unconfirmed."""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[""], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([], {
                             "total_count": 0, "count": 0, "offset": 0, "limit": 100,
@@ -333,13 +332,11 @@ def test_move_chat_to_notebook_empty_bodies_makes_not_ok(monkeypatch):
 
 def test_move_chat_to_notebook_json_payload_ok_verified(monkeypatch):
     """response_format=json + ok + verified → 完整 payload。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1", "Moved")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1", "Moved")]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "Moved", "time": ""}], {
                             "total_count": 1, "count": 1, "offset": 0, "limit": 100,
@@ -362,14 +359,12 @@ def test_move_chat_to_notebook_json_payload_ok_verified(monkeypatch):
 
 def test_move_chat_to_notebook_updated_entry_none_when_body1_not_list(monkeypatch):
     """body[1] 非 list → updated_entry=None。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[_move_response([None, "not_a_list"])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
     # body=[None, "not_a_list"] → body[1] 非 list → updated_entry=None
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, "not_a_list"]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "t", "time": ""}], {
                             "total_count": 1, "count": 1, "offset": 0, "limit": 100,
@@ -381,18 +376,19 @@ def test_move_chat_to_notebook_updated_entry_none_when_body1_not_list(monkeypatc
                         chat_id="c_1", notebook_id="n_1", response_format="json"))
     payload = json.loads(result[0].text)
     assert payload["updated_entry"] is None
-    assert payload["ok"] is True  # bodies 非空 + status 200
+    assert payload["ok"] is False
+    assert payload["accepted"] is False
+    assert payload["verified_in_target_notebook"] is False
+    assert payload["parser_status"] == "changed_shape"
 
 
-def test_move_chat_to_notebook_project_type_from_notebook(monkeypatch):
-    """notebook.project_type 为 int → 用于 payload。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+def test_move_chat_to_notebook_rejects_explicit_non_notebook_project_type(monkeypatch):
+    """A known non-Notebook project kind must not reach mutation dispatch."""
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math", project_type=7)]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1")]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "t", "time": ""}], {
                             "total_count": 1, "count": 1, "offset": 0, "limit": 100,
@@ -400,22 +396,18 @@ def test_move_chat_to_notebook_project_type_from_notebook(monkeypatch):
                             "diagnostic": {"fetched_count": 1, "page_count": 1, "has_remote_more": False},
                         })))
     mcp = _make_mcp()
-    _run(_call(mcp, "gemini_move_chat_to_notebook", chat_id="c_1", notebook_id="n_1"))
-    # 验证捕获的 MUAZcd payload 使用 project_type=7
-    rpc = client.captured_payloads[0][0]
-    parsed = json.loads(rpc.payload)
-    assert parsed[2][13] == [7]
+    result = _run(_call(mcp, "gemini_move_chat_to_notebook", chat_id="c_1", notebook_id="n_1"))
+    assert "移动结果未验证" in result[0].text
+    assert client.call_count == 0
 
 
-def test_move_chat_to_notebook_project_type_non_int_defaults_to_2(monkeypatch):
-    """notebook.project_type 非 int → 默认 2。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+def test_move_chat_to_notebook_rejects_malformed_project_type(monkeypatch):
+    """An explicitly malformed type is not the unknown legacy field."""
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math", project_type="not_int")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1")]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "t", "time": ""}], {
                             "total_count": 1, "count": 1, "offset": 0, "limit": 100,
@@ -423,10 +415,9 @@ def test_move_chat_to_notebook_project_type_non_int_defaults_to_2(monkeypatch):
                             "diagnostic": {"fetched_count": 1, "page_count": 1, "has_remote_more": False},
                         })))
     mcp = _make_mcp()
-    _run(_call(mcp, "gemini_move_chat_to_notebook", chat_id="c_1", notebook_id="n_1"))
-    rpc = client.captured_payloads[0][0]
-    parsed = json.loads(rpc.payload)
-    assert parsed[2][13] == [2]  # 默认
+    result = _run(_call(mcp, "gemini_move_chat_to_notebook", chat_id="c_1", notebook_id="n_1"))
+    assert "移动结果未验证" in result[0].text
+    assert client.call_count == 0
 
 
 def test_move_chat_to_notebook_top_level_exception(monkeypatch):
@@ -444,13 +435,11 @@ def test_move_chat_to_notebook_top_level_exception(monkeypatch):
 
 def test_move_chat_to_notebook_strips_chat_id(monkeypatch):
     """chat_id 含空白 → strip 后用于移动与验证。"""
-    client = _FakeBatchClient(responses=["resp"], status_code=200)
+    client = _FakeBatchClient(responses=[_move_response([None, _conv_entry("c_1")])], status_code=200)
     _patch_seams(monkeypatch, client)
     notebooks = [_notebook("n_1", "Math")]
     monkeypatch.setattr(manage_tools, "_fetch_native_notebooks",
                         AsyncMock(return_value=(notebooks, {})))
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[None, _conv_entry("c_1")]])
     monkeypatch.setattr(manage_tools, "_fetch_notebook_chats",
                         AsyncMock(return_value=([{"id": "c_1", "title": "t", "time": ""}], {
                             "total_count": 1, "count": 1, "offset": 0, "limit": 100,

@@ -76,6 +76,7 @@ from ..services.manifest import (
     tool_manifest_payload as registered_tool_manifest_payload,
     web_capabilities_payload as registered_web_capabilities_payload,
 )
+from ..services.notebook_evidence import is_native_notebook_identity, is_notebook_identity
 from ..services.notebooks import (
     NotebookChatReadError,
     fetch_native_notebooks as fetch_native_notebooks_service,
@@ -803,7 +804,7 @@ _gem_field = registered_gem_field
 _SCOPED_ACCOUNT_READ_TOOLS = {
     "gemini_history", "gemini_list_chats", "gemini_scan_chat_history_sources",
     "gemini_read_chat", "gemini_search_chats", "gemini_export_chat",
-    "gemini_notebooks", "gemini_list_notebooks", "gemini_list_notebook_chats",
+    "gemini_list_notebooks", "gemini_list_notebook_chats",
 }
 
 
@@ -818,9 +819,6 @@ def _conditional_tool_decorator(mcp: MCPServer, enabled_tool_names: set[str]):
                     bound = inspect.signature(func).bind_partial(*args, **kwargs)
                     bound.apply_defaults()
                     inputs = bound.arguments
-                    if tool_name == "gemini_notebooks" and inputs.get("source") == "notebooklm":
-                        # Its service validates inputs before initialization and owns its account fence.
-                        return await func(*args, **kwargs)
                     action = inputs.get("action")
                     if ((tool_name in {"gemini_read_chat", "gemini_export_chat"} or
                          (tool_name == "gemini_history" and action in {"read", "export"}))
@@ -1797,9 +1795,11 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出 Gemini Notebook 项目视图中的笔记本元数据。只读。"""
-        if (init_err := await _ensure_manage_client("gemini_list_notebooks")) is not None:
-            return init_err
+        # The scoped registration already initialized the account. Repeating
+        # initialization here could replace the authenticated client.
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
 
@@ -1831,9 +1831,19 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
             if payload["has_more"]:
                 lines.append(f"\n下一页: offset={payload['next_offset']}")
             return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"Gemini Notebooks 列表读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取 Gemini Notebooks 失败: {str(e)}")]
+        except PermissionError:
+            raise
+        except NotebookChatReadError as e:
+            if response_format == "json":
+                return _json_response({"ok": False, "verification_status": "read_back_unverified",
+                                       "diagnostic": {"parser_status": e.status}})
+            return [TextContent(type="text", text=f"❌ 读取 Gemini Notebooks 失败: {e.status}")]
+        except Exception:
+            logger.warning("Gemini Notebook catalog could not be verified")
+            if response_format == "json":
+                return _json_response({"ok": False, "verification_status": "read_back_unverified",
+                                       "diagnostic": {"parser_status": "read_error"}})
+            return [TextContent(type="text", text="❌ 读取 Gemini Notebooks 失败。")]
 
     @_tool("gemini_list_notebook_chats", READS_PRIVATE_REMOTE)
     async def gemini_list_notebook_chats(
@@ -1845,9 +1855,9 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         response_format: ResponseFormat = "markdown",
     ) -> list[TextContent]:
         """列出某个 Gemini 原生笔记本内的最近对话元数据。"""
-        if (init_err := await _ensure_manage_client("gemini_list_notebook_chats")) is not None:
-            return init_err
+        check_account_read()
         client = bind_account_read_client(get_gemini_client())
+        check_account_read()
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
 
@@ -1899,15 +1909,17 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                     "diagnostic": {"parser_status": e.status},
                 })
             return [TextContent(type="text", text=f"❌ Notebook 对话读取未验证: {e.status}")]
-        except Exception as e:
-            logger.error(f"Gemini Notebook 对话读取失败: {e}")
+        except PermissionError:
+            raise
+        except Exception:
+            logger.warning("Gemini Notebook chat list could not be verified")
             if response_format == "json":
                 return _json_response({
                     "ok": False,
                     "verification_status": "read_back_unverified",
                     "diagnostic": {"parser_status": "read_error"},
                 })
-            return [TextContent(type="text", text=f"❌ 读取 Gemini Notebook 对话失败: {str(e)}")]
+            return [TextContent(type="text", text="❌ 读取 Gemini Notebook 对话失败。")]
 
     @_tool("gemini_notebooks", READS_PRIVATE_REMOTE)
     async def gemini_notebooks(
@@ -1942,6 +1954,8 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 )).list_notebooks(query=query, limit=limit, offset=offset)
             text = json.dumps(result.to_dict()["data"], ensure_ascii=False, separators=(",", ":")) if result.ok else "Notebook metadata could not be verified."
             return domain_text(result, text, use_result_data=True)
+        # Each delegated native catalog/chat read owns its one initialization
+        # and account fence; the NotebookLM service owns the alternative path.
         if action == "list":
             return await tool_functions["gemini_list_notebooks"](
                 limit=limit,
@@ -1975,8 +1989,10 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         if not notebook_id.strip() and not notebook_title.strip():
             return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "需要提供 notebook_id 或 notebook_title。"), "❌ 需要提供 notebook_id 或 notebook_title。")
 
+        if not is_notebook_identity(clean_chat_id) or (notebook_id and not is_native_notebook_identity(notebook_id)):
+            return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Exact chat and Notebook IDs are required."),
+                               "Exact chat and Notebook IDs are required.")
         owner = current_account_key()
-        client = get_gemini_client()
         if (init_err := await _ensure_manage_client("gemini_move_chat_to_notebook")) is not None:
             return init_err
         current_owner = current_account_key()
@@ -1984,6 +2000,10 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
             return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
                                "Gemini account changed or is unavailable.")
         owner = current_owner
+        client = get_gemini_client()
+        if current_account_key() != owner:
+            return domain_text(DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable."),
+                               "Gemini account changed or is unavailable.")
         if not hasattr(client, "_batch_execute"):
             return [TextContent(type="text", text="❌ 当前客户端不支持 Gemini Notebooks RPC。")]
 
@@ -1996,7 +2016,6 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                 locale=locale,
                 fetch_notebooks=_fetch_native_notebooks,
                 fetch_chats=_fetch_notebook_chats,
-                extract_bodies=_extract_rpc_bodies,
                 expected_account=owner,
             )
             notebook = payload.get("notebook")
@@ -2025,6 +2044,8 @@ def _register_notebook_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
                         ),
                     )
                 ]
+            if payload.get("verification_status") == "rpc_rejected":
+                return [TextContent(type="text", text=f"❌ Gemini 拒绝了移动请求: {clean_chat_id}")]
             if payload.get("status_code") == 200:
                 return [TextContent(
                     type="text",

@@ -10,6 +10,11 @@ from gemini_web_core.infrastructure.rpc_parsers import RPCEnvelope
 from src.services import notebooks
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_account(monkeypatch):
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-notebook-read")
+
+
 def _read(monkeypatch, envelope, *, http=200):
     monkeypatch.setattr(notebooks, "parse_rpc_envelope", lambda *_: envelope)
     client = SimpleNamespace(_batch_execute=AsyncMock(return_value=SimpleNamespace(text="fixture", status_code=http)))

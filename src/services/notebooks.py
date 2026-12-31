@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Awaitable, Callable
 
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import (
-    extract_rpc_bodies,
     parse_contract_body,
     parse_conversation_metadata,
     parse_native_notebook,
@@ -15,14 +15,37 @@ from gemini_web_core.infrastructure.rpc_parsers import (
     parse_rpc_envelope,
 )
 from gemini_web_core.services.history import clamp_int
+from gemini_web_core.services.deadlines import await_before_deadline
+
+from .notebook_evidence import (
+    NotebookAccount,
+    NotebookChatReadError,
+    is_native_notebook_identity,
+    is_notebook_identity,
+    notebook_account_scope,
+    verify_chat_rows,
+    verify_project_catalog,
+)
+
+MAX_NOTEBOOK_READ_PAGES = 128
+NOTEBOOK_READ_TIMEOUT = 30.0
+NOTEBOOK_PAGINATION_TIMEOUT = 60.0
+NOTEBOOK_MOVE_TIMEOUT = 35.0
 
 
-class NotebookChatReadError(RuntimeError):
-    """A notebook chat listing could not be verified from upstream evidence."""
+async def _bounded_contract(account: NotebookAccount, client: Any, key: str, *,
+                            timeout: float | None = None, **kwargs: Any) -> Any:
+    async def issue() -> Any:
+        account.check()
+        return await execute_contract(client, key, retry_count=0, **kwargs)
 
-    def __init__(self, status: str):
-        self.status = status
-        super().__init__(f"Notebook chat read-back unavailable: {status}")
+    try:
+        response = await await_before_deadline(issue(), timeout=NOTEBOOK_READ_TIMEOUT if timeout is None else timeout)
+    except TimeoutError:
+        account.check()
+        raise NotebookChatReadError("deadline_exceeded") from None
+    account.check()
+    return response
 
 
 def native_notebooks_payload(locale: str = "zh-CN") -> str:
@@ -49,8 +72,13 @@ async def fetch_native_notebooks(
     client: Any,
     locale: str = "zh-CN",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    with notebook_account_scope() as account:
+        return await _fetch_native_notebooks_bound(client, locale, account)
+
+
+async def _fetch_native_notebooks_bound(client: Any, locale: str, account: NotebookAccount) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     contract = get_contract("notebooks.list")
-    response = await execute_contract(client, contract.key, locale=locale)
+    response = await _bounded_contract(account, client, contract.key, locale=locale)
     envelope = parse_rpc_envelope(getattr(response, "text", "") or "", contract.rpc_id)
     if getattr(response, "status_code", None) != 200:
         raise NotebookChatReadError("http_error")
@@ -63,9 +91,15 @@ async def fetch_native_notebooks(
     parsed = parse_contract_body(contract, body)
     if not parsed.ok:
         raise NotebookChatReadError(parsed.status)
-    value = parsed.value if isinstance(parsed.value, dict) else {}
-    notebooks = value.get("items", []) if isinstance(value.get("items", []), list) else []
-    categories = value.get("categories", []) if isinstance(value.get("categories", []), list) else []
+    if not isinstance(parsed.value, dict):
+        raise NotebookChatReadError("changed_shape")
+    notebooks = verify_project_catalog(parsed.value.get("items"))
+    categories = parsed.value.get("categories")
+    if not isinstance(categories, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("label"), str) or "raw_type" in row
+        for row in categories
+    ):
+        raise NotebookChatReadError("changed_shape")
     diagnostic = {
         "source_rpc": contract.rpc_id,
         "contract_key": contract.key,
@@ -88,6 +122,14 @@ async def fetch_notebook_chats(
     limit: int,
     offset: int,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not is_native_notebook_identity(notebook_id):
+        raise NotebookChatReadError("invalid_notebook_id")
+    with notebook_account_scope() as account:
+        return await _fetch_notebook_chats_bound(client, notebook_id, limit, offset, account)
+
+
+async def _fetch_notebook_chats_bound(client: Any, notebook_id: str, limit: int, offset: int,
+                                account: NotebookAccount) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     contract = get_contract("notebooks.chats")
     safe_limit = clamp_int(limit, default=20, minimum=1, maximum=100)
     safe_offset = clamp_int(offset, default=0, minimum=0, maximum=10000)
@@ -101,10 +143,15 @@ async def fetch_notebook_chats(
     page_count = 0
     parser_status = "empty"
     source_path = contract.source_path.format(notebook_slug=notebook_id.rsplit("/", 1)[-1])
+    deadline = asyncio.get_running_loop().time() + NOTEBOOK_PAGINATION_TIMEOUT
     while len(items) < target_count:
-        response = await execute_contract(
-            client,
-            contract.key,
+        if page_count >= MAX_NOTEBOOK_READ_PAGES:
+            raise NotebookChatReadError("page_budget_exhausted")
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise NotebookChatReadError("deadline_exceeded")
+        response = await _bounded_contract(
+            account, client, contract.key, timeout=min(NOTEBOOK_READ_TIMEOUT, remaining),
             source_path=source_path,
             notebook_id=notebook_id,
             page_size=page_size,
@@ -126,12 +173,11 @@ async def fetch_notebook_chats(
         if not parsed.ok or not isinstance(parsed.value, list):
             raise NotebookChatReadError(parsed.status)
         parser_status = parsed.status
-        parsed_items = parsed.value if isinstance(parsed.value, list) else []
-        if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip()
-               for item in parsed_items):
-            raise NotebookChatReadError("changed_shape")
+        parsed_items = verify_chat_rows(parsed.value, notebook_id)
+        if len(parsed_items) > page_size:
+            raise NotebookChatReadError("oversized_page")
         page_ids = [item["id"] for item in parsed_items]
-        if len(page_ids) != len(set(page_ids)) or any(chat_id in seen_chat_ids for chat_id in page_ids):
+        if any(chat_id in seen_chat_ids for chat_id in page_ids):
             raise NotebookChatReadError("duplicate_chat_id")
         token = body[1] if isinstance(body, list) and len(body) > 1 else None
         if token is not None and not isinstance(token, str):
@@ -161,7 +207,10 @@ async def fetch_notebook_chats(
         "next_page_token_present": bool(next_page_token),
     }
     return page, {
+        # Preserve the legacy fetched-count field, while making its lower-bound
+        # meaning explicit whenever upstream still advertises another page.
         "total_count": len(items),
+        "total_count_is_exact": not bool(next_page_token),
         "count": len(page),
         "offset": safe_offset,
         "limit": safe_limit,
@@ -179,7 +228,8 @@ def find_notebook(
     clean_id = notebook_id.strip()
     clean_title = notebook_title.strip()
     if clean_id:
-        return next((item for item in notebooks if item.get("id") == clean_id), None)
+        exact_id = [item for item in notebooks if item.get("id") == clean_id]
+        return exact_id[0] if len(exact_id) == 1 else None
     if clean_title:
         exact = [item for item in notebooks if item.get("title") == clean_title]
         if len(exact) == 1:
@@ -193,7 +243,6 @@ def find_notebook(
 
 FetchNotebooks = Callable[[Any, str], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]]
 FetchChats = Callable[[Any, str, int, int], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]]
-ExtractBodies = Callable[[str, str], list[Any]]
 
 
 async def move_chat_to_notebook(
@@ -205,21 +254,28 @@ async def move_chat_to_notebook(
     locale: str = "zh-CN",
     fetch_notebooks: FetchNotebooks = fetch_native_notebooks,
     fetch_chats: FetchChats = fetch_notebook_chats,
-    extract_bodies: ExtractBodies = extract_rpc_bodies,
     expected_account: str | None = None,
     account_key_provider: Callable[[], str | None] = current_account_key,
 ) -> dict[str, Any]:
     """Move a chat and return explicit read-back verification evidence."""
 
-    owner = expected_account or account_key_provider()
-    def fence() -> None:
-        if not owner or account_key_provider() != owner:
-            raise PermissionError("Gemini account changed or is unavailable.")
+    if not is_notebook_identity(chat_id) or (notebook_id and not is_native_notebook_identity(notebook_id)):
+        raise NotebookChatReadError("invalid_notebook_move_identity")
+    with notebook_account_scope(expected_account, account_key_provider) as account:
+        return await _move_chat_to_notebook(
+            client, chat_id, notebook_id, notebook_title, locale, fetch_notebooks, fetch_chats, account,
+        )
 
-    fence()
+
+async def _move_chat_to_notebook(
+    client: Any, chat_id: str, notebook_id: str, notebook_title: str, locale: str,
+    fetch_notebooks: FetchNotebooks, fetch_chats: FetchChats, account: NotebookAccount,
+) -> dict[str, Any]:
+    account.check()
     contract = get_contract("notebooks.move_chat")
     notebooks, list_diagnostic = await fetch_notebooks(client, locale)
-    fence()
+    account.check()
+    notebooks = verify_project_catalog(notebooks)
     notebook = find_notebook(notebooks, notebook_id, notebook_title)
     if notebook is None:
         return {
@@ -232,49 +288,77 @@ async def move_chat_to_notebook(
             "diagnostic": list_diagnostic,
         }
 
-    project_type_raw = notebook.get("project_type")
-    project_type = project_type_raw if isinstance(project_type_raw, int) else 2
-    response = await execute_contract(
-        client,
-        contract.key,
-        chat_id=chat_id,
-        notebook_id=str(notebook["id"]),
-        project_type=project_type,
-        retry_count=0,
+    # A conflicting project kind must never be used to mutate a different kind
+    # of Gemini project. Older catalog rows omit these fields; only those rows
+    # retain the already-observed Notebook default.
+    if notebook.get("project_type") not in (None, 2) or notebook.get("project_subtype") not in (None, 1):
+        raise NotebookChatReadError("target_not_notebook")
+    target_id = notebook["id"]
+    account.check()
+    response = await _bounded_contract(
+        account, client, contract.key, timeout=NOTEBOOK_MOVE_TIMEOUT,
+        chat_id=chat_id, notebook_id=target_id, project_type=2,
     )
-    fence()
-    bodies = extract_bodies(getattr(response, "text", "") or "", contract.rpc_id)
-    body = bodies[0] if bodies else []
-    parsed = parse_contract_body(contract, body)
-    updated_entry = parsed.value if parsed.status == "success" else None
-    verified = False
+    account.check()
+    envelope = parse_rpc_envelope(getattr(response, "text", "") or "", contract.rpc_id)
+    status_code = getattr(response, "status_code", None)
+    body_present = len(envelope.bodies) > 0
+    parser_status = "missing_envelope"
     verification_status = "rpc_unconfirmed"
+    accepted = False
+    updated_entry = None
+    can_read_back = False
+    if status_code != 200:
+        # The caller cannot infer delivery from an HTTP failure.
+        verification_status = "move_unverified"
+    elif envelope.reject_code is not None:
+        parser_status = "rejected"
+        verification_status = "rpc_rejected"
+    elif envelope.parsed and len(envelope.bodies) == 1:
+        parsed = parse_contract_body(contract, envelope.bodies[0])
+        parser_status = parsed.status
+        if parsed.status == "success":
+            entry = parsed.value
+            if (isinstance(entry, dict) and entry.get("id") == chat_id
+                    and entry.get("project_id") in (None, "", target_id)
+                    and entry.get("bot_id") in (None, "", target_id)):
+                updated_entry = entry
+                accepted = can_read_back = True
+            else:
+                verification_status = "rpc_identity_mismatch"
+        elif parsed.status == "empty":
+            # A valid but empty ack can establish no exact mutation receipt.
+            # Independent membership can still be observed, not attributed.
+            can_read_back = True
+    verified = False
     verification: dict[str, Any] = {}
     verification_error = ""
-    if bodies:
-        verification_status = "read_back_not_observed"
+    if can_read_back:
         try:
-            verify_items, verification = await fetch_chats(client, str(notebook["id"]), 100, 0)
-            fence()
-            verified = any(item.get("id") == chat_id for item in verify_items)
-            verification_status = "verified" if verified else "read_back_not_observed"
+            account.check()
+            verify_items, verification = await fetch_chats(client, target_id, 100, 0)
+            account.check()
+            verified = any(item["id"] == chat_id for item in verify_chat_rows(verify_items, target_id))
+            if verified:
+                verification_status = "verified" if accepted else "membership_observed_without_ack"
+            else:
+                verification_status = "read_back_not_observed"
         except PermissionError:
             raise
         except Exception as exc:
-            fence()
+            account.check()
             verification_status = "read_back_error"
             verification_error = type(exc).__name__
-    status_ok = getattr(response, "status_code", None) == 200
     return {
-        "ok": status_ok and verified,
-        "accepted": status_ok and parsed.status == "success",
+        "ok": accepted and verified,
+        "accepted": accepted,
         "chat_id": chat_id,
         "notebook": notebook,
         "source_rpc": contract.rpc_id,
         "contract_key": contract.key,
-        "status_code": getattr(response, "status_code", None),
-        "body_present": bool(bodies),
-        "parser_status": parsed.status,
+        "status_code": status_code,
+        "body_present": body_present,
+        "parser_status": parser_status,
         "updated_entry": updated_entry,
         "verified_in_target_notebook": verified,
         "verification_status": verification_status,
