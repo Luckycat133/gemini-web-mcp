@@ -595,6 +595,29 @@ def test_task_result_survives_remote_cleanup_and_a_new_reader(store, monkeypatch
     initialize.assert_not_awaited()
 
 
+def test_fresh_and_cached_task_preview_have_identical_newlines_and_truncation(store, monkeypatch):
+    record = _read_record(store)
+    answer = ("first\r\nsecond\rthird 🌧\n" * 400)
+    client = TaskClient(history=_history(_model_turn("c_one", "r_one", "rc_id", answer)))
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", AsyncMock(return_value=_metadata(3)))
+    finalizer = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one"))
+    first = asyncio.run(task_jobs.read_task_operation(
+        record, store=store, client_provider=lambda: client, client_initializer=AsyncMock(),
+        finalize_chat_cleanup=finalizer, include_answer=True))
+    reopened = OperationStore(store.path)
+    initialize = AsyncMock(side_effect=AssertionError("cached result must stay local"))
+    cached = asyncio.run(task_jobs.read_task_operation(
+        reopened.get(record.operation_id), store=reopened, client_provider=lambda: None,
+        client_initializer=initialize, finalize_chat_cleanup=None, include_answer=True))
+    expected = answer.replace("\r\n", "\n").replace("\r", "\n")[:task_jobs.TASK_ANSWER_MAX_CHARS]
+    assert first.data.task_response == cached.data.task_response == expected
+    assert any(w.code == "task_answer_truncated" for w in first.warnings)
+    assert any(w.code == "task_answer_truncated" for w in cached.warnings)
+    assert first.data.artifacts[0].id == cached.data.artifacts[0].id
+    assert Path(first.data.artifacts[0].local_path).read_bytes() == answer.encode("utf-8")
+    initialize.assert_not_awaited()
+
+
 def test_changed_task_artifact_is_not_reported_available_or_silently_replaced(store, monkeypatch):
     from pathlib import Path
     record = _read_record(store)
@@ -718,6 +741,34 @@ def test_read_result_without_cleanup_callback_remains_unverified(store, monkeypa
     assert any(w.code == "cleanup_unverified" for w in result.warnings)
     # update_cleanup must not be called when finalization is not verified.
     assert store.get(record.operation_id).cleanup_state == "not_scheduled"
+    assert store.get(record.operation_id).cleanup_protected
+
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one"))
+    recovered = asyncio.run(task_jobs.read_task_operation(
+        store.get(record.operation_id), store=store, client_provider=lambda: client,
+        client_initializer=initializer, finalize_chat_cleanup=finalize, include_answer=True,
+    ))
+    assert recovered.ok and recovered.data.task_response == result.data.task_response
+    assert recovered.data.artifacts[0].id == result.data.artifacts[0].id
+    assert client.read_calls == [("c_one", 10)]
+    assert not store.get(record.operation_id).cleanup_protected
+    finalize.assert_awaited_once()
+
+
+def test_cleanup_transport_oserror_does_not_invalidate_a_verified_answer(store, monkeypatch):
+    record = _read_record(store)
+    answer = "verified original answer"
+    client = TaskClient(history=_history(_model_turn("c_one", "r_one", "rc_id", answer)))
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", AsyncMock(return_value=_metadata(3)))
+    finalize = AsyncMock(side_effect=OSError("synthetic cleanup transport failure"))
+    result = asyncio.run(task_jobs.read_task_operation(
+        record, store=store, client_provider=lambda: client, client_initializer=AsyncMock(),
+        finalize_chat_cleanup=finalize, include_answer=True))
+    assert result.ok and result.data.state is OperationState.COMPLETED
+    assert result.data.task_response == answer and len(result.data.artifacts) == 1
+    assert any(w.code == "cleanup_unverified" for w in result.warnings)
+    assert store.get(record.operation_id).cleanup_state == "not_scheduled"
+    finalize.assert_awaited_once()
 
 
 def test_read_account_switch_during_init_refused(store, monkeypatch):
@@ -1610,6 +1661,21 @@ def test_task_missing_file_evidence_never_releases_cleanup(store, monkeypatch):
     finalize.assert_not_awaited()
 
 
+def test_failed_task_missing_file_evidence_keeps_failure_state(store, monkeypatch):
+    record = _read_record(store, state="partial")
+    client = TaskClient(history=_history(_model_turn("c_one", "r_one", "rc_id", "failure explanation")))
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", AsyncMock(return_value=_metadata(4)))
+    monkeypatch.setattr(task_jobs, "fetch_task_file_cards", AsyncMock(side_effect=ValueError("unverified files")))
+    finalize = AsyncMock()
+    result = asyncio.run(task_jobs.read_task_operation(record, store=store, client_provider=lambda: client,
+        client_initializer=AsyncMock(), finalize_chat_cleanup=finalize, include_answer=True))
+    assert not result.ok and result.data.state is OperationState.FAILED
+    assert result.error_code == "UPSTREAM_REJECTED"
+    assert result.data.verification_status == "task_files_unverified"
+    assert store.get(record.operation_id).cleanup_protected
+    finalize.assert_not_awaited()
+
+
 @pytest.mark.parametrize("notebook_chat", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("restart_probe", ["direct", "status", "unavailable"])
@@ -1765,6 +1831,68 @@ def test_cached_task_report_invalidated_during_cleanup_is_not_returned(store, mo
     assert store.get(record.operation_id).cleanup_protected
     assert not client.calls and not client.read_calls
     finalize.assert_not_awaited()
+
+
+@pytest.mark.parametrize("notebook_chat, changed_kind", [(False, "report"), (False, "file"), (True, "report")])
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+def test_artifact_changed_during_successful_finalizer_is_not_returned(
+        store, monkeypatch, notebook_chat, changed_kind, cached, failed):
+    from src.domain import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
+    from src.services.operations import OperationService
+
+    record = _notebook_record(store, state="completed") if notebook_chat else _read_record(store)
+    answer = ("I encountered an error doing what you asked. Could you try again?"
+              if failed and notebook_chat else "synthetic answer")
+    client = TaskClient(raise_on_generate=True)
+    client.client = object()
+    monkeypatch.setattr(task_jobs, "fetch_task_metadata", AsyncMock(return_value=_metadata(4 if failed else 3)))
+    monkeypatch.setattr(task_jobs, "fetch_workflow_turn", AsyncMock(return_value={"completed": True, "text": answer}))
+    monkeypatch.setattr(task_jobs, "fetch_task_file_cards", AsyncMock(return_value=(object(),)))
+
+    async def save(_client, _card, *, output_dir, **kwargs):
+        path = output_dir / "task-file-test.csv"
+        path.write_bytes(b"a,b\n")
+        return Artifact(id="artifact_test", kind=ArtifactKind.FILE, state=ArtifactState.LOCAL,
+            mime_type="text/csv", local_path=str(path), size_bytes=4,
+            verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED,
+                details={"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
+
+    monkeypatch.setattr(task_jobs, "save_task_file", save)
+    if cached:
+        report = task_jobs.save_task_result(store, record, answer)
+        if not notebook_chat:
+            attachment = asyncio.run(save(None, None, output_dir=Path(report.local_path).parent))
+            store.commit_task_files(record.operation_id, response_id="r_one", candidate_id="rc_id", artifacts=(attachment,))
+        assert store.checkpoint_task_result_state(record.operation_id, terminal_state="failed" if failed else "completed")
+    changed = []
+
+    async def finalize(*args, **kwargs):
+        assert not store.get(record.operation_id).cleanup_protected
+        item = next(row for row in store.get_media_artifacts(record.operation_id) if row["kind"] == changed_kind)
+        path = Path(item["local_path"])
+        path.unlink()
+        changed.append(str(path))
+        return CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one")
+
+    service = OperationService(store, lambda: client, AsyncMock(), finalize)
+    result = asyncio.run(service.get_result(record.operation_id))
+
+    assert result.data.state is (OperationState.FAILED if failed else OperationState.PARTIAL)
+    assert result.ok is not failed
+    assert result.error_code == ("UPSTREAM_REJECTED" if failed else None)
+    assert result.data.verification_status == "task_artifact_verification_failed"
+    assert result.data.cleanup.state == CleanupState.COMPLETED
+    assert not result.data.continuation_possible
+    assert store.get(record.operation_id).cleanup_state == "completed"
+    assert len(changed) == 1
+    assert all(artifact.local_path != changed[0] for artifact in result.data.artifacts)
+    if changed_kind == "file":
+        assert result.data.task_response == answer and len(result.data.artifacts) == 1
+        assert result.data.artifacts[0].kind.value == "report"
+    else:
+        assert not result.data.artifacts and result.data.task_response is None and result.data.answer is None
+    assert not client.calls
 
 
 def test_cached_file_disappearing_during_initializer_cannot_release_cleanup(store):

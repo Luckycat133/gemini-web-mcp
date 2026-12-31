@@ -867,9 +867,14 @@ def test_chinese_music_quota_requires_full_prefix_and_empty_cards(monkeypatch):
 def test_readback_error_and_incomplete_identity_have_distinct_safe_phases(monkeypatch):
     record = _record()
     record.upstream_candidate_id = None
+    # An incomplete identity now permits a bounded read-only recovery attempt.
+    # Install the synthetic client before that attempt as well as the error
+    # case below: this test must never initialize a live Gemini session.
+    client = _prepare(monkeypatch, None)
     store = Store()
     asyncio.run(media_jobs.recover_media_job(record, store=store, worker_token="worker"))
     assert store.events[0][1]["phase"] == "media_identity_incomplete"
+    client.read_chat.assert_awaited_once()
     record = _record()
     client = _prepare(monkeypatch, None)
     client.read_chat.side_effect = RuntimeError("synthetic private detail")

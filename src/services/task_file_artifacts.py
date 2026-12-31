@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from gemini_web_core.domain.task_files import TaskFile
+from .task_result_storage import TaskResultUnavailable, sync_task_directory, verify_task_file_bytes
 
 MAX_TASK_FILE_BYTES = 50_000_000
 
@@ -25,8 +26,20 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
     suffix = Path(item.name).suffix.lower()
     if not suffix or len(suffix) > 12 or not suffix[1:].isalnum():
         suffix = ".bin"
-    path = output_dir.resolve() / f"task-file-{identity}{suffix}"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if output_dir.is_symlink() or (output_dir.parent.name == "artifacts" and output_dir.parent.is_symlink()):
+        raise ValueError("Task file destination is an alias")
+    directory = output_dir.resolve()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory_stat = directory.stat()
+    path = directory / f"task-file-{identity}{suffix}"
+
+    def verify_directory() -> None:
+        current = directory.stat()
+        if (output_dir.is_symlink() or (output_dir.parent.name == "artifacts" and output_dir.parent.is_symlink())
+                or output_dir.resolve() != directory
+                or (current.st_dev, current.st_ino) != (directory_stat.st_dev, directory_stat.st_ino)):
+            raise ValueError("Task file destination changed")
+
     temporary = None
     try:
         if not account_matches():
@@ -41,6 +54,7 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
                 raise ValueError("Task file content type differs from card")
             size = 0
             hasher = hashlib.sha256()
+            verify_directory()
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".task-file-", delete=False) as stream:
                 temporary = Path(stream.name)
                 os.fchmod(stream.fileno(), 0o600)
@@ -54,25 +68,29 @@ async def save_task_file(client: Any, item: TaskFile, *, output_dir: Path, chat_
                         raise ValueError("Task file exceeds the download limit")
                     hasher.update(chunk)
                     stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
             if not size:
                 raise ValueError("Task file is empty")
             digest = hasher.hexdigest()
         if not account_matches():
             raise ValueError("Task account changed")
+        verify_directory()
         try:
             os.link(temporary, path)
         except FileExistsError:
-            with path.open("rb") as previous:
-                prior_digest = hashlib.file_digest(previous, "sha256").hexdigest()
-            if path.stat().st_size != size or prior_digest != digest:
-                raise ValueError("Task file identity conflicts with existing bytes") from None
+            # An identical orphan from an interrupted save is reusable, but
+            # an alias or mismatched byte stream is not.
+            pass
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    with path.open("rb") as saved:
-        saved_digest = hashlib.file_digest(saved, "sha256").hexdigest()
-    if path.stat().st_size != size or saved_digest != digest:
-        raise ValueError("Task file readback failed")
+    verify_directory()
+    try:
+        verify_task_file_bytes(path, size, digest)
+        sync_task_directory(directory)
+    except TaskResultUnavailable as error:
+        raise ValueError("Task file readback failed") from error
     return Artifact(id=f"artifact_{identity}", kind=ArtifactKind.FILE, state=ArtifactState.LOCAL,
                     title=item.name, local_path=str(path), mime_type=item.mime_type, size_bytes=size,
                     source_chat_id=chat_id, verification=ArtifactVerification(

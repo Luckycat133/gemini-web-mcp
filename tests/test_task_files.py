@@ -1,6 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
+import hashlib
+import os
 from pathlib import Path
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -100,3 +103,45 @@ def test_stream_aborts_on_account_change_and_removes_partial(tmp_path: Path):
         asyncio.run(save_task_file(streaming_client(chunks=[b'first', b'second']), item,
             output_dir=tmp_path, chat_id='c_one', rid='r_one', rcid='rc_one', account_matches=lambda: next(checks)))
     assert not list(tmp_path.iterdir())
+
+
+def test_same_bytes_in_a_symlink_are_not_a_saved_task_file(tmp_path: Path):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    identity = hashlib.sha256(b"c_one\0r_one\0rc_one\0id").hexdigest()[:24]
+    foreign = tmp_path / "foreign.csv"
+    foreign.write_bytes(b"same bytes")
+    target = tmp_path / f"task-file-{identity}.csv"
+    target.symlink_to(foreign)
+    with pytest.raises(ValueError, match="readback"):
+        asyncio.run(save_task_file(streaming_client(chunks=[b"same bytes"]), item,
+            output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert foreign.read_bytes() == b"same bytes" and target.is_symlink()
+    assert not list(tmp_path.glob(".task-file-*"))
+
+
+def test_task_file_syncs_contents_and_directory_before_return(tmp_path: Path, monkeypatch):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    fsync = os.fsync
+    synced = []
+
+    def track_sync(fd):
+        synced.append("file" if stat.S_ISREG(os.fstat(fd).st_mode) else "directory")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", track_sync)
+    result = asyncio.run(save_task_file(streaming_client(chunks=[b"durable bytes"]), item,
+        output_dir=tmp_path, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert synced[0] == "file" and "directory" in synced
+    assert Path(result.local_path).read_bytes() == b"durable bytes"
+
+
+def test_task_file_cannot_be_published_through_a_directory_alias(tmp_path: Path):
+    item = TaskFile("id", "file.csv", "text/csv", "https://contribution.usercontent.google.com/download?x=a")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(foreign, target_is_directory=True)
+    with pytest.raises(ValueError, match="alias"):
+        asyncio.run(save_task_file(streaming_client(chunks=[b"new bytes"]), item,
+            output_dir=alias, chat_id="c_one", rid="r_one", rcid="rc_one"))
+    assert not list(foreign.iterdir())

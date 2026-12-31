@@ -15,7 +15,7 @@ import uuid
 from typing import Any
 
 from gemini_web_core.constants import resolve_media_request, resolve_thinking_level_id
-from ..domain import CleanupState
+from ..domain import CleanupObservation, CleanupState
 from gemini_web_core.domain.operations import LongOperationData, operation_failure_code
 from gemini_web_core.domain.results import DomainErrorCode, DomainResult, DomainWarning, OperationState, result_from_exception
 from gemini_web_core.infrastructure.account_identity import (
@@ -404,7 +404,7 @@ async def maintain_background_operations() -> None:
 
 
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
-    """Repair cleanup scheduling without releasing unresolved media protection."""
+    """Repair missing cleanup decisions without overriding an applied retention policy."""
     account = current_account_key()
     if not account:
         return 0
@@ -414,26 +414,56 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
             continue
         cid = record.upstream_chat_id
         try:
-            if (record.media_type
-                    and (record.cleanup_protected or store.is_cleanup_protected(cid))):
+            protected = record.cleanup_protected or store.is_cleanup_protected(cid)
+            if record.media_type and protected:
                 continue
             obs = get_observation(cid)
         except Exception:
             # Leave the operation protected and retry on the next maintenance pass.
             continue
-        # An unprotected operation may need its original cleanup schedule restored.
-        if obs is None and (not record.media_type or not record.cleanup_protected):
-            delay = max(1800, record.delete_after_seconds or 0) if record.cleanup_protected else record.delete_after_seconds
-            schedule(cid, retain_chat=record.retain_chat, delete_after_seconds=delay,
-                     reschedule_pending=True, source=f"{record.operation}:repaired")
-            repaired += 1
+        if not operation_account_matches(record):
             continue
-        # Already-unprotected rows: overdue or still-pending entries become
-        # immediately eligible for the due-cleanup drain.
-        if (not record.cleanup_protected
-                and obs.state == CleanupState.PENDING
-                and record.state in {"completed", "failed", "partial", "unavailable", "cancelled"}):
-            schedule(cid, retain_chat=False, delete_after_seconds=0, reschedule_pending=True,
-                     source=f"{record.operation}:repaired")
+        if record.cleanup_protected:
+            if obs is None:
+                schedule(cid, retain_chat=record.retain_chat,
+                         delete_after_seconds=max(1800, record.delete_after_seconds or 0),
+                         reschedule_pending=True, source=f"{record.operation}:repair_protected")
+                repaired += 1
+            continue
+        if protected:
+            # An associated schedule or another operation still owns this CID.
+            continue
+        if obs is not None and obs.state in {CleanupState.COMPLETED, CleanupState.ALREADY_COMPLETED}:
+            if obs.upstream_chat_id == cid:
+                store.update_cleanup(record.operation_id, obs.state.value)
+            continue
+        if not record.retain_chat and record.cleanup_state == CleanupState.RETAINED.value:
+            # A schedule-retained Task is released by verified schedule deletion,
+            # not by maintenance of its unrelated operation metadata.
+            continue
+        if obs is not None and obs.state == CleanupState.RETAINED:
+            if record.retain_chat and obs.upstream_chat_id == cid and record.cleanup_state != CleanupState.RETAINED.value:
+                store.update_cleanup(record.operation_id, CleanupState.RETAINED.value)
+            continue
+        source = f"{record.operation}:repaired"
+        if (obs is not None and obs.state == CleanupState.PENDING and not record.retain_chat
+                and (obs.source == source or
+                     (record.operation in {"gemini_run_task", "gemini_notebook_chat"} and obs.source == record.operation) or
+                     (record.cleanup_state == CleanupState.PENDING.value
+                      and obs.source not in {"task_job:in_progress", f"{record.operation}:repair_protected"}))):
+            # The queue already contains the final deadline; let the normal
+            # cleanup drain honor it. Restarting it on every maintenance pass
+            # either deletes too early or indefinitely defers an explicit TTL.
+            if record.cleanup_state != CleanupState.PENDING.value and obs.upstream_chat_id == cid:
+                store.update_cleanup(record.operation_id, CleanupState.PENDING.value)
+            continue
+        if (obs is None or (record.retain_chat and obs.state in {CleanupState.PENDING, CleanupState.FAILED})
+                or (obs.state == CleanupState.PENDING
+                    and record.state in {"completed", "failed", "partial", "unavailable", "cancelled"})):
+            observation = schedule(cid, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
+                                   reschedule_pending=True, source=source)
             repaired += 1
+            if (isinstance(observation, CleanupObservation) and observation.upstream_chat_id == cid
+                    and operation_account_matches(record)):
+                store.update_cleanup(record.operation_id, observation.state.value)
     return repaired

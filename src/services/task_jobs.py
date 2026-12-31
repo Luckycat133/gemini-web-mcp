@@ -164,24 +164,48 @@ def _partial_saved_answer(record: Any, saved: Any, *, reason: str) -> DomainResu
     # Notebook Chat has no associated Task files. A failure here means its
     # answer itself failed revalidation, so an earlier snapshot is stale.
     artifact, preview = saved if saved is not None and not notebook_chat else (None, None)
+    cleanup_state = getattr(record, "cleanup_state", None)
+    cleanup = (CleanupObservation(state=CleanupState(cleanup_state), upstream_chat_id=record.upstream_chat_id)
+               if cleanup_state in {state.value for state in CleanupState} else None)
+    preview, truncated = _bound_answer(preview) if preview is not None else (None, False)
+    # Losing a local output does not turn an independently recorded upstream
+    # rejection into a successful result.
+    failed = getattr(record, "state", None) == OperationState.FAILED.value
     data = OperationReadData(
-        operation_id=record.operation_id, operation=record.operation, state=OperationState.PARTIAL,
-        continuation_possible=bool(record.cleanup_protected), report_available=False,
-        verification_status=reason, task_response=preview[:TASK_ANSWER_MAX_CHARS] if preview else None,
+        operation_id=record.operation_id, operation=record.operation,
+        state=OperationState.FAILED if failed else OperationState.PARTIAL,
+        continuation_possible=bool(record.cleanup_protected and cleanup_state not in {
+            CleanupState.COMPLETED.value, CleanupState.ALREADY_COMPLETED.value}), report_available=False,
+        verification_status=reason, task_response=preview,
         execution_mode="chat" if notebook_chat else "task", upstream_chat_id=record.upstream_chat_id,
         artifacts=(artifact,) if artifact is not None else (),
         artifact_state=artifact.state if artifact is not None else None,
+        cleanup=cleanup,
+        error_code=(getattr(record, "error_code", None) or "UPSTREAM_REJECTED") if failed else None,
     )
     if artifact is None:
         workflow = "Notebook Chat" if notebook_chat else "Task"
         message = f"{workflow} answer artifact could not be reverified."
     else:
         message = "Task file evidence is incomplete; the saved answer remains available."
-    return _task_read_result(data, warnings=(DomainWarning(code=reason, message=message),))
+    warnings: tuple[DomainWarning, ...] = (DomainWarning(code=reason, message=message),)
+    if truncated:
+        warnings = (*warnings, _answer_truncated_warning())
+    return _task_read_result(data, warnings=warnings)
 
 
 def _unverified_task_output(record: Any, store: Any) -> DomainResult[OperationReadData]:
     """After a cleanup await, only a freshly verified Task report can survive a file failure."""
+    current = store.get(record.operation_id)
+    if not operation_account_matches(record) or (current is not None and not operation_account_matches(current)):
+        return _task_account_mismatch()
+    if current is None or any(getattr(current, field) != getattr(record, field) for field in (
+            "operation", "upstream_chat_id", "upstream_response_id", "upstream_candidate_id")):
+        return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED, "The Task operation changed.",
+                                    verification_status="task_artifact_verification_failed")
+    # The remote cleanup may already have completed during the failed local
+    # readback. Do not expose the pre-cleanup continuation/protection snapshot.
+    record = current
     saved = None
     if record.operation == "gemini_run_task":
         try:
@@ -537,9 +561,17 @@ async def recover_task_job(record: Any, *, store: Any, worker_token: str) -> Non
 
 
 def _bound_answer(text: str) -> tuple[str, bool]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if len(text) > TASK_ANSWER_MAX_CHARS:
         return text[:TASK_ANSWER_MAX_CHARS], True
     return text, False
+
+
+def _answer_truncated_warning() -> DomainWarning:
+    return DomainWarning(
+        code="task_answer_truncated",
+        message=f"The preview is limited to {TASK_ANSWER_MAX_CHARS} characters; the complete answer is in its artifact.",
+    )
 
 
 async def _read_exact_answer(client: Any, cid: str, rid: str, rcid: str, *, limit: int) -> str | None:
@@ -581,6 +613,10 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
         # Scheduling and initialization are awaits; recheck all local bytes
         # immediately before the atomic cleanup release.
         _revalidate_task_output(record, store)
+        if not schedules and finalize is None:
+            # The answer may be returned now, but the original cleanup policy
+            # has not been applied. Leave protection for a later result read.
+            raise RuntimeError('cleanup callback unavailable')
         terminal = 'failed' if state == OperationState.FAILED else 'completed'
         if not store.release_task_result_cleanup(record.operation_id, terminal_state=terminal):
             return None, ()
@@ -589,19 +625,18 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
             return CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=record.upstream_chat_id), (
                 DomainWarning(code='task_schedule_retained',
                               message='The Task thread is retained because deleting it would also delete its schedules.'),)
-        if finalize is None:
-            raise RuntimeError('cleanup callback unavailable')
         observation = await finalize(record.upstream_chat_id, retain_chat=record.retain_chat,
                                      delete_after_seconds=record.delete_after_seconds,
                                      source=record.operation, client=client)
         if not operation_account_matches(record):
             return None, ()
         store.update_cleanup(record.operation_id, observation.state.value)
+        # A successful remote finalizer can take time. Its cleanup state must
+        # be persisted, but it cannot make a now-missing local artifact valid.
+        _revalidate_task_output(record, store)
         return observation, ()
     except TaskResultUnavailable:
         raise
-    except (OSError, UnicodeError) as error:
-        raise TaskResultUnavailable('Task artifact could not be revalidated.') from error
     except Exception:
         # A failed schedule lookup may have skipped the normal readback above.
         if operation_account_matches(record):
@@ -720,11 +755,15 @@ async def read_task_operation(
                 cached_warnings = (DomainWarning(code="cleanup_unverified", message=f"{workflow} cleanup is still protected."),)
             if not operation_account_matches(record):
                 return _task_account_mismatch()
+        if preview is not None:
+            preview, truncated = _bound_answer(preview)
+            if truncated:
+                cached_warnings = (*cached_warnings, _answer_truncated_warning())
         data = OperationReadData(
             operation_id=operation_id, operation=record.operation, state=cached_state,
             continuation_possible=False, report_available=False, verification_status="task_artifact_verified",
-            task_response=preview[:TASK_ANSWER_MAX_CHARS] if preview is not None and not notebook_chat else None,
-            answer=preview[:TASK_ANSWER_MAX_CHARS] if preview is not None and notebook_chat else None,
+            task_response=preview if not notebook_chat else None,
+            answer=preview if notebook_chat else None,
             execution_mode=execution_mode,
             upstream_chat_id=upstream_chat_id,
             upstream_status=None if notebook_chat else TASK_STATUS_FAILED if cached_state == OperationState.FAILED else TASK_COMPLETED_STATUS,
@@ -966,7 +1005,8 @@ async def read_task_operation(
             answer = None
             answer_artifact = None
             file_artifacts = ()
-            state = OperationState.PARTIAL
+            if state != OperationState.FAILED:
+                state = OperationState.PARTIAL
             verification_status = 'task_files_unverified'
             message = ("The Notebook Chat answer could not be verified; its thread remains protected." if notebook_chat
                        else "The Task result files could not be verified; its thread remains protected.")
@@ -975,10 +1015,7 @@ async def read_task_operation(
     if answer is not None:
         answer, truncated = _bound_answer(answer)
         if truncated:
-            warnings.append(DomainWarning(
-                code="task_answer_truncated",
-                message=f"The preview is limited to {TASK_ANSWER_MAX_CHARS} characters; the complete answer is in its artifact.",
-            ))
+            warnings.append(_answer_truncated_warning())
         verification_status = "task_answer_observed"
         if not operation_account_matches(record):
             return _task_account_mismatch()

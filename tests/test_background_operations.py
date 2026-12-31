@@ -455,6 +455,120 @@ def test_missing_operation_queue_entries_reconciled_only_for_same_account(store,
     assert store.get("protected").cleanup_protected
 
 
+@pytest.mark.parametrize("operation", ["gemini_run_task", "gemini_notebook_chat", "gemini_research"])
+@pytest.mark.parametrize("delay", [None, 600])
+def test_cleanup_repair_never_accelerates_a_finalized_pending_schedule(store, tmp_path, operation, delay):
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+
+    store.create("op_delayed", operation, delete_after_seconds=delay)
+    store.update("op_delayed", state="completed", phase="result_saved", upstream_chat_id="c_delayed")
+    store.release_cleanup("op_delayed")
+    store.update_cleanup("op_delayed", "pending")
+    manager = RemoteChatCleanupManager(store_path=tmp_path / "real-cleanup.sqlite",
+        account_key_provider=current_account_key, cleanup_guard=store.is_cleanup_protected,
+        retention_provider=lambda: 600)
+    original = manager.schedule_cleanup_result("c_delayed", delete_after_seconds=delay, source=operation, dispatch=False)
+    assert original.delete_at > time.time() + 500
+    calls = []
+    def schedule(cid, **kwargs):
+        calls.append((cid, kwargs))
+        return manager.schedule_cleanup_result(cid, dispatch=False, **kwargs)
+    assert background.repair_operation_cleanup(store, manager.get_cleanup_observation, schedule) == 0
+    restored = manager.get_cleanup_observation("c_delayed")
+    assert restored.delete_at == original.delete_at
+    assert not calls
+
+
+@pytest.mark.parametrize("retain", [True, False])
+def test_cleanup_repair_recovers_original_policy_once_after_release_before_schedule(store, tmp_path, retain):
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+
+    store.create("op_crash", "gemini_run_task", retain_chat=retain, delete_after_seconds=300)
+    store.update("op_crash", state="completed", phase="task_answer_saved", upstream_chat_id="c_crash")
+    store.release_cleanup("op_crash")
+    manager = RemoteChatCleanupManager(store_path=tmp_path / "real-cleanup.sqlite",
+        account_key_provider=current_account_key, cleanup_guard=store.is_cleanup_protected)
+    manager.schedule_cleanup_result("c_crash", delete_after_seconds=1800, source="task_job:in_progress", dispatch=False)
+    calls = []
+
+    def schedule(cid, **kwargs):
+        calls.append((cid, kwargs))
+        return manager.schedule_cleanup_result(cid, dispatch=False, **kwargs)
+
+    assert background.repair_operation_cleanup(store, manager.get_cleanup_observation, schedule) == 1
+    restored = manager.get_cleanup_observation("c_crash")
+    if retain:
+        assert restored.state == CleanupState.RETAINED and store.get("op_crash").cleanup_state == "retained"
+    else:
+        assert restored.state == CleanupState.PENDING and store.get("op_crash").cleanup_state == "pending"
+        assert time.time() + 250 < restored.delete_at < time.time() + 350
+    assert calls[0][1]["retain_chat"] is retain and calls[0][1]["delete_after_seconds"] == 300
+    assert background.repair_operation_cleanup(store, manager.get_cleanup_observation, schedule) == 0
+    assert len(calls) == 1
+
+
+def test_cleanup_repair_reconciles_applied_task_schedule_without_resetting_deadline(store, tmp_path):
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+
+    operation = "gemini_run_task"
+    store.create("op_crash", operation, delete_after_seconds=300)
+    store.update("op_crash", state="completed", phase="task_answer_saved", upstream_chat_id="c_crash")
+    store.release_cleanup("op_crash")
+    manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite",
+        account_key_provider=current_account_key, cleanup_guard=store.is_cleanup_protected)
+    applied = manager.schedule_cleanup_result("c_crash", delete_after_seconds=300, source=operation, dispatch=False)
+    assert store.get("op_crash").cleanup_state == "not_scheduled"
+
+    def unexpected_schedule(*args, **kwargs):
+        raise AssertionError("a committed cleanup deadline must not restart")
+
+    assert background.repair_operation_cleanup(store, manager.get_cleanup_observation, unexpected_schedule) == 0
+    assert manager.get_cleanup_observation("c_crash").delete_at == applied.delete_at
+    assert store.get("op_crash").cleanup_state == "pending"
+
+
+def test_cleanup_repair_never_overrides_task_schedule_guard(store, tmp_path):
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+    from gemini_web_core.infrastructure.task_schedule_store import TaskScheduleGuardStore
+    from gemini_web_core.remote_chat_cleanup_manager import RemoteChatCleanupManager
+
+    store.create("op_schedule", "gemini_run_task")
+    store.update("op_schedule", state="completed", phase="task_answer_saved", upstream_chat_id="c_scheduled")
+    store.release_cleanup("op_schedule")
+    store.update_cleanup("op_schedule", "retained")
+    TaskScheduleGuardStore(store.path).replace_chat(current_account_key(), "c_scheduled", ["synthetic-plan"])
+    manager = RemoteChatCleanupManager(store_path=tmp_path / "cleanup.sqlite",
+        account_key_provider=current_account_key, cleanup_guard=store.is_cleanup_protected)
+    original = manager.schedule_cleanup_result("c_scheduled", delete_after_seconds=1800,
+        source="task_job:in_progress", dispatch=False)
+
+    def unexpected_schedule(*args, **kwargs):
+        raise AssertionError("a schedule-owned Task must not be rescheduled")
+
+    assert background.repair_operation_cleanup(store, manager.get_cleanup_observation, unexpected_schedule) == 0
+    assert manager.get_cleanup_observation("c_scheduled").delete_at == original.delete_at
+    assert store.get("op_schedule").cleanup_state == "retained"
+
+
+def test_cleanup_repair_restores_retention_even_if_deletion_previously_failed(store):
+    store.create("op_retained", "gemini_run_task", retain_chat=True)
+    store.update("op_retained", state="completed", phase="task_answer_saved", upstream_chat_id="c_retained")
+    store.release_cleanup("op_retained")
+    calls = []
+
+    def schedule(cid, **kwargs):
+        calls.append((cid, kwargs))
+        return CleanupObservation(state=CleanupState.RETAINED, upstream_chat_id=cid)
+
+    assert background.repair_operation_cleanup(store,
+        lambda cid: CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid), schedule) == 1
+    assert calls[0][1]["retain_chat"] is True
+    assert store.get("op_retained").cleanup_state == "retained"
+
+
 @pytest.mark.parametrize("notebook_chat", [False, True])
 def test_workflow_submission_deduplicates_original_handle_without_storing_prompt(store, monkeypatch, notebook_chat):
     dispatched = []
