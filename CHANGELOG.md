@@ -9,11 +9,15 @@ Detailed per-build validation logs live in [docs/changelog.md](docs/changelog.md
 
 ## [Unreleased]
 
+## [0.25.40] - 2027-01-01
+
+### Fixed
+- **Task Continuation Recovery & Pre-Dispatch Failures**: Recover continuation turns after `task_input`, bound incomplete-identity polling, and mark pre-dispatch auth/config initialization failures (`task_initialize_failed`) as terminal `failed` instead of stalled `partial`.
+- **Cleanup, Checkpoint & Finite-Duration Hardening**: Expand uncollected non-retained cleanup coverage (`gemini_run_task` and stale non-retained chats), enforce finite duration guards (`math.isfinite`) on media/timeout probes, deduplicate chat operations, and port `dev-2026-12-15` task checkpoint and worker shutdown (`SIGTERM`/`SIGINT`) hardening.
+- **Boundary, Security & Stability**: Centralize `mcp` SDK imports behind `src/adapters/mcp_sdk.py` with downward-layer AST enforcement, harden atomic research artifact writes/fsync and account-mismatch scrubbing, and deflake expired remote chat cleanup tests.
+
 ### Changed
-- Centralize all `mcp` client/session/result imports behind the single `src/adapters/mcp_sdk.py` adapter boundary (`src/cli.py`, `src/onboarding.py`) with AST boundary test coverage (`tests/test_mcp_sdk_boundary.py`).
-- Add artifact storage I/O security tests (`tests/test_artifact_io_security.py`), release workflow concurrency guard, `refactor/**` CI branch trigger, and `docs/connected-apps.md` split-repo WebChannel reference update.
-- Harden action store lock guards, SQLite fd/path validation, error classification, and worker/scheduled cleanup invariants across the `refactor/audit-20261220` audit commits (`3cff299`..`764133a`, including `6886d34` docs alignment and `bc1b763`..`764133a` follow-ups, plus working-tree scheduled/store cleanup and 8-dimension rework; `pyproject.toml` is `0.25.39`).
-- Update `docs/connected-apps.md` model observations from retired Argon to Helium/Neon/Carbon routing.
+- **Fine-Grained Modularization**: Refactored all 166 Python source files across `src/` (services, infrastructure, domain, tools, surfaces, skill server, CLI) into cohesive single-responsibility modules (`<= 450L` per file, 0 circular imports) while preserving 100% public exports, MCP tool contracts, and monkeypatch seams under strict `mypy` and `ruff`.
 
 ## [0.25.39] - 2026-12-20
 
