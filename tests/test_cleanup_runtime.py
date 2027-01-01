@@ -116,7 +116,8 @@ def test_server_shutdown_steps_share_one_total_deadline(monkeypatch):
     deadlines = []
     step_results = []
     offset = [0.0]
-    real_await_step = cw._await_shutdown_step
+    from gemini_web_core import client_wrapper_lifespan as cw_lifespan
+    real_await_step = cw_lifespan._await_shutdown_step
 
     class LoopClock:
         def __init__(self, loop):
@@ -159,12 +160,13 @@ def test_server_shutdown_steps_share_one_total_deadline(monkeypatch):
     async def close():
         events.append("client")
 
+    from gemini_web_core import client_wrapper_lifespan as cw_lifespan
     from src.services import task_browser_sessions
 
     monkeypatch.setenv("GEMINI_TASK_WEB_APPROVALS", "false")
     monkeypatch.setattr(task_browser_sessions, "close_task_browser_sessions", close_browser_sessions)
-    monkeypatch.setattr(cw, "asyncio", AsyncioClock())
-    monkeypatch.setattr(cw, "_await_shutdown_step", checked_step)
+    monkeypatch.setattr(cw_lifespan, "asyncio", AsyncioClock())
+    monkeypatch.setattr(cw_lifespan, "_await_shutdown_step", checked_step)
     monkeypatch.setattr(cw._lifecycle_service, "reset_all", reset_all)
     monkeypatch.setattr(cw, "_drain_due_cleanup", drain)
     monkeypatch.setattr(cw, "_client_manager", SimpleNamespace(reset_async=close))

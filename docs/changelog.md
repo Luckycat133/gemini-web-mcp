@@ -6,6 +6,11 @@ Each minor iteration introduces a workflow; patch iterations group related corre
 
 ## [Unreleased]
 
+## [0.25.41] - 2027-01-01
+
+### Fixed
+- **Shutdown Deadline Test Seam**: Patched `gemini_web_core.client_wrapper_lifespan._await_shutdown_step` and `asyncio` directly in `tests/test_cleanup_runtime.py` to match the split `gemini-web-core >= 0.1.32` lifespan module.
+
 ## [0.25.40] - 2027-01-01
 
 ### Fixed
