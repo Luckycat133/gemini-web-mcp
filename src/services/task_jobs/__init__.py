@@ -23,6 +23,7 @@ from gemini_web_core.services.model_policy import ModelPolicyError as ModelPolic
 from gemini_web_core.services.model_policy import model_policy_scope as model_policy_scope
 from gemini_web_core.services.model_policy import model_selection_from_response as model_selection_from_response
 from ..notebooklm import resolve_notebook_context as resolve_notebook_context  # type: ignore[import-not-found]
+from gemini_web_core.services.web_context_transport import fetch_recent_task_turns as fetch_recent_task_turns
 from gemini_web_core.services.web_context_transport import fetch_task_metadata as fetch_task_metadata
 from gemini_web_core.services.web_context_transport import fetch_task_file_cards as fetch_task_file_cards
 from gemini_web_core.services.web_context_transport import fetch_workflow_turn as fetch_workflow_turn

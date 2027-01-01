@@ -150,6 +150,7 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 await execute_task_job(payload.pop("request", {}), operation_id=operation_id,
                                        store=store, worker_token=token)
             started = time.monotonic()
+            task_identity_incomplete_polls = 0
             while store.is_worker_owner(operation_id, token) and time.monotonic() - started < observation_seconds:
                 record = store.get(operation_id)
                 if record is None or not operation_account_matches(record):
@@ -171,12 +172,26 @@ async def run_worker(payload: dict[str, Any], *, store: OperationStore | None = 
                 retry_failed_answer = record.state == 'failed' and record.phase in {'task_failed', 'task_failure_saved'} and record.cleanup_protected
                 if (record.state in {"failed", "unavailable", "cancelled"} and not retry_failed_answer) or not record.upstream_chat_id:
                     break
+                if record.state == "partial" and record.phase == "task_identity_incomplete":
+                    has_input = getattr(store, "has_task_input", None)
+                    if not (callable(has_input) and has_input(operation_id)):
+                        if task_identity_incomplete_polls >= _MAX_STATIC_FAILURE_POLLS:
+                            break
                 await asyncio.sleep(poll_seconds)
                 latest = store.get(operation_id)
                 if latest is None or not operation_account_matches(latest) or not store.is_worker_owner(operation_id, token):
                     break
                 if latest.state != "completed":
                     await recover_task_job(latest, store=store, worker_token=token)
+                    after_recover = store.get(operation_id)
+                    if after_recover is not None and after_recover.state == "partial" and after_recover.phase == "task_identity_incomplete":
+                        has_input = getattr(store, "has_task_input", None)
+                        if not (callable(has_input) and has_input(operation_id)):
+                            task_identity_incomplete_polls += 1
+                        else:
+                            task_identity_incomplete_polls = 0
+                    else:
+                        task_identity_incomplete_polls = 0
             return
         if kind in {"research", "research_resume", "research_observe"}:
             if kind != "research_observe":

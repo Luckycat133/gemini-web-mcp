@@ -170,19 +170,100 @@ async def recover_task_job(record: Any, *, store: Any, worker_token: str) -> Non
     cid = getattr(record, 'upstream_chat_id', None)
     rid = getattr(record, 'upstream_response_id', None)
     rcid = getattr(record, 'upstream_candidate_id', None)
-    if not cid or not rid:
+    if not cid:
         getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_identity_incomplete')
         return
-    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
-    try:
-        await await_before_deadline(initialize_client(), timeout=getattr(sys.modules[__package__], 'TASK_INIT_TIMEOUT_SECONDS'))
-    except asyncio.TimeoutError:
-        if operation_account_matches(record):
-            getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_initialize_timeout', code='TIMED_OUT')
-        return
-    client = get_gemini_client()
-    if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
-        return
+    if not rid:
+        previous_turn: tuple[str, str] | None = None
+        if getattr(record, 'operation', None) == 'gemini_run_task':
+            get_prev = getattr(store, 'latest_task_input_previous_turn', None)
+            if callable(get_prev):
+                raw_prev = get_prev(record.operation_id)
+                if (
+                    isinstance(raw_prev, tuple)
+                    and len(raw_prev) == 2
+                    and isinstance(raw_prev[0], str)
+                    and raw_prev[0].strip()
+                    and isinstance(raw_prev[1], str)
+                    and raw_prev[1].strip()
+                ):
+                    previous_turn = (raw_prev[0], raw_prev[1])
+        if previous_turn is None:
+            getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_identity_incomplete')
+            return
+        prev_rid, prev_rcid = previous_turn
+        from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
+        try:
+            await await_before_deadline(initialize_client(), timeout=getattr(sys.modules[__package__], 'TASK_INIT_TIMEOUT_SECONDS'))
+        except asyncio.TimeoutError:
+            if operation_account_matches(record):
+                getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_initialize_timeout', code='TIMED_OUT')
+            return
+        if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+            return
+        client = get_gemini_client()
+        fetch_recent = getattr(sys.modules[__package__], 'fetch_recent_task_turns', None)
+        recent_turns: list[Any] = []
+        if callable(fetch_recent):
+            try:
+                recent_turns = await await_before_deadline(fetch_recent(client, cid, limit=20), timeout=getattr(sys.modules[__package__], 'TASK_READBACK_TIMEOUT_SECONDS'))
+            except Exception:
+                recent_turns = []
+        if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+            return
+        continuation: tuple[str, str | None] | None = None
+        if isinstance(recent_turns, list):
+            prev_idx: int | None = None
+            for idx, item in enumerate(recent_turns):
+                if isinstance(item, dict) and item.get('chat_id') == cid and (item.get('rid') or item.get('response_id')) == prev_rid:
+                    prev_idx = idx
+                    break
+            if prev_idx is not None:
+                for item in recent_turns[:prev_idx]:
+                    if not isinstance(item, dict) or item.get('chat_id') != cid:
+                        continue
+                    item_rid_raw = item.get('rid') or item.get('response_id')
+                    if not isinstance(item_rid_raw, str):
+                        continue
+                    item_rid = item_rid_raw.strip()
+                    if not item_rid or item_rid == prev_rid.strip():
+                        continue
+                    item_rcid_raw = item.get('rcid') or item.get('candidate_id')
+                    if not isinstance(item_rcid_raw, str) or not item_rcid_raw.strip():
+                        item_candidates = item.get('candidates')
+                        if isinstance(item_candidates, list) and item_candidates:
+                            first_cand = item_candidates[0]
+                            if isinstance(first_cand, (list, tuple)) and first_cand and isinstance(first_cand[0], str):
+                                item_rcid_raw = first_cand[0]
+                            elif isinstance(first_cand, str):
+                                item_rcid_raw = first_cand
+                    item_rcid: str | None = item_rcid_raw.strip() if isinstance(item_rcid_raw, str) else None
+                    if not item_rcid or item_rcid == prev_rcid.strip():
+                        item_rcid = None
+                    continuation = (item_rid, item_rcid)
+                    break
+        if continuation is None:
+            getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_identity_incomplete')
+            return
+        new_rid, new_rcid = continuation
+        if not store.checkpoint_media(record.operation_id, worker_token=worker_token, chat_id=cid, response_id=new_rid, candidate_id=new_rcid):
+            return
+        record = store.get(record.operation_id) if hasattr(store, 'get') else record
+        if record is None or not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+            return
+        rid = new_rid
+        rcid = new_rcid
+    else:
+        from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
+        try:
+            await await_before_deadline(initialize_client(), timeout=getattr(sys.modules[__package__], 'TASK_INIT_TIMEOUT_SECONDS'))
+        except asyncio.TimeoutError:
+            if operation_account_matches(record):
+                getattr(sys.modules[__package__], '_task_unknown')(store, record.operation_id, worker_token, phase='task_initialize_timeout', code='TIMED_OUT')
+            return
+        client = get_gemini_client()
+        if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+            return
     if not rcid:
         try:
             observed_turn = await getattr(sys.modules[__package__], 'fetch_workflow_turn')(client, cid, rid, None)
