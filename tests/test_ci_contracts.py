@@ -138,6 +138,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_live_canary.py",
         "tests/test_canary_evidence_lifecycle.py",
         "tests/test_package_integrity.py",
+        "tests/test_release_artifact_lifecycle.py",
         "tests/test_function_surface.py",
         "tests/test_tool_profile_consistency.py",
         "tests/test_account_surface.py",
@@ -330,3 +331,10 @@ def test_tag_release_reverifies_assets_before_the_only_publish_command() -> None
     assert reverify_index < publish_index
     assert 'check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist' in workflow
     assert "--verify-tag --generate-notes" in workflow
+    assert "asset_digests: ${{ steps.asset-evidence.outputs.digests }}" in workflow
+    assert "--print-artifact-digests" in workflow
+    assert "EXPECTED_ASSET_DIGESTS: ${{ needs.verify-and-build.outputs.asset_digests }}" in workflow
+    assert workflow.count('--expected-artifact-digests "$EXPECTED_ASSET_DIGESTS"') == 3
+    assert "path: ${{ steps.stage-evidence.outputs.paths }}" in workflow
+    assert 'gh release create "$GITHUB_REF_NAME" "${assets[@]}"' in workflow
+    assert "gh release create \"$GITHUB_REF_NAME\" dist/*" not in workflow

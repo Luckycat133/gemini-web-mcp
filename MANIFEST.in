@@ -13,3 +13,9 @@ recursive-include examples *.json *.toml
 recursive-include .agents/skills/gemini-web-mcp *
 recursive-include .agents/skills/gemini-assist *
 global-exclude __pycache__ *.py[cod] .DS_Store
+include AGENTS.md CLAUDE.md GEMINI.md .gitignore .env.example
+include CHANGELOG.md CONTRIBUTING.md SECURITY.md uv.lock
+recursive-include tests *.py *.json
+recursive-include .github *.yml *.yaml *.md
+recursive-include .agents/skills/gemini-web-mcp-development *
+global-exclude cookies.json prompts.json gemini-web-live-canary.json .env *.log

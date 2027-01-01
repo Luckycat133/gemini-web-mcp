@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      asset_digests: ${{ steps.asset-evidence.outputs.digests }}
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v7
@@ -54,8 +56,11 @@ jobs:
           python scripts/smoke_mcp_protocol.py
       - name: Build versioned release assets
         run: python scripts/package_release.py --outdir dist --tag "$GITHUB_REF_NAME"
-      - name: Verify generated asset names and wheel metadata
-        run: python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist
+      - name: Verify generated release assets and record exact bytes
+        id: asset-evidence
+        run: |
+          digests="$(python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist --print-artifact-digests)"
+          echo "digests=$digests" >> "$GITHUB_OUTPUT"
       - name: Set up pinned uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build local wheelhouse for split sibling dependencies
@@ -79,11 +84,22 @@ jobs:
           "$RUNNER_TEMP/gemini-release-smoke/bin/python" "$GITHUB_WORKSPACE/scripts/smoke_installed_wheel.py"
           "$RUNNER_TEMP/gemini-release-smoke/bin/python" "$GITHUB_WORKSPACE/scripts/smoke_profiles.py"
           "$RUNNER_TEMP/gemini-release-smoke/bin/python" "$GITHUB_WORKSPACE/scripts/smoke_mcp_protocol.py"
+      - name: Re-verify tested asset bytes before staging
+        id: stage-evidence
+        env:
+          EXPECTED_ASSET_DIGESTS: ${{ steps.asset-evidence.outputs.digests }}
+        run: |
+          paths="$(python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist --expected-artifact-digests "$EXPECTED_ASSET_DIGESTS" --print-artifact-paths)"
+          {
+            echo 'paths<<GEMINI_RELEASE_PATHS'
+            printf '%s\n' "$paths"
+            echo GEMINI_RELEASE_PATHS
+          } >> "$GITHUB_OUTPUT"
       - name: Stage verified release assets
         uses: actions/upload-artifact@v7
         with:
           name: verified-release-assets
-          path: dist/*
+          path: ${{ steps.stage-evidence.outputs.paths }}
           if-no-files-found: error
           retention-days: 7
 
@@ -107,8 +123,15 @@ jobs:
           name: verified-release-assets
           path: dist
       - name: Re-verify downloaded assets before publishing
-        run: python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist
+        env:
+          EXPECTED_ASSET_DIGESTS: ${{ needs.verify-and-build.outputs.asset_digests }}
+        run: python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist --expected-artifact-digests "$EXPECTED_ASSET_DIGESTS"
       - name: Create immutable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+          EXPECTED_ASSET_DIGESTS: ${{ needs.verify-and-build.outputs.asset_digests }}
+        run: |
+          asset_list="$(python scripts/check_version_consistency.py --tag "$GITHUB_REF_NAME" --artifacts-dir dist --expected-artifact-digests "$EXPECTED_ASSET_DIGESTS" --print-artifact-paths)"
+          mapfile -t assets <<< "$asset_list"
+          test "${#assets[@]}" -eq 4
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --generate-notes
