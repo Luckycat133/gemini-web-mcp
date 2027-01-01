@@ -6,7 +6,6 @@ import asyncio
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 from gemini_web_core.constants import (
@@ -38,10 +37,8 @@ from .media_jobs_helpers import (
     _VIDEO_QUOTA_REJECTION as _VIDEO_QUOTA_REJECTION,
     _VIDEO_REFUSAL as _VIDEO_REFUSAL,
     _checkpoint_impl as _checkpoint,
-    _matching_response_impl as _matching_response,
     _media_account_lock_impl as _media_account_lock,
     _rate_limited_read_impl as _rate_limited_read,
-    _recover_exact_chat_response_impl as _recover_exact_chat_response,
     _unknown_impl as _unknown,
 )
 from gemini_web_core.services.client_timeouts import client_readback_scope
@@ -51,10 +48,19 @@ from .media_generation import (
     music_option_arguments, music_options_error, video_options_error,
 )
 from .media_inputs import MediaSourceUnavailable, source_image_upload
-from .media_cleanup import reconcile_owned_media_cleanup
+from .media_cleanup import reconcile_owned_media_cleanup as reconcile_owned_media_cleanup
+from .media_jobs_recovery import (
+    _finalize_saved_media_cleanup,
+    _finish_media_rejection as _finish_media_rejection,
+    recover_media_job as recover_media_job,
+)
 from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
 from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
-from .native_media_generation import NativeMediaGenerationError, native_media_enabled, read_native_media_response
+from .native_media_generation import (
+    NativeMediaGenerationError,
+    native_media_enabled,
+    read_native_media_response as read_native_media_response,
+)
 from gemini_web_core.services.web_context_transport import fetch_workflow_turn
 
 MEDIA_READBACK_TIMEOUT_SECONDS = 60.0
@@ -63,40 +69,6 @@ MEDIA_READBACK_RETRY_DELAYS = (1.0, 2.0)
 logger = logging.getLogger(__name__)
 
 _media_account_lock = asynccontextmanager(_media_account_lock)
-
-
-async def _finish_media_rejection(
-    client: Any, response: Any, record: Any, *, store: Any, token: str, code: str,
-    verification_status: str | None = None,
-) -> None:
-    """Checkpoint the exact observed rejection before releasing cleanup protection."""
-    if not operation_account_matches(record):
-        return
-    verification = ("upstream_media_failure_reply_observed"
-                    if code == "UPSTREAM_REJECTED" and record.media_type == "image" else _REJECTIONS[code])
-    if (code == "ARTIFACT_NOT_RETURNED" and record.media_type == "music"
-            and verification_status == "completed_music_notation_without_artifact_observed"):
-        verification = verification_status
-    if not store.finish_worker(record.operation_id, worker_token=token, state="partial", phase="media_rejected",
-                               verification_status=verification, error_code=code):
-        return
-    if not operation_account_matches(record) or not store.release_failed_media_cleanup(record.operation_id, worker_token=token):
-        return
-    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response
-
-    try:
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
-            source=f"{record.operation}:rejected", client=client,
-        )
-        if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
-            store.update_cleanup(record.operation_id, cleanup.state.value)
-    except Exception:
-        pass  # The rejection checkpoint and durable cleanup queue remain available.
-    if not operation_account_matches(record):
-        return
-    store.finish_worker(record.operation_id, worker_token=token, state="failed", phase="media_rejected",
-                        verification_status=verification, error_code=code)
 
 
 async def _save_response(
@@ -276,31 +248,7 @@ async def _save_response(
         return
     if not operation_account_matches(record) or not store.release_media_cleanup(record.operation_id, worker_token=token):
         return
-    from contextlib import suppress
-    from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup_from_response, schedule_remote_chat_cleanup_from_response
-
-    try:
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=record.retain_chat, delete_after_seconds=record.delete_after_seconds,
-            source=f"{record.operation}:completed", client=client,
-        )
-    except Exception:
-        # Local metadata is already durable; schedule deferred cleanup and mark completed.
-        with suppress(Exception):
-            schedule_remote_chat_cleanup_from_response(
-                response,
-                retain_chat=record.retain_chat,
-                delete_after_seconds=0 if not record.retain_chat else record.delete_after_seconds,
-                source=f"{record.operation}:completed_deferred",
-            )
-        if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
-            store.finish_worker(record.operation_id, worker_token=token, state="completed", phase="completed",
-                                verification_status="local_artifact_verified")
-        return
-    if store.is_worker_owner(record.operation_id, token) and operation_account_matches(record):
-        store.update_cleanup(record.operation_id, cleanup.state.value)
-        store.finish_worker(record.operation_id, worker_token=token, state="completed", phase="completed",
-                            verification_status="local_artifact_verified")
+    await _finalize_saved_media_cleanup(client, response, record, store=store, token=token)
 
 
 async def execute_media_job(request: dict, *, operation_id: str, store: Any, worker_token: str) -> None:
@@ -480,138 +428,3 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
         failure = result_from_exception(exc, logger=logger, operation="media_job")
         _unknown(store, operation_id, worker_token,
                  code=failure.error.code.value if failure.error is not None else "INTERNAL_ERROR")
-
-
-async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> None:
-    """Read one exact turn and candidate; never send a generation request again."""
-    from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
-
-    if not operation_account_matches(record):
-        return
-    if reconcile_owned_media_cleanup(store, record):
-        return
-    if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
-        return
-    cid, rid, rcid = record.upstream_chat_id, record.upstream_response_id, record.upstream_candidate_id
-    rejection_checkpointed = (getattr(record, "phase", None) == "media_rejected"
-                              and getattr(record, "error_code", None) in _REJECTIONS)
-    native_identity_pending = (getattr(record, "phase", None) == "native_media_submitted"
-                               and record.media_type in {"video", "music"} and not rid and not rcid)
-    if not cid:
-        _unknown(store, record.operation_id, worker_token, phase="media_identity_incomplete")
-        return
-    if not rejection_checkpointed and not native_identity_pending and (not rid or not rcid):
-        try:
-            client = get_gemini_client()
-            await await_before_deadline(initialize_client(), timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
-            if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
-                return
-            read_history = getattr(client, "read_chat_for_media", client.read_chat)
-            history = await await_before_deadline(
-                read_history(cid, limit=10), timeout=MEDIA_READBACK_TIMEOUT_SECONDS,
-            )
-        except Exception as error:
-            if _rate_limited_read(error, record, store=store, token=worker_token):
-                return
-            if operation_account_matches(record):
-                _unknown(store, record.operation_id, worker_token, phase="media_identity_incomplete")
-            return
-        if not operation_account_matches(record):
-            return
-        recovered = _recover_exact_chat_response(history, cid, rid) if history is not None else None
-        if recovered is None:
-            _unknown(store, record.operation_id, worker_token, phase="media_identity_incomplete")
-            return
-        _checkpoint(store, record.operation_id, worker_token, recovered)
-        current = store.get(record.operation_id)
-        if current is not None and store.is_worker_owner(record.operation_id, worker_token):
-            await _save_response(client, recovered, current, store=store, token=worker_token,
-                                 readback_timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
-        return
-    try:
-        client = get_gemini_client()
-        try:
-            await await_before_deadline(initialize_client(), timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            if operation_account_matches(record):
-                _unknown(store, record.operation_id, worker_token, phase="media_initialize_timeout", code="TIMED_OUT")
-            return
-        if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
-            return
-        if rejection_checkpointed:
-            await _finish_media_rejection(client, SimpleNamespace(cid=cid), record, store=store, token=worker_token,
-                                          code=record.error_code,
-                                          verification_status=getattr(record, "verification_status", None))
-            return
-        if native_identity_pending:
-            try:
-                response = await read_native_media_response(
-                    client, cid, record.media_type, timeout=MEDIA_READBACK_TIMEOUT_SECONDS,
-                )
-            except Exception as error:
-                if _rate_limited_read(error, record, store=store, token=worker_token):
-                    return
-                response = None
-            if not operation_account_matches(record):
-                return
-            if response is None:
-                _unknown(store, record.operation_id, worker_token, phase="native_media_submitted",
-                         code="READBACK_UNVERIFIED")
-                return
-            _checkpoint(store, record.operation_id, worker_token, response)
-            current = store.get(record.operation_id)
-            if current is not None and store.is_worker_owner(record.operation_id, worker_token):
-                await _save_response(client, response, current, store=store, token=worker_token,
-                                     readback_timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
-            return
-        read_history = getattr(client, "read_chat_for_media", client.read_chat)
-        matched: Any | None = None
-        for attempt in range(MEDIA_READBACK_MAX_ATTEMPTS):
-            if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
-                return
-            if reconcile_owned_media_cleanup(store, record):
-                return
-            try:
-                history = await await_before_deadline(
-                    read_history(cid, limit=10), timeout=MEDIA_READBACK_TIMEOUT_SECONDS,
-                )
-            except asyncio.TimeoutError:
-                if operation_account_matches(record):
-                    _unknown(store, record.operation_id, worker_token, phase="media_readback_timeout", code="TIMED_OUT")
-                return
-            except (OSError, ConnectionError):
-                # Transient network/connection error: bounded retry only.
-                if attempt + 1 < MEDIA_READBACK_MAX_ATTEMPTS:
-                    await asyncio.sleep(MEDIA_READBACK_RETRY_DELAYS[attempt])
-                    continue
-                if operation_account_matches(record):
-                    _unknown(store, record.operation_id, worker_token, phase="media_readback_unverified")
-                return
-            if not operation_account_matches(record):
-                return
-            if history is None:
-                # Upstream index is still lagging; report readback unverified
-                # without fabricating a match. Maintenance re-runs this job on
-                # subsequent ticks when history is None.
-                _unknown(store, record.operation_id, worker_token, phase="media_readback_unverified")
-                return
-            matched = _matching_response(history, cid, rid, rcid)
-            if matched is not None:
-                break
-            # Wrong turn / no exact (cid, rid, rcid) match: identity is
-            # unverified; never retry on a mismatched history.
-            _unknown(store, record.operation_id, worker_token, phase="media_identity_unverified")
-            return
-        if matched is None:
-            _unknown(store, record.operation_id, worker_token, phase="media_readback_unverified")
-            return
-        if store.is_worker_owner(record.operation_id, worker_token):
-            await _save_response(client, matched, record, store=store, token=worker_token,
-                                 readback_timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:
-        if _rate_limited_read(error, record, store=store, token=worker_token):
-            return
-        if operation_account_matches(record):
-            _unknown(store, record.operation_id, worker_token, phase="media_readback_error", code="READBACK_UNVERIFIED")

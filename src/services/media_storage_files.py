@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .artifacts import detect_image_mime_type
+from ..domain import Artifact, ArtifactKind, ArtifactState
+from .artifacts import classify_artifact_state, detect_image_mime_type, response_image_items
 
 logger = logging.getLogger(__name__)
 
@@ -243,3 +246,97 @@ def _normalize_saved_image_extension(path: str) -> str:
     except OSError as error:
         logger.warning("Could not align saved image extension error_type=%s", type(error).__name__)
         return path
+
+
+def reconcile_remote_media_types(remote: tuple[Artifact, ...], local: tuple[Artifact, ...]) -> tuple[Artifact, ...]:
+    """Prefer verified local content over a contradictory URL-derived media type."""
+    known: dict[str, set[ArtifactKind]] = {}
+    for artifact in local:
+        if artifact.uri and artifact.state == ArtifactState.LOCAL:
+            known.setdefault(artifact.uri, set()).add(artifact.kind)
+    return tuple(item for item in remote if not item.uri or item.uri not in known or item.kind in known[item.uri])
+
+
+def classify_generated_media(
+    response: object, artifacts: tuple[Artifact, ...], media_type: str, failures: tuple[str, ...],
+) -> ArtifactState:
+    """A preview must not prove that the requested media was generated."""
+    allowed = {
+        "image": {ArtifactKind.IMAGE}, "image_edit": {ArtifactKind.IMAGE},
+        "video": {ArtifactKind.VIDEO}, "music": {ArtifactKind.AUDIO, ArtifactKind.VIDEO},
+    }.get(media_type, set())
+    primary = tuple(
+        item for item in artifacts
+        if item.kind in allowed
+        or (media_type == "video" and item.kind == ArtifactKind.IMAGE and item.mime_type == "image/gif")
+    )
+    state = classify_artifact_state(response, primary)
+    if state != ArtifactState.QUEUED and failures and (
+        state == ArtifactState.EMPTY or (media_type == "video" and not any(a.state == ArtifactState.LOCAL for a in primary))
+    ):
+        return ArtifactState.FAILED
+    return state
+
+
+def _response_media_items(response, media_type: str) -> list:
+    if media_type == "image":
+        images = response_image_items(response, generated_only=True)
+        if getattr(response, "candidates", None) is None:
+            return images or list(getattr(response, "media", None) or [])
+        return images
+    if media_type == "video":
+        videos = list(getattr(response, "videos", None) or [])
+        if videos:
+            return videos
+        return [
+            item for item in response_image_items(response, generated_only=True)
+            if type(item).__name__ == "AnimatedGeneratedImage"
+            or str(getattr(item, "title", "") or "").lower().endswith(".gif")
+        ]
+    return list(getattr(response, "media", None) or [])
+
+
+def _normalize_saved_paths(saved, media_type: str) -> dict[str, str | None] | None:
+    if isinstance(saved, (str, Path)):
+        return {media_type: str(saved)}
+    if isinstance(saved, Mapping):
+        normalized: dict[str, str | None] = {}
+        for kind, path in saved.items():
+            if path is None:
+                normalized[str(kind)] = None
+            elif isinstance(path, (str, Path)):
+                normalized[str(kind)] = str(path)
+            else:
+                return None
+        return normalized
+    return None
+
+
+@dataclass(frozen=True)
+class _MediaSaveOutcome:
+    lines: tuple[str, ...] = ()
+    artifacts: tuple[Artifact, ...] = ()
+    failures: tuple[str, ...] = ()
+
+
+def _saved_artifact_kind(media_type: str, saved_kind: str) -> ArtifactKind:
+    normalized = saved_kind.lower()
+    if "thumbnail" in normalized or "thumb" in normalized:
+        return ArtifactKind.IMAGE
+    if normalized in {"video", "mp4", "webm"}:
+        return ArtifactKind.VIDEO
+    if normalized in {"audio", "mp3", "music", "wav", "m4a"}:
+        return ArtifactKind.AUDIO
+    if normalized in {"image", "png", "jpg", "jpeg", "webp", "gif"}:
+        return ArtifactKind.IMAGE
+    if media_type == "music":
+        return ArtifactKind.AUDIO
+    if media_type == "image":
+        return ArtifactKind.IMAGE
+    return ArtifactKind.VIDEO
+
+
+def _saved_artifact_uri(media, kind: ArtifactKind) -> str | None:
+    if kind == ArtifactKind.AUDIO:
+        return getattr(media, "mp3_url", None) or getattr(media, "url", None)
+    return getattr(media, "url", None)
