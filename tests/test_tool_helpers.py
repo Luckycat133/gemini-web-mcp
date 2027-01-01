@@ -588,26 +588,18 @@ def test_validate_url_accepts_single_label_hostnames():
         assert _validate_url(url) == (True, url)
 
 
-def test_validate_url_handles_urlparse_exception():
-    """Malformed URLs have a stable failure without exposing parser details.
+def test_validate_url_handles_urlparse_exception(monkeypatch):
+    """Malformed URLs have a stable failure without exposing parser details."""
+    from src.services import web_urls
 
-    用 monkeypatch 替换 urlparse 触发异常路径。
-    """
-    import src.tools.file as file_module
-
-    original = file_module.urlparse
-
-    def boom(url):
+    def boom(_url):
         raise ValueError("boom")
 
-    file_module.urlparse = boom  # type: ignore[assignment]
-    try:
-        ok, msg = _validate_url("https://x")
-        assert ok is False
-        assert msg == "URL 格式无效"
-        assert "boom" not in msg
-    finally:
-        file_module.urlparse = original  # type: ignore[assignment]
+    monkeypatch.setattr(web_urls, "urlsplit", boom)
+    ok, msg = _validate_url("https://x")
+    assert ok is False
+    assert msg == "URL 格式无效"
+    assert "boom" not in msg
 
 
 def test_validate_url_rejects_malformed_ipv6_and_port():

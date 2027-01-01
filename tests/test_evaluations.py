@@ -14,7 +14,7 @@ def _qa_pairs():
 def test_gemini_web_mcp_contract_evaluation_shape():
     pairs = _qa_pairs()
 
-    assert len(pairs) == 95
+    assert len(pairs) == 98
     for pair in pairs:
         question = pair.findtext("question")
         answer = pair.findtext("answer")
@@ -40,6 +40,12 @@ def test_search_evidence_evaluation_distinguishes_retrieval_from_support():
     assert "selected candidate frame and final answer" in attribution
     assert "Unicode code points or UTF-16 units" in attribution
     assert "otherwise it remains retrieved_only" in attribution
+    uri = answers["Does a remote URI input referenced in a completed Gemini analysis prove that the remote content was accessed?"]
+    assert "input_remote_access_unverified" in uri and "not independent proof" in uri
+    changed = answers["What should happen if a local attachment changes after input validation or a prior stream citation belongs to rewritten answer text?"]
+    assert "without replaying an accepted turn" in changed and "retrieved_only" in changed
+    profiles = answers["Does the browser profile selected flag identify the current authenticated Gemini account, and how should ambiguous profile diagnostics be handled?"]
+    assert "chrome_selected_profile_directory" in profiles and "not an automatic account switch" in profiles
 
 
 def test_gemini_web_mcp_contract_answers_match_static_manifest():

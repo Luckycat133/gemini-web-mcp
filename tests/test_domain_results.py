@@ -406,11 +406,14 @@ def test_chat_success_records_requested_effective_and_verification_metadata(monk
 
 
 def test_auth_failure_is_typed_at_primary_chat_boundary(monkeypatch):
-    monkeypatch.setattr(
-        chat_tools,
-        "get_gemini_client",
-        lambda: (_ for _ in ()).throw(_CodedError("NO_COOKIE", "PSID missing")),
-    )
+    from unittest.mock import Mock
+    from gemini_web_core.services import resilience
+
+    initialize = AsyncMock(side_effect=_CodedError("NO_COOKIE", "PSID missing"))
+    provider = Mock(side_effect=AssertionError("No client should be obtained after rejected initialization"))
+    monkeypatch.setattr(chat_tools, "initialize_client", initialize)
+    monkeypatch.setattr(chat_tools, "get_gemini_client", provider)
+    monkeypatch.setattr(resilience, "try_auto_refresh_auth", AsyncMock(return_value=False))
     primary = MCPServer("auth-failure")
     chat_tools.register_chat_tools(primary)
 
@@ -420,6 +423,8 @@ def test_auth_failure_is_typed_at_primary_chat_boundary(monkeypatch):
     assert payload["error"]["code"] == "AUTH_REQUIRED"
     assert payload["error"]["retryable"] is False
     assert payload["meta"]["diagnostic_id"].startswith("diag_")
+    initialize.assert_awaited_once()
+    provider.assert_not_called()
 
 
 def test_timeout_has_identical_retryable_state_across_chat_adapters(monkeypatch):

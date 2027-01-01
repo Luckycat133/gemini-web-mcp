@@ -73,6 +73,7 @@ from .services import (
     response_chat_id,
     merge_artifacts,
 )
+from .services.browser_profiles import normalize_browser_profiles, selection_label
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
     ImageResolution, MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
@@ -1905,21 +1906,22 @@ async def cookie(
             ]
 
         elif action == "profiles":
-            profiles = list_browser_cookie_profiles(browser, validate=True)
+            profiles = normalize_browser_profiles(browser, list_browser_cookie_profiles(browser, validate=True))
             lines = []
             for item in profiles:
                 if item.get("error"):
                     error_code = f" [{item['error_code']}]" if item.get("error_code") else ""
                     lines.append(f"error: {item['error']}{error_code}")
                     continue
-                available = "yes" if item.get("account_available") is True else "no"
-                selected = "yes" if item.get("chrome_selected_profile") else "no"
+                available = "yes" if item.get("account_available") is True else "no" if item.get("account_available") is False else "unknown"
+                selected = selection_label(item)
+                detail = ", selection_status=ambiguous" if item.get("selection_status") == "ambiguous" else ""
                 lines.append(
                     f"{item.get('profile', 'unknown')}: "
                     f"psid={'yes' if item.get('has_psid') else 'no'}, "
                     f"chrome_selected={selected}, "
                     f"account_available={available}, "
-                    f"scheduled_registry_count={item.get('scheduled_registry_count', 'unvalidated')}"
+                    f"scheduled_registry_count={item.get('scheduled_registry_count') if item.get('scheduled_registry_count') is not None else 'unvalidated'}{detail}"
                 )
             return [TextContent(type="text", text="\n".join(lines) or "No profiles")]
 

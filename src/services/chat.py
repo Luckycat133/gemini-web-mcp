@@ -26,6 +26,7 @@ from gemini_web_core.session_manager import SessionData, SessionOperationResult
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.constants import DEFAULT_SESSION_MAX_AGE_SECONDS, is_generation_failure_reply
 from .artifacts import extract_response_artifacts
+from .attachment_observation import AttachmentObservation, attachments_match
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.deadlines import await_before_deadline
 from gemini_web_core.services.streams import StreamTextAccumulator
@@ -72,6 +73,7 @@ class ChatRequest:
     cleanup_source: str = "gemini_chat"
     include_gem_argument: bool = True
     include_temporary_argument: bool = True
+    attachment_observations: tuple[AttachmentObservation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,7 @@ class SessionMessageRequest:
     fallback_empty_thinking_level: bool = False
     cleanup_strategy: CleanupStrategy = CleanupStrategy.SESSION
     cleanup_source: str = ""
+    attachment_observations: tuple[AttachmentObservation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,10 @@ class ChatOperationData:
 
 class _ChatAccountChanged(RuntimeError):
     """Account binding changed while a conversation call was in progress."""
+
+
+class _AttachmentChanged(RuntimeError):
+    """An observed local file changed before this request could be submitted."""
 
 
 class _ChatIdentityChanged(RuntimeError):
@@ -269,6 +276,13 @@ class ChatService:
         return DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "The conversation account could not be verified.",
                                     verification_status="account_mismatch_or_unbound")
 
+    @staticmethod
+    def _attachment_failure() -> DomainResult[ChatOperationData]:
+        return DomainResult.failure(
+            DomainErrorCode.VERIFICATION_FAILED, "A local attachment no longer matches the validated file; this submission was blocked.",
+            verification_status="input_file_identity_changed",
+        )
+
     async def generate(self, request: ChatRequest) -> DomainResult[ChatOperationData]:
         return await self._generate(request, stream=False)
 
@@ -277,6 +291,8 @@ class ChatService:
 
     async def _generate(self, request: ChatRequest, *, stream: bool) -> DomainResult[ChatOperationData]:
         """Own one-shot submission, observation, retry, and exact cleanup for both surfaces."""
+        if not attachments_match(request.files, request.attachment_observations):
+            return self._attachment_failure()
         initiating_owner = self._dependencies.account_key_provider()
         normalized_model = self._dependencies.normalize_model(request.model)
         effective_model = self._dependencies.resolve_model(normalized_model)
@@ -325,6 +341,8 @@ class ChatService:
 
             async def collect() -> Any:
                 ensure_scope()
+                if not attachments_match(request.files, request.attachment_observations):
+                    raise _AttachmentChanged()
                 if not stream:
                     output = await client.generate_content(**request_kwargs)
                     responses.append(output)
@@ -361,7 +379,7 @@ class ChatService:
                     current = asyncio.current_task()
                     generation_cancelled = current is not None and current.cancelling() > 0
                     raise
-                except (_ChatAccountChanged, _ChatIdentityChanged):
+                except (_ChatAccountChanged, _ChatIdentityChanged, _AttachmentChanged):
                     raise
                 except Exception as error:
                     if chat is not None:
@@ -450,6 +468,8 @@ class ChatService:
                 ))
             except _ChatAccountChanged:
                 return self._account_failure()
+            except _AttachmentChanged:
+                return self._attachment_failure()
             except _ChatIdentityChanged:
                 return DomainResult.failure(DomainErrorCode.UPSTREAM_CHANGED,
                     "Gemini returned inconsistent reply identities; no reply was returned.",
@@ -543,6 +563,8 @@ class ChatService:
             return await self._recover_session_pending(request, state)
         if state.pending_turn is not None:
             return self._session_pending_failure()
+        if not attachments_match(request.files, request.attachment_observations):
+            return self._attachment_failure()
         try:
             original = _ReplyIdentity.observed(state.session)
         except _ChatIdentityChanged:
@@ -565,6 +587,8 @@ class ChatService:
             return self._account_failure()
         if not self._session_owned(state, owner):
             return self._account_failure()
+        if not attachments_match(request.files, request.attachment_observations):
+            return self._attachment_failure()
         policy, failure = self._apply_session_policy(request, state, owner=owner)
         if failure is not None:
             return failure
@@ -616,7 +640,10 @@ class ChatService:
         send = self._dependencies.send_session_message_stream if stream else self._dependencies.send_session_message
         try:
             sent = await self._send_session_request(send, request.session_id, request_kwargs,
-                                                    observe=observe_session, expected_state=state)
+                                                    observe=observe_session, expected_state=state,
+                                                    files=request.files, observations=request.attachment_observations)
+        except _AttachmentChanged:
+            return self._attachment_failure()
         except BaseException as error:
             observe_session(state.session)
             if observer.failed:
@@ -725,10 +752,13 @@ class ChatService:
     async def _send_session_request(
         send: Callable[..., Awaitable[SessionOperationResult]], session_id: str, arguments: dict[str, Any],
         *, observe: Callable[[Any], None], expected_state: SessionData,
+        files: tuple[str, ...] = (), observations: tuple[AttachmentObservation, ...] = (),
     ) -> SessionOperationResult:
         from gemini_web_core.thinking_client import strict_session_recovery_scope
 
         async def send_once() -> SessionOperationResult:
+            if not attachments_match(files, observations):
+                raise _AttachmentChanged()
             # The transport may report identity while acknowledging cancellation.
             with strict_session_recovery_scope(), observe_cleanup_frames(observe), model_policy_scope("query"):
                 return await send(session_id, **arguments)

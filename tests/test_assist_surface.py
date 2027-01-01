@@ -67,15 +67,17 @@ class _FakeAskClient:
 class _FakeUnderstandClient:
     """Capture the understanding request, including uploaded files."""
 
-    def __init__(self, *, response_text="image analysis", observed_backend="gemini-3-flash"):
+    def __init__(self, *, response_text="image analysis", observed_backend="gemini-3-flash", citations=()):
         self._response_text = response_text
         self._observed_backend = observed_backend
+        self._citations = citations
         self.captured_generate_kwargs = None
 
     async def generate_content(self, **kwargs):
         self.captured_generate_kwargs = dict(kwargs)
         return SimpleNamespace(
             text=self._response_text,
+            citations=list(self._citations),
             images=[],
             videos=[],
             media=[],
@@ -955,7 +957,10 @@ def test_gemini_understand_accepts_mixed_typed_inputs_in_one_request(monkeypatch
     design.write_bytes(b"fake image bytes")
     spec = tmp_path / "spec.md"
     spec.write_text("# spec")
-    client = _FakeUnderstandClient(response_text="The [design] matches the [spec], and [docs] and [notes] agree.")
+    client = _FakeUnderstandClient(
+        response_text="The [design] matches the [spec], and [docs] and [notes] agree.",
+        citations=[{"url": "https://example.com/docs", "title": "Synthetic docs"}],
+    )
     captured_schedule = []
     _patch_ask_client_env(monkeypatch, client, captured_schedule=captured_schedule)
 
@@ -1000,6 +1005,7 @@ def test_gemini_understand_accepts_mixed_typed_inputs_in_one_request(monkeypatch
     assert [outcome["kind"] for outcome in data["inputs"]] == ["image", "file", "url", "text"]
     assert data["inputs"][0]["artifact"]["state"] == "local"
     assert data["inputs"][2]["artifact"]["uri"] == "https://example.com/docs"
+    assert data["sources"] == [{"url": "https://example.com/docs", "title": "Synthetic docs", "role": "citation"}]
     assert data["inputs"][3]["artifact"] is None
     assert domain_result["warnings"] == []
     assert domain_result["meta"]["details"] == {

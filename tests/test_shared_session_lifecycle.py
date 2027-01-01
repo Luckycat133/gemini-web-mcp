@@ -11,6 +11,7 @@ import gemini_web_core.client_wrapper as client_wrapper
 import src.skill_server as skill_server
 import src.tools.chat as chat_tools
 from gemini_web_core.session_manager import SessionService
+from src.domain import CleanupObservation, CleanupState
 
 
 class _FakeSession:
@@ -63,13 +64,17 @@ def _patch_adapter_environment(monkeypatch):
         monkeypatch.setattr(module, "cleanup_due_remote_chats", noop_cleanup)
 
     monkeypatch.setattr(client_wrapper, "delete_remote_chat", fake_delete)
-    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        skill_server,
-        "schedule_remote_chat_cleanup_from_response",
-        lambda *args, **kwargs: None,
-    )
-    monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup", lambda *args, **kwargs: None)
+
+    def schedule(cid, *, retain_chat=False, **kwargs):
+        assert kwargs.get("_owner_account")
+        return CleanupObservation(
+            state=CleanupState.RETAINED if retain_chat else CleanupState.PENDING,
+            upstream_chat_id=cid,
+        )
+
+    monkeypatch.setattr(chat_tools, "schedule_remote_chat_cleanup", schedule)
+    monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup_from_response", lambda *args, **kwargs: None)
+    monkeypatch.setattr(skill_server, "schedule_remote_chat_cleanup", schedule)
     return service, client, deleted_cids
 
 

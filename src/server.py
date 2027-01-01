@@ -21,6 +21,7 @@ from gemini_web_core.client_wrapper import (
 )
 from .domain import DomainResult
 from .error_handler import format_error_response, handle_error
+from .services.browser_profiles import normalize_browser_profiles, selection_label
 from .services.doctor import doctor_payload as _doctor_payload, format_doctor_markdown as _format_doctor_markdown
 from .services.manifest import (
     ManifestScope,
@@ -160,7 +161,7 @@ async def gemini_list_browser_cookie_profiles(
 ) -> list[TextContent]:
     """列出本地浏览器 Cookie profile 诊断信息，不返回 Cookie 值。"""
     try:
-        profiles = list_browser_cookie_profiles(browser, validate=validate)
+        profiles = normalize_browser_profiles(browser, list_browser_cookie_profiles(browser, validate=validate))
         if response_format == "json":
             return [TextContent(type="text", text=json.dumps({"profiles": profiles}, ensure_ascii=False, indent=2))]
 
@@ -175,17 +176,21 @@ async def gemini_list_browser_cookie_profiles(
             profile = item.get("profile", "unknown")
             psid = "yes" if item.get("has_psid") else "no"
             psidts = "yes" if item.get("has_psidts") else "no"
-            count = item.get("cookie_count", 0)
-            selected = "yes" if item.get("chrome_selected_profile") else "no"
+            count = item.get("cookie_count")
+            count = count if count is not None else "unknown"
+            selected = selection_label(item)
             selected_dir = item.get("chrome_selected_profile_directory") or "unknown"
             account = item.get("account_status", "unvalidated")
             available = item.get("account_available")
-            scheduled_count = item.get("scheduled_registry_count", "unvalidated")
+            scheduled_count = item.get("scheduled_registry_count")
+            if scheduled_count is None:
+                scheduled_count = "unvalidated"
             available_text = "yes" if available is True else "no" if available is False else "unknown"
+            detail = ", selection_status=ambiguous" if item.get("selection_status") == "ambiguous" else ""
             lines.append(
                 f"- {profile}: psid={psid}, psidts={psidts}, cookies={count}, "
                 f"chrome_selected={selected}, selected_dir={selected_dir}, "
-                f"account={account}, available={available_text}, scheduled_registry_count={scheduled_count}"
+                f"account={account}, available={available_text}, scheduled_registry_count={scheduled_count}{detail}"
             )
         return [TextContent(type="text", text="\n".join(lines))]
     except Exception as e:

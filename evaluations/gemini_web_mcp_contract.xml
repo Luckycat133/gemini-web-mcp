@@ -64,6 +64,18 @@
     <answer>Only when the observed source record is associated with a text snippet whose offsets exactly match both the selected candidate frame and final answer using Unicode code points or UTF-16 units; otherwise it remains retrieved_only.</answer>
   </qa_pair>
   <qa_pair>
+    <question>Does the browser profile selected flag identify the current authenticated Gemini account, and how should ambiguous profile diagnostics be handled?</question>
+    <answer>No. MCP normalizes the core selected flag to the existing chrome_selected_profile and chrome_selected_profile_directory fields only when consistent. Multiple, conflicting, auto-only or incompletely validated candidates require explicit named-profile confirmation, not an automatic account switch.</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Does a remote URI input referenced in a completed Gemini analysis prove that the remote content was accessed?</question>
+    <answer>No. Without matching structured source evidence for the exact URI the input remains accepted with input_remote_access_unverified; even matching source evidence is not independent proof of retrieval or correct decoding.</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What should happen if a local attachment changes after input validation or a prior stream citation belongs to rewritten answer text?</question>
+    <answer>Block submission of the changed file or report failed/partial input verification if a reply already arrived, without replaying an accepted turn. An early citation that no longer supports the returned text remains retrieved_only and must be visibly labeled as support unverified.</answer>
+  </qa_pair>
+  <qa_pair>
     <question>How should an agent start and recover a long media or Deep Research task by default?</question>
     <answer>Start it in the background, preserve the returned operation_id, and use status and result with that same handle; music and research default to standard thinking, explicit choices remain intact, and research recovery preserves its original level. Set background=false only on compatibility tools that expose a waiting path.</answer>
   </qa_pair>

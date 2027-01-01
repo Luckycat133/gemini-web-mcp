@@ -2860,6 +2860,7 @@ def test_media_tool_reports_empty_media_response(monkeypatch):
 
 def test_media_tool_saves_generated_music_files(monkeypatch, tmp_path):
     import src.tools.media as media_tools
+    from pathlib import Path
 
     class FakeMedia:
         title = "theme"
@@ -2867,10 +2868,12 @@ def test_media_tool_saves_generated_music_files(monkeypatch, tmp_path):
         url = ""
 
         async def save(self, **kwargs):
-            assert kwargs["path"] == str(tmp_path)
+            stage = Path(kwargs["path"])
+            assert stage.parent.parent == tmp_path and stage.parent.name.startswith(".gemini-media-")
+            assert stage.name.startswith("stream-")
             assert kwargs["filename"] == "theme.mp3"
             assert kwargs["download_type"] == "audio"
-            output = tmp_path / "theme.mp3"
+            output = stage / "theme.mp3"
             output.write_bytes(b"\xff\xfb\x90\x64" + b"\0" * 16)
             return {"audio": str(output)}
 
@@ -2910,6 +2913,8 @@ def test_media_tool_saves_generated_music_files(monkeypatch, tmp_path):
         assert "91.25s" in text
 
     asyncio.run(run())
+    assert (tmp_path / "theme.mp3").read_bytes() == b"\xff\xfb\x90\x64" + b"\0" * 16
+    assert not list(tmp_path.glob(".gemini-media-*"))
 
 
 def test_media_tool_recovers_music_urls_from_raw_chat_card():
@@ -3125,8 +3130,7 @@ def test_cookie_manager_includes_chrome_auto_candidate(monkeypatch, tmp_path):
     (chrome_root / "Profile 1").mkdir()
     (chrome_root / "Profile 1/Cookies").write_text("")
 
-    monkeypatch.setattr(cookie_manager.sys, "platform", "darwin")
-    monkeypatch.setattr(cookie_manager.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cookie_manager.CookieManager, "_chrome_base_path", staticmethod(lambda: chrome_root))
 
     candidates = cookie_manager.CookieManager._browser_cookie_candidates(
         FakeBrowserCookie3,
@@ -3140,6 +3144,7 @@ def test_cookie_manager_includes_chrome_auto_candidate(monkeypatch, tmp_path):
 
 def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, tmp_path):
     import gemini_web_core.cookie_manager as cookie_manager
+    from src.services.browser_profiles import normalize_browser_profiles
 
     class FakeCookie:
         def __init__(self, name, value, domain=".google.com"):
@@ -3169,10 +3174,11 @@ def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, t
     (chrome_root / "Local State").write_text(json.dumps({"profile": {"last_used": "Default"}}))
 
     monkeypatch.setitem(sys.modules, "browser_cookie3", FakeBrowserCookie3)
-    monkeypatch.setattr(cookie_manager.sys, "platform", "darwin")
-    monkeypatch.setattr(cookie_manager.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cookie_manager.CookieManager, "_chrome_base_path", staticmethod(lambda: chrome_root))
 
-    profiles = cookie_manager.CookieManager.list_browser_cookie_profiles("chrome", validate=False)
+    raw_profiles = cookie_manager.CookieManager.list_browser_cookie_profiles("chrome", validate=False)
+    assert raw_profiles[0]["selected"] is True
+    profiles = normalize_browser_profiles("chrome", raw_profiles)
 
     assert [item["profile"] for item in profiles] == ["Default", "auto", "Profile 1"]
     assert profiles[1]["has_psid"] is True
@@ -3190,11 +3196,16 @@ def test_cookie_manager_lists_and_selects_explicit_chrome_profile(monkeypatch, t
 
 
 def test_client_wrapper_ignores_stale_local_proxy(monkeypatch):
+    from unittest.mock import Mock
     import gemini_web_core.client_wrapper as client_wrapper
+    from gemini_web_core import client_manager, client_manager_health
 
     monkeypatch.setenv("GEMINI_PROXY", "http://127.0.0.1:1")
-
+    monkeypatch.setattr(client_manager, "_PROXY_PROBE_CACHE", {})
+    refused = Mock(side_effect=ConnectionRefusedError("synthetic stale local proxy"))
+    monkeypatch.setattr(client_manager_health.socket, "create_connection", refused)
     assert client_wrapper.get_configured_proxy() is None
+    refused.assert_called_once_with(("127.0.0.1", 1), timeout=0.25)
 
 
 def test_remote_chat_cleanup_deletes_expired_chat(monkeypatch):

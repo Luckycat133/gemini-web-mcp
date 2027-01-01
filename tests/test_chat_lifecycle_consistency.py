@@ -557,3 +557,46 @@ def test_mutable_sdk_output_cannot_erase_exact_observed_cleanup_cid():
     assert result.ok and result.data.remote_chat_id == CID
     assert result.data.lifecycle.cleanup.state is CleanupState.COMPLETED
     assert result.data.stream_text == "actual answer"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_session_revalidates_attachment_after_preparation_without_consuming_turn(tmp_path, stream):
+    from src.services.attachment_observation import AttachmentObservation
+
+    path = tmp_path / "fixture.txt"
+    path.write_text("original synthetic")
+    observation = AttachmentObservation.observe(str(path))
+    state = session_state()
+    send = AsyncMock()
+
+    async def initialize():
+        path.unlink()
+        path.write_text("replacement synthetic")
+
+    service = build(state=state, init=initialize, send=send)
+    method = service.send_session_stream if stream else service.send_session
+    result = asyncio.run(method(SessionMessageRequest(
+        session_id=SID, message="Inspect.", files=(str(path),), attachment_observations=(observation,),
+        prepare_client=True,
+    )))
+    assert not result.ok and result.error.code == DomainErrorCode.VERIFICATION_FAILED
+    assert state.pending_turn is None
+    assert state.session.metadata == [CID, "r_previous", "rc_previous"]
+    send.assert_not_awaited()
+
+
+def test_session_attachment_observation_cannot_substitute_another_path(tmp_path):
+    from src.services.attachment_observation import AttachmentObservation
+
+    original, other = tmp_path / "validated.txt", tmp_path / "other.txt"
+    original.write_text("synthetic original")
+    other.write_text("synthetic other")
+    state = session_state()
+    send = AsyncMock()
+    service = build(state=state, send=send)
+    result = asyncio.run(service.send_session(SessionMessageRequest(
+        session_id=SID, message="Inspect.", files=(str(other),),
+        attachment_observations=(AttachmentObservation.observe(str(original)),),
+    )))
+    assert not result.ok and result.error.code == DomainErrorCode.VERIFICATION_FAILED
+    send.assert_not_awaited()

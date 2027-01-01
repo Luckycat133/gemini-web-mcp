@@ -7,10 +7,8 @@ keeping a second copy of request construction, parsing, or persistence.
 """
 
 import logging
-import re
-from pathlib import Path
+from dataclasses import replace
 from typing import Annotated, Any, Literal, Optional
-from urllib.parse import urlsplit
 
 from pydantic import Field
 
@@ -44,8 +42,13 @@ from gemini_web_core.client_wrapper import (
 )
 from gemini_web_core.constants import normalize_model_alias, resolve_model_name
 from gemini_web_core.infrastructure.account_identity import current_account_key
-from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState, result_from_exception
-from ..services.search import response_evidence
+from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperationData, OperationState, result_from_exception
+from ..services.attachment_observation import AttachmentObservation, attachments_match
+from ..services.search import ObservedSource, invalid_reply_result, reply_shape_valid, response_evidence, source_warnings
+from ..services.understanding import (
+    UnderstandingOutcome, input_id_label, normalize_understand_inputs as _normalize_understand_inputs,
+    prepare_understand_inputs,
+)
 from ..services import (
     DEFAULT_MAX_RESULTS,
     MAX_UNDERSTAND_INPUTS,
@@ -64,7 +67,6 @@ from ..services import (
     StartSessionRequest,
     UnderstandImageRequest,
     UnderstandInput,
-    UnderstandInputKind,
     UnderstandOperationData,
     UnderstandRequest,
     UnderstandService,
@@ -93,13 +95,14 @@ no history, Cookie, Scheduled, Gem, Prompt, or cleanup tools.
 ## Tools
 - **gemini_ask**: ask naturally, including requests to use an available app such as Google Maps
 - **gemini_search**: grounded web search with observed source evidence;
-  grounding_state is grounded only when source URLs were observed
+  grounding_state is grounded only when observed source evidence supports the selected answer
 - **gemini_understand_image**: understand one image from a local path or
   image URI, with the input image keeping a stable artifact identity
 - **gemini_understand**: typed mixed-input understanding over text, image
   path/URI, file path/URI, and URL inputs (max 16); each input keeps its id
   and a per-input outcome (accepted, analyzed, skipped, or failed), where
-  analyzed means the completed analysis acknowledged that input
+  analyzed means completed analysis acknowledged the input; remote locators also
+  require matching observed source evidence, not merely a reference in prose
 - **gemini_research**: start one Deep Research run asynchronously and return
   an opaque operation handle with the upstream operation/chat IDs preserved;
   unfinished work gets a finite cleanup grace period; report retrieval cleans
@@ -182,14 +185,22 @@ def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
     return message
 
 
-# Gemini appends these interactive suggestion cards after the visible reply.
-_TRAILING_FOLLOW_UPS = re.compile(r'(?:\s*<FollowUp label="[^"]*" query="[^"]*"\s*/>)+\s*$')
+def _source_footer(sources: tuple[ObservedSource, ...], answer: str) -> str:
+    """Keep retrieved-only links visibly distinct, including links in prose."""
+    lines = [
+        f"- {source.url}" + (" [retrieved; support unverified]" if source.role == "retrieved_only" else "")
+        for source in sources
+        if source.role == "retrieved_only" or source.url not in answer
+    ]
+    return "\n\nSources:\n" + "\n".join(lines) if lines else ""
 
 
 def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
     show_session_id: bool = False, compact: bool = False,
 ) -> list[TextContent]:
+    if result.ok and result.data is not None and not reply_shape_valid(result.data.response):
+        result = invalid_reply_result(result)
     if not result.ok:
         if session_id is None:
             return domain_text(result, domain_failure_text(result), use_result_data=True)
@@ -200,34 +211,34 @@ def _render_ask_response(
         if show_session_id:
             text += f"\nSession handle: {session_id}"
         return domain_text(result, text, data=data)
-    assert result.data is not None
-    evidence = response_evidence(result.data.responses, result.data.response,
-                                 stream_text=result.data.stream_text, observed_at=result.meta.observed_at)
-    final_text = getattr(result.data.response, "text", "")
-    display_text = final_text if isinstance(final_text, str) and final_text else result.data.stream_text
+    chat_data = result.data
+    assert chat_data is not None
+    evidence = response_evidence(chat_data.responses, chat_data.response,
+                                 stream_text=chat_data.stream_text, observed_at=result.meta.observed_at,
+                                 strip_followups=compact)
+    display_text = evidence.answer
     data = {
-        "requested_model": result.data.requested_model,
-        "effective_model": result.data.effective_model,
-        "observed_backend": observed_backend_from_response(result.data.response),
-        "lifecycle": result.data.lifecycle,
+        "requested_model": chat_data.requested_model,
+        "effective_model": chat_data.effective_model,
+        "observed_backend": observed_backend_from_response(chat_data.response),
+        "lifecycle": chat_data.lifecycle,
         "grounding_state": evidence.grounding_state,
         "sources": evidence.sources,
         "observed_source_count": evidence.observed_source_count,
         "observed_at": evidence.observed_at,
-        "model_selection": result.data.model_selection,
+        "model_selection": chat_data.model_selection,
     }
     if session_id is not None:
         data["session_id"] = session_id
     if not compact:
         data["answer"] = evidence.answer
-    if compact:
-        display_text = _TRAILING_FOLLOW_UPS.sub("", display_text).rstrip()
-        missing_sources = [source.url for source in evidence.sources if source.url not in display_text]
-        if missing_sources:
-            display_text += "\n\nSources:\n" + "\n".join(f"- {url}" for url in missing_sources)
+    display_text += _source_footer(evidence.sources, display_text)
+    if any(warning.code == "input_local_changed" for warning in result.warnings):
+        display_text += "\n\nLocal attachment changed; the reply may not describe the current file."
+    result = replace(result, warnings=(*result.warnings, *source_warnings(evidence.sources)))
     content = parse_response(
-        result.data.response, model, text_override=display_text,
-        show_remote_chat_id=not compact or result.data.lifecycle.retain_chat,
+        chat_data.response, model, text_override=display_text,
+        show_remote_chat_id=not compact or chat_data.lifecycle.retain_chat,
     )
     if show_session_id:
         handle = f"Session handle: {session_id}"
@@ -363,12 +374,20 @@ def _render_understand_result(data: UnderstandOperationData) -> list[TextContent
     sections: list[str] = []
     analysis = data.analysis.strip()
     sections.append(analysis or "No analysis was returned for this request.")
+    if footer := _source_footer(data.sources, analysis):
+        sections.append(footer.lstrip())
     if data.inputs:
         lines = ["Inputs:"]
         for outcome in data.inputs:
-            line = f"- [{outcome.id or '(missing id)'}] {outcome.kind}: {outcome.outcome.value}"
+            line = f"- [{input_id_label(outcome.id)}] {outcome.kind}: {outcome.outcome.value}"
             if outcome.detail:
                 line += f" ({outcome.detail})"
+            if (outcome.outcome == UnderstandingOutcome.ACCEPTED and outcome.artifact is not None
+                    and outcome.artifact.uri and not any(
+                        source.url == outcome.artifact.uri and source.role in {"citation", "source_attribution"}
+                        for source in data.sources
+                    )):
+                line += " [remote access unverified]"
             lines.append(line)
         sections.append("\n".join(lines))
     return [TextContent(type="text", text="\n\n".join(sections))]
@@ -423,7 +442,8 @@ async def gemini_understand(
     Give each input an id and kind. Text uses text, image/file uses path or
     HTTP(S) uri, and url uses url. Outcomes are accepted, analyzed, skipped
     or failed. Analyzed requires a completed answer for that sole input or
-    a reference to its [id] in a multi-input answer.
+    a reference to its [id] in a multi-input answer; remote inputs additionally
+    require matching observed source evidence.
     """
     result = await _understand_service.understand(
         UnderstandRequest(
@@ -553,6 +573,7 @@ async def _ask_session(
     retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
     gem_id: str | None = None, learning_mode: str | None = None,
     files: tuple[str, ...] = (), compact: bool = False,
+    attachment_observations: tuple[AttachmentObservation, ...] = (),
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -569,7 +590,7 @@ async def _ask_session(
     try:
         result = await _chat_service.send_session_stream(SessionMessageRequest(
             session_id=session_id, message=message, recover_only=recover_only,
-            files=files,
+            files=files, attachment_observations=attachment_observations,
             learning_mode=learning_mode if created else None,
             retain_chat=None if created else retain_chat,
             delete_after_seconds=None if created else delete_after_seconds,
@@ -579,6 +600,11 @@ async def _ask_session(
         # The first call already allocated a handle. Preserve it for the
         # caller even if sending fails after creating the session.
         result = result_from_exception(error, logger=logger, operation="gemini_ask")
+    if result.ok and not attachments_match(files, attachment_observations):
+        result = replace(result, warnings=(*result.warnings, DomainWarning(
+            code="input_local_changed", message="A local attachment changed; the reply may not describe the current file.",
+        )), meta=replace(result.meta, operation_state=OperationState.PARTIAL,
+                        verification_status="input_file_identity_changed"))
     display_model = result.data.requested_model if result.data is not None else model
     return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created, compact=compact)
 
@@ -707,32 +733,6 @@ async def _handle_research_report_action(
 
 _LEAN_MODEL = Literal["helium", "neon", "carbon", "auto"]
 _LEAN_THINKING = Literal["low", "medium", "high"]
-_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".avif", ".svg"})
-
-
-def _normalize_understand_inputs(items: list[str | UnderstandInput]) -> tuple[UnderstandInput, ...]:
-    normalized: list[UnderstandInput] = []
-    for idx, item in enumerate(items, 1):
-        if isinstance(item, UnderstandInput):
-            normalized.append(item)
-            continue
-        raw = item.strip()
-        input_id = f"input_{idx}"
-        if raw.startswith(("http://", "https://")):
-            suffix = Path(urlsplit(raw).path).suffix.lower()
-            kind = UnderstandInputKind.IMAGE if suffix in _IMAGE_EXTS else UnderstandInputKind.URL
-            normalized.append(UnderstandInput(id=input_id, kind=kind, url=raw))
-        elif raw:
-            suffix = Path(raw).suffix.lower()
-            if suffix in _IMAGE_EXTS:
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.IMAGE, path=raw))
-            elif "/" in raw or "\\" in raw or raw.startswith(("~", ".")) or Path(raw).expanduser().exists():
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.FILE, path=raw))
-            else:
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=raw))
-        else:
-            normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=""))
-    return tuple(normalized)
 
 
 def register_lean_assist_tools(server: MCPServer) -> None:
@@ -791,27 +791,19 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             return None
 
         if in_session:
-            from ..tools.utils import MAX_IMAGE_ATTACHMENT_BYTES, validate_local_file_path
-
             session_message = prompt
-            session_files: list[str] = []
+            session_files: tuple[str, ...] = ()
+            observations: tuple[AttachmentObservation, ...] = ()
             if cleaned_inputs:
-                normalized = _normalize_understand_inputs(cleaned_inputs)
-                extra_text: list[str] = []
-                for item in normalized:
-                    if item.kind == UnderstandInputKind.URL:
-                        return _reject_ask("URL inputs require single-turn ask-gemini; omit start_session and session_id.")
-                    if item.kind in {UnderstandInputKind.IMAGE, UnderstandInputKind.FILE}:
-                        if not item.path:
-                            return _reject_ask(f"Input {item.id} requires a local file path in multi-turn sessions.")
-                        valid, resolved_or_err = validate_local_file_path(item.path, max_bytes=MAX_IMAGE_ATTACHMENT_BYTES)
-                        if not valid:
-                            return _reject_ask(resolved_or_err)
-                        session_files.append(resolved_or_err)
-                    elif item.text:
-                        extra_text.append(f"[{item.id}] {item.text}")
-                if extra_text:
-                    session_message = f"{prompt.rstrip()}\n\n" + "\n".join(extra_text)
+                prepared = prepare_understand_inputs(
+                    _normalize_understand_inputs(cleaned_inputs), requested_model=resolved_model, local_session=True,
+                )
+                for outcome in prepared.outcomes:
+                    if outcome.outcome is UnderstandingOutcome.SKIPPED:
+                        return _reject_ask(f"Input [{input_id_label(outcome.id)}] was rejected: {outcome.detail}")
+                session_message = prepared.message(prompt)
+                session_files = prepared.files
+                observations = prepared.observations
             response = await _ask_session(
                 session_message,
                 session_id=session_id,
@@ -820,7 +812,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 retain_chat=retain_chat,
                 delete_after_seconds=None,
                 recover_only=False,
-                files=tuple(session_files), compact=True,
+                files=session_files, compact=True, attachment_observations=observations,
             )
             completion_failure = await complete()
             return completion_failure if completion_failure is not None else response

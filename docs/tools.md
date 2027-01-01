@@ -931,8 +931,8 @@ macOS Keychain 读取由 `GEMINI_BROWSER_COOKIE_TIMEOUT_SECONDS` 限制，默认
 
 当定时任务 create 返回 ID 但 list 的 registry 为空时，先调用这个工具，检查
 `chrome_selected_profile`、`chrome_selected_profile_directory`、`scheduled_registry_count`
-和 `account_available`，再用
-`gemini_get_cookie_from_browser(profile="...")` 刷新当前运行时 Cookie。
+和 `account_available`。新旧核心版本的选中标记会归一化为原有字段；选中浏览器 profile 不等于确认了 Gemini 账号。若出现多个可用候选、`auto` 聚合候选、选择冲突或验证未完成，应先由用户确认具体 profile，再显式用
+`gemini_get_cookie_from_browser(profile="...")` 刷新当前运行时 Cookie。诊断工具不会自动切换账号。
 
 ### gemini_get_cookie_from_browser
 

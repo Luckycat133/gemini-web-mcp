@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -9,6 +10,7 @@ from typing import Any, Callable, Literal
 
 from gemini_web_core.client_wrapper import get_cookie_status, list_browser_cookie_profiles
 from .manifest import _current_enabled_manifest_groups, tool_manifest_payload
+from .browser_profiles import normalize_browser_profiles, profile_candidates, recommendation_issue, selection_label
 
 
 DoctorStatus = Literal["ok", "warn", "error", "skip"]
@@ -84,22 +86,7 @@ def _cookie_check(cookie_status: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sanitize_profiles(browser: str, raw_profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "browser": item.get("browser", browser),
-            "profile": item.get("profile"),
-            "has_psid": item.get("has_psid"),
-            "has_psidts": item.get("has_psidts"),
-            "cookie_count": item.get("cookie_count"),
-            "chrome_selected_profile": item.get("chrome_selected_profile"),
-            "chrome_selected_profile_directory": item.get("chrome_selected_profile_directory"),
-            "account_available": item.get("account_available"),
-            "scheduled_registry_count": item.get("scheduled_registry_count"),
-            "error": item.get("error"),
-            "error_code": item.get("error_code"),
-        }
-        for item in raw_profiles
-    ]
+    return normalize_browser_profiles(browser, raw_profiles)
 
 
 def _collect_profiles(
@@ -116,23 +103,29 @@ def _collect_profiles(
     return _sanitize_profiles(browser, raw_profiles)
 
 
-def select_recommended_profile(browser_profiles: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    profiles_with_psid = [item for item in browser_profiles if item.get("has_psid")]
-    selected_profile = next((item for item in browser_profiles if item.get("chrome_selected_profile")), None)
-    recommended_profile = next(
-        (item for item in profiles_with_psid if item.get("account_available") is True),
-        profiles_with_psid[0] if profiles_with_psid else None,
-    )
-    return selected_profile, recommended_profile
+def select_recommended_profile(browser_profiles: list[dict[str, Any]], *, validate_browser: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    # This helper accepts either core DTO generation as well as already
+    # projected rows. A profile label is not a Gemini account identity.
+    observed_browser = next((item.get("browser") for item in browser_profiles
+                             if isinstance(item, dict) and isinstance(item.get("browser"), str)), "chrome")
+    browser = observed_browser if isinstance(observed_browser, str) else "chrome"
+    profiles = normalize_browser_profiles(browser, browser_profiles)
+    selected = [item for item in profiles if item.get("chrome_selected_profile") is True]
+    candidates = profile_candidates(profiles)
+    recommended = candidates[0] if recommendation_issue(profiles, require_validated=validate_browser) is None and len(candidates) == 1 else None
+    return selected[0] if len(selected) == 1 else None, recommended
 
 
 def _browser_profile_check(browser: str, validate_browser: bool, browser_profiles: list[dict[str, Any]]) -> dict[str, Any]:
     profile_errors = [item for item in browser_profiles if item.get("error")]
-    profiles_with_psid = [item for item in browser_profiles if item.get("has_psid")]
-    selected_profile, recommended_profile = select_recommended_profile(browser_profiles)
+    profiles_with_psid = [item for item in browser_profiles if item.get("has_psid") is True]
+    selected_profile, recommended_profile = select_recommended_profile(browser_profiles, validate_browser=validate_browser)
 
     if not browser:
         return doctor_check("browser_profiles", "skip", "Browser profile diagnostics were disabled")
+    if any(item.get("selection_status") == "ambiguous" for item in browser_profiles):
+        return doctor_check("browser_profile_alignment", "warn",
+                            "Browser profile identity or selection is ambiguous.", validate_browser=validate_browser)
     if profile_errors and not profiles_with_psid:
         return doctor_check(
             "browser_profiles",
@@ -147,7 +140,15 @@ def _browser_profile_check(browser: str, validate_browser: bool, browser_profile
             f"No {browser} profile has a Gemini PSID",
             profiles=browser_profiles,
         )
-    if selected_profile and not selected_profile.get("has_psid"):
+    if issue := recommendation_issue(browser_profiles, require_validated=validate_browser):
+        return doctor_check("browser_profile_alignment", "warn", issue,
+                            selected_profile=selected_profile.get("profile") if selected_profile else None,
+                            validate_browser=validate_browser)
+    if browser == "chrome" and selected_profile is None:
+        return doctor_check("browser_profile_alignment", "warn", "Chrome selected profile was not observed.",
+                            recommended_profile=recommended_profile.get("profile") if recommended_profile else None,
+                            validate_browser=validate_browser)
+    if selected_profile and selected_profile.get("has_psid") is not True:
         return doctor_check(
             "browser_profile_alignment",
             "warn",
@@ -157,6 +158,13 @@ def _browser_profile_check(browser: str, validate_browser: bool, browser_profile
             recommended_profile=recommended_profile.get("profile") if recommended_profile else None,
             validate_browser=validate_browser,
         )
+    if selected_profile and (selected_profile.get("account_available") is False
+                             or selected_profile.get("validation_error") or selected_profile.get("error_code")):
+        return doctor_check("browser_profile_alignment", "warn",
+                            "Chrome selected profile did not validate as an available Gemini account.",
+                            selected_profile=selected_profile.get("profile"),
+                            recommended_profile=recommended_profile.get("profile") if recommended_profile else None,
+                            validate_browser=validate_browser)
     return doctor_check(
         "browser_profile_alignment",
         "ok",
@@ -193,13 +201,17 @@ def _recommendations(browser: str, validate_browser: bool, profile_state: dict[s
     ffprobe_path = profile_state["ffprobe_path"]
 
     recommendations: list[str] = []
-    if recommended_profile and selected_profile and not selected_profile.get("has_psid"):
+    profile_argument = json.dumps(recommended_profile.get("profile"), ensure_ascii=False) if recommended_profile else None
+    browser_argument = json.dumps(browser, ensure_ascii=False)
+    if profile_state.get("recommendation_issue") and browser and profile_state.get("browser_profiles"):
+        recommendations.append("Confirm the intended account and choose an explicit named browser profile; no profile was selected automatically.")
+    elif recommended_profile and selected_profile and selected_profile.get("has_psid") is not True:
         recommendations.append(
-            f'Use gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}") before live account checks.'
+            f'After confirming the intended account, use gemini_get_cookie_from_browser(browser={browser_argument}, profile={profile_argument}) before live account checks.'
         )
     elif not has_cookie and recommended_profile:
         recommendations.append(
-            f'Load cookies with gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}").'
+            f'After confirming the intended account, load cookies with gemini_get_cookie_from_browser(browser={browser_argument}, profile={profile_argument}).'
         )
     if validate_browser is False:
         recommendations.append(
@@ -230,12 +242,14 @@ def doctor_payload(
     ffprobe_path = shutil.which("ffprobe")
     checks.extend(_environment_checks(ffprobe_path))
 
-    selected_profile, recommended_profile = select_recommended_profile(browser_profiles)
+    selected_profile, recommended_profile = select_recommended_profile(browser_profiles, validate_browser=validate_browser)
     profile_state = {
         "has_cookie": has_cookie,
         "selected_profile": selected_profile,
         "recommended_profile": recommended_profile,
         "ffprobe_path": ffprobe_path,
+        "browser_profiles": browser_profiles,
+        "recommendation_issue": recommendation_issue(browser_profiles, require_validated=validate_browser),
     }
 
     return {
@@ -271,7 +285,7 @@ def format_doctor_markdown(payload: dict[str, Any]) -> str:
                 error_code = f" [{item['error_code']}]" if item.get("error_code") else ""
                 lines.append(f"- {item.get('profile') or item.get('browser')}: error={item['error']}{error_code}")
                 continue
-            selected = "yes" if item.get("chrome_selected_profile") else "no"
+            selected = selection_label(item)
             account = item.get("account_available")
             account_text = "yes" if account is True else "no" if account is False else "unvalidated"
             lines.append(

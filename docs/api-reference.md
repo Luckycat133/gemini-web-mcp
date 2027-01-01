@@ -274,6 +274,17 @@ history, Cookie, Scheduled, Gem, Prompt, manifest, or cleanup tools:
 | `gemini_understand` | Typed mixed-input understanding over text, image, file, and URL inputs (max 16), with per-input outcomes |
 | `gemini_research` | Start one Deep Research run asynchronously and return a preserved operation handle with upstream IDs |
 
+Typed mixed inputs use exactly one kind-appropriate payload: text, a local
+path, or an absolute credential-free HTTP(S) URI. Keep input IDs unique.
+Session inputs accept only validated local attachments and inline text; an
+invalid input rejects the new turn. For URI-only analysis, a completed answer
+or an `[id]` reference alone is not proof of remote access: without matching
+observed source evidence the input remains `accepted` with
+`input_remote_access_unverified`. Source roles distinguish citations and
+verified attribution from `retrieved_only` links that do not support the
+selected answer. Local file identity changes block submission or leave
+explicit failed/partial input evidence after a reply.
+
 `gemini_search` and `gemini_understand` return information to the calling
 agent, not Artifacts. A completed Deep Research report stays in the retained
 Gemini chat and is recovered through the preserved upstream identifiers. Start

@@ -17,6 +17,16 @@ from src.services import ChatOperationData, background
 from src.surfaces import assist, function
 from src.tools import operations, task_generation
 
+@pytest.fixture(autouse=True)
+def isolated_wire_lifespan(monkeypatch):
+    """Protocol tests must not probe a live gateway or run unrelated maintenance."""
+    from gemini_web_core import client_wrapper
+
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_maintenance_hooks", [])
+    monkeypatch.setattr(client_wrapper, "_shutdown_hooks", [])
+
+
 HANDLE = "op_" + "a" * 32
 CASES = {
     "ask-gemini": ({"prompt": "synthetic"}, {"prompt": "synthetic", "inputs": ["input"] * 17}),

@@ -32,7 +32,9 @@ from src.domain import CleanupObservation, CleanupState
 def synthetic_cleanup_seams(monkeypatch):
     monkeypatch.setattr(file_tools, 'current_account_key', lambda: 'test-account')
     monkeypatch.setattr(file_tools, 'schedule_remote_chat_cleanup',
-                        lambda cid, **_kwargs: CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid))
+                        lambda cid, **kwargs: CleanupObservation(
+                            state=CleanupState.RETAINED if kwargs.get("retain_chat") else CleanupState.PENDING,
+                            upstream_chat_id=cid))
 
 
 # ---------------------------------------------------------------------------
@@ -84,14 +86,20 @@ def _patch_file_client_env(monkeypatch, client, *, captured_schedule=None,
             captured_cleanup.append(client_arg)
     monkeypatch.setattr(file_tools, "cleanup_due_remote_chats", fake_cleanup)
 
-    async def fake_schedule(response, *, retain_chat, delete_after_seconds, source):
+    async def fake_schedule(response, *, retain_chat, delete_after_seconds, source, client, expected_account):
         if captured_schedule is not None:
             captured_schedule.append({
                 "response": response,
                 "retain_chat": retain_chat,
                 "delete_after_seconds": delete_after_seconds,
-                "source": source,
+                "source": source, "client": client, "expected_account": expected_account,
             })
+        cid = file_tools.response_chat_id(response)
+        assert expected_account and client is not None
+        return CleanupObservation(
+            state=(CleanupState.RETAINED if retain_chat else CleanupState.PENDING) if cid else CleanupState.NOT_APPLICABLE,
+            upstream_chat_id=cid,
+        )
     monkeypatch.setattr(file_tools, "finalize_remote_chat_cleanup_from_response", fake_schedule)
 
 
@@ -112,7 +120,7 @@ def test_file_response_interruption_persists_cleanup(monkeypatch, tmp_path, tool
     monkeypatch.setattr(file_tools, "_response_result_text", lambda _response: (_ for _ in ()).throw(failure()))
     def schedule(cid, **kwargs):
         scheduled.append((cid, kwargs))
-        return CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid)
+        return CleanupObservation(state=CleanupState.RETAINED if kwargs.get("retain_chat") else CleanupState.PENDING, upstream_chat_id=cid)
     monkeypatch.setattr(file_tools, "schedule_remote_chat_cleanup", schedule)
     mcp = _make_mcp()
     args = {"file_path": str(source)} if tool == "gemini_upload_file" else {"url": "https://example.com"}
@@ -717,7 +725,7 @@ def test_early_identity_remains_bound_to_request_account_after_switch(monkeypatc
     monkeypatch.setattr(file_tools, 'current_account_key', lambda: account[0])
     def schedule(cid, **kwargs):
         records.append((cid, kwargs))
-        return CleanupObservation(state=CleanupState.PENDING, upstream_chat_id=cid)
+        return CleanupObservation(state=CleanupState.RETAINED if kwargs.get("retain_chat") else CleanupState.PENDING, upstream_chat_id=cid)
     monkeypatch.setattr(file_tools, 'schedule_remote_chat_cleanup', schedule)
     finalizer = AsyncMock()
     monkeypatch.setattr(file_tools, 'finalize_remote_chat_cleanup_from_response', finalizer)
@@ -746,3 +754,197 @@ def test_early_cleanup_registration_failure_is_reported(monkeypatch):
     assert not domain['ok']
     assert any(w['code'] == 'cleanup_registration_unverified' for w in domain['warnings'])
     assert domain['meta']['details']['cleanup_registration_failed_chat_ids'] == ['c_unregistered']
+
+
+@pytest.mark.parametrize("tool", ["gemini_upload_file", "gemini_analyze_url"])
+@pytest.mark.parametrize("switch_at", ["initialize", "provider", "cleanup"])
+def test_file_analysis_binds_original_owner_before_submission(monkeypatch, tmp_path, tool, switch_at):
+    target = tmp_path / "input.txt"
+    target.write_text("synthetic")
+    account = ["account-a"]
+    client = _FakeFileClient(response_text="foreign answer")
+    monkeypatch.setattr(file_tools, "current_account_key", lambda: account[0])
+
+    async def initialize():
+        if switch_at == "initialize":
+            account[0] = "account-b"
+
+    def provider():
+        if switch_at == "provider":
+            account[0] = "account-b"
+        return client
+
+    async def cleanup(_client):
+        if switch_at == "cleanup":
+            account[0] = "account-b"
+
+    monkeypatch.setattr(file_tools, "initialize_client", initialize)
+    monkeypatch.setattr(file_tools, "get_gemini_client", provider)
+    monkeypatch.setattr(file_tools, "cleanup_due_remote_chats", cleanup)
+    finalizer = AsyncMock()
+    monkeypatch.setattr(file_tools, "finalize_remote_chat_cleanup_from_response", finalizer)
+    args = {"file_path": str(target)} if tool == "gemini_upload_file" else {"url": "https://example.invalid/"}
+    result = asyncio.run(_call_tool(_make_mcp(), tool, **args))
+    domain = result[0].meta["domain_result"]
+    assert not domain["ok"] and domain["error"]["code"] == "AUTH_REQUIRED"
+    assert client.captured_args is None
+    assert "foreign answer" not in str(domain)
+    finalizer.assert_not_awaited()
+
+
+def test_file_analysis_uses_fresh_client_after_initialization(monkeypatch):
+    stale = _FakeFileClient(response_text="stale")
+    fresh = _FakeFileClient(response_text="fresh")
+    current = [stale]
+    monkeypatch.setattr(file_tools, "get_gemini_client", lambda: current[0])
+
+    async def initialize():
+        current[0] = fresh
+
+    monkeypatch.setattr(file_tools, "initialize_client", initialize)
+    monkeypatch.setattr(file_tools, "cleanup_due_remote_chats", AsyncMock())
+    finalize = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_file1"))
+    monkeypatch.setattr(file_tools, "finalize_remote_chat_cleanup_from_response", finalize)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_analyze_url", url="https://example.invalid/"))
+    assert result[0].meta["domain_result"]["ok"]
+    assert fresh.captured_args is not None and stale.captured_args is None
+    assert finalize.await_args.kwargs["client"] is fresh
+    assert finalize.await_args.kwargs["expected_account"] == "test-account"
+
+
+@pytest.mark.parametrize("tool", ["gemini_upload_file", "gemini_analyze_url"])
+def test_file_empty_answer_does_not_treat_input_locator_as_completion(monkeypatch, tmp_path, tool):
+    target = tmp_path / "input.txt"
+    target.write_text("synthetic")
+    _patch_file_client_env(monkeypatch, _FakeFileClient(response_text=" "))
+    args = {"file_path": str(target)} if tool == "gemini_upload_file" else {"url": "https://example.invalid/"}
+    result = asyncio.run(_call_tool(_make_mcp(), tool, **args))
+    domain = result[0].meta["domain_result"]
+    assert not domain["ok"] and domain["data"]["state"] == "empty"
+    assert "Successfully analyzed" not in result[0].text
+
+
+@pytest.mark.parametrize("tool", ["gemini_upload_file", "gemini_analyze_url"])
+def test_file_generic_failure_notice_does_not_count_as_success(monkeypatch, tmp_path, tool):
+    from gemini_web_core.constants import GEMINI_GENERIC_FAILURE_REPLY
+    target = tmp_path / "input.txt"
+    target.write_text("synthetic")
+    _patch_file_client_env(monkeypatch, _FakeFileClient(response_text=GEMINI_GENERIC_FAILURE_REPLY))
+    args = {"file_path": str(target)} if tool == "gemini_upload_file" else {"url": "https://example.invalid/"}
+    result = asyncio.run(_call_tool(_make_mcp(), tool, **args))
+    domain = result[0].meta["domain_result"]
+    assert not domain["ok"] and domain["error"]["code"] == "UPSTREAM_REJECTED"
+    assert "Successfully analyzed" not in result[0].text
+
+
+def test_file_queued_reply_preserves_owned_chat_and_never_finalizes_as_complete(monkeypatch, tmp_path):
+    target = tmp_path / "input.txt"
+    target.write_text("synthetic")
+    response = SimpleNamespace(text="", images=[], videos=[], media=[], metadata=["c_pending"], queued=True)
+    client = SimpleNamespace(generate_content=AsyncMock(return_value=response))
+    _patch_file_client_env(monkeypatch, client)
+    finalizer = AsyncMock()
+    monkeypatch.setattr(file_tools, "finalize_remote_chat_cleanup_from_response", finalizer)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_upload_file", file_path=str(target)))
+    domain = result[0].meta["domain_result"]
+    assert domain["ok"] and domain["meta"]["operation_state"] == "queued"
+    assert "Successfully analyzed" not in result[0].text
+    finalizer.assert_not_awaited()
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_file_cleanup_target_is_bound_to_original_observed_conversation(monkeypatch, conflict):
+    from gemini_web_core.services.cleanup_scope import observe_upstream_identity
+    calls = []
+
+    class Client:
+        def create_cleanup_chat(self):
+            return SimpleNamespace(cid="", metadata=[])
+
+        async def generate_content(self, _prompt, **kwargs):
+            chat = kwargs["chat"]
+            chat.cid, chat.metadata = "c_original", ["c_original"]
+            observe_upstream_identity(chat)
+            chat.cid, chat.metadata = "", []
+            return SimpleNamespace(text="answer", images=[], videos=[], media=[],
+                                   metadata=["c_conflicting"] if conflict else [])
+
+    _patch_file_client_env(monkeypatch, Client())
+
+    def schedule(cid, **kwargs):
+        calls.append(cid)
+        return CleanupObservation(state=CleanupState.RETAINED if kwargs.get("retain_chat") else CleanupState.PENDING,
+                                  upstream_chat_id=cid)
+    monkeypatch.setattr(file_tools, "schedule_remote_chat_cleanup", schedule)
+    finalizer = AsyncMock(return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_original"))
+    monkeypatch.setattr(file_tools, "finalize_remote_chat_cleanup_from_response", finalizer)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_analyze_url", url="https://example.invalid/"))
+    domain = result[0].meta["domain_result"]
+    if conflict:
+        assert not domain["ok"] and domain["error"]["code"] == "UPSTREAM_CHANGED"
+        assert "c_conflicting" not in str(domain)
+        finalizer.assert_not_awaited()
+    else:
+        assert domain["ok"]
+        assert file_tools.response_chat_id(finalizer.await_args.args[0]) == "c_original"
+        assert domain["data"]["source_chat_id"] == "c_original"
+    assert set(calls) == {"c_original"}
+
+
+@pytest.mark.parametrize("url", ["https://example.invalid/space here", "https://example.invalid/x\nother"])
+def test_legacy_url_validation_matches_shared_analysis_validation(monkeypatch, url):
+    client = _FakeFileClient()
+    _patch_file_client_env(monkeypatch, client)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_analyze_url", url=url))
+    assert result[0].meta["domain_result"]["error"]["code"] == "INVALID_ARGUMENT"
+    assert client.captured_args is None
+
+
+def test_legacy_remote_source_claim_with_no_matching_source_is_explicitly_unverified(monkeypatch):
+    _patch_file_client_env(monkeypatch, _FakeFileClient(response_text="A purported summary."))
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_analyze_url", url="https://example.invalid/"))
+    domain = result[0].meta["domain_result"]
+    assert domain["ok"] and any(w["code"] == "input_remote_access_unverified" for w in domain["warnings"])
+    assert "access unverified" in result[0].text.lower()
+
+
+def test_legacy_empty_file_does_not_submit(monkeypatch, tmp_path):
+    target = tmp_path / "empty.txt"
+    target.touch()
+    client = _FakeFileClient()
+    _patch_file_client_env(monkeypatch, client)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_upload_file", file_path=str(target)))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert client.captured_args is None
+
+
+@pytest.mark.parametrize("when", ["initialize", "generation"])
+def test_legacy_file_identity_change_is_never_reported_as_verified_analysis(monkeypatch, tmp_path, when):
+    source = tmp_path / "fixture.txt"
+    source.write_text("original synthetic")
+    dispatched = []
+
+    def replace_source():
+        source.unlink()
+        source.write_text("replacement synthetic")
+
+    class Client(_FakeFileClient):
+        async def generate_content(self, *args, **kwargs):
+            dispatched.append(True)
+            if when == "generation":
+                replace_source()
+            return await super().generate_content(*args, **kwargs)
+
+    _patch_file_client_env(monkeypatch, Client())
+
+    async def initialize():
+        if when == "initialize":
+            replace_source()
+
+    monkeypatch.setattr(file_tools, "initialize_client", initialize)
+    result = asyncio.run(_call_tool(_make_mcp(), "gemini_upload_file", file_path=str(source)))
+    domain = result[0].meta["domain_result"]
+    assert not domain["ok"] and domain["error"]["code"] == "VERIFICATION_FAILED"
+    assert domain["data"]["input_artifacts"][0]["verification"]["status"] == "failed"
+    assert "Successfully analyzed" not in result[0].text
+    assert dispatched == ([True] if when == "generation" else [])
