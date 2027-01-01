@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Literal
 
-from ..surfaces.catalogs import ACCOUNT_FULL_TOOLS, ACCOUNT_TOOLS, FUNCTION_FULL_TOOLS, FUNCTION_TOOLS
-
 ManifestScope = Literal[
     "all",
     "chat",
@@ -68,13 +66,6 @@ CHAT_TOOL_NAMES = {
     "gemini_reset_session",
 }
 OPERATION_TOOL_NAMES = {"gemini_get_operation_status", "gemini_get_operation_result"}
-BUSINESS_PROFILES = {
-    "gemini-web-mcp": FUNCTION_TOOLS,
-    "gemini-mcp-function": FUNCTION_TOOLS,
-    "gemini-mcp-account": ACCOUNT_TOOLS,
-    "function-full": FUNCTION_FULL_TOOLS,
-    "account-full": ACCOUNT_FULL_TOOLS,
-}
 BUSINESS_ONLY_TOOL_NAMES = {
     "ask-gemini", "generate-image", "generate-video", "generate-music",
     "run-research", "run-task", "get-operation", "check-quota",

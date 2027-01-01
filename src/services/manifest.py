@@ -19,7 +19,6 @@ from .manifest_catalog import (
     ACCOUNT_READ_TOOL_NAMES as ACCOUNT_READ_TOOL_NAMES,
     ALL_MANAGE_TOOL_NAMES as ALL_MANAGE_TOOL_NAMES,
     BUSINESS_ONLY_TOOL_NAMES as BUSINESS_ONLY_TOOL_NAMES,
-    BUSINESS_PROFILES as BUSINESS_PROFILES,
     CHAT_TOOL_NAMES as CHAT_TOOL_NAMES,
     COOKIE_TOOL_NAMES as COOKIE_TOOL_NAMES,
     GEMS_TOOL_NAMES as GEMS_TOOL_NAMES,
@@ -39,6 +38,14 @@ from .manifest_catalog import (
     TOOL_GROUP_MODULES as TOOL_GROUP_MODULES,
     TOOL_PROFILE_GUIDE as TOOL_PROFILE_GUIDE,
 )
+
+BUSINESS_PROFILES = {
+    "gemini-web-mcp": FUNCTION_TOOLS,
+    "gemini-mcp-function": FUNCTION_TOOLS,
+    "gemini-mcp-account": ACCOUNT_TOOLS,
+    "function-full": FUNCTION_FULL_TOOLS,
+    "account-full": ACCOUNT_FULL_TOOLS,
+}
 
 
 def resolve_manage_tool_names(layers: list[str] | set[str] | tuple[str, ...] | None = None) -> set[str]:

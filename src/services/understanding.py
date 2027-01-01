@@ -5,14 +5,22 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from gemini_web_core.constants import is_generation_failure_reply
 from ..domain import (
+    ArtifactKind,
     DomainErrorCode,
     DomainResult,
     result_from_exception,
 )
-from .artifacts import observed_backend_from_response
+from ..tools.utils import (
+    IMAGE_ATTACHMENT_EXTENSIONS,
+    MAX_IMAGE_ATTACHMENT_BYTES,
+    validate_local_file_path,
+)
+from .artifacts import artifact_from_local_path, artifact_from_remote, observed_backend_from_response
 from .chat import ChatRequest, ChatService
 from .understanding_inputs import (
     MAX_UNDERSTAND_INPUTS as MAX_UNDERSTAND_INPUTS,
@@ -31,7 +39,6 @@ from .understanding_inputs import (
     _is_http_url as _is_http_url,
     _kind_label as _kind_label,
     _operation_details as _operation_details,
-    _prepare_input as _prepare_input,
     _response_text as _response_text,
     _skip_warnings as _skip_warnings,
     _skipped_outcome as _skipped_outcome,
@@ -46,6 +53,130 @@ UNDERSTAND_CLEANUP_SOURCE = "gemini_understand"
 UNDERSTAND_IMAGE_CLEANUP_SOURCE = "gemini_understand_image"
 DEFAULT_UNDERSTAND_IMAGE_TASK = "Describe what this image shows and call out anything noteworthy."
 DEFAULT_IMAGE_INPUT_ID = "image"
+
+
+def _prepare_input(
+    raw_input: UnderstandInput,
+    *,
+    ordinal: int,
+    seen_ids: set[str],
+    requested_model: str,
+) -> tuple[UnderstandInputOutcome, _PreparedInput | None]:
+    """Validate one typed input into an outcome plus its chat contribution."""
+    input_id = (raw_input.id or "").strip()
+    kind_label = _kind_label(raw_input.kind)
+    if not input_id:
+        return _skipped_outcome(raw_input, "input id must not be blank."), None
+    if input_id in seen_ids:
+        return (
+            _skipped_outcome(
+                raw_input,
+                f"duplicate input id {input_id!r}; ids must stay unique so outcomes keep one identity per input.",
+            ),
+            None,
+        )
+    if ordinal >= MAX_UNDERSTAND_INPUTS:
+        return _skipped_outcome(raw_input, f"input limit exceeded (max {MAX_UNDERSTAND_INPUTS} inputs)."), None
+    seen_ids.add(input_id)
+
+    try:
+        kind = UnderstandInputKind(raw_input.kind)
+    except ValueError:
+        return _skipped_outcome(raw_input, f"unsupported input kind {kind_label!r}."), None
+
+    if kind is UnderstandInputKind.TEXT:
+        text = (raw_input.text or "").strip()
+        if not text:
+            return _skipped_outcome(raw_input, "text input must not be blank."), None
+        return (
+            _accepted_outcome(raw_input, input_id, kind_label, detail=""),
+            _PreparedInput(
+                input_id=input_id,
+                reference=f"[{input_id}] text provided inline below",
+                inline_text=text,
+            ),
+        )
+
+    if kind is UnderstandInputKind.URL:
+        url = (raw_input.url or "").strip()
+        if not _is_http_url(url):
+            return _skipped_outcome(raw_input, "url input must be an absolute http(s) URL."), None
+        return (
+            _accepted_outcome(
+                raw_input,
+                input_id,
+                kind_label,
+                detail=url,
+                artifact=artifact_from_remote(
+                    ArtifactKind.WEBPAGE,
+                    url,
+                    title=urlsplit(url).netloc or None,
+                    requested_backend=requested_model,
+                    verification_method="input_uri_provided",
+                ),
+            ),
+            _PreparedInput(
+                input_id=input_id,
+                reference=f"[{input_id}] url {url} (use the URL as the content source)",
+            ),
+        )
+
+    location = (raw_input.path or "").strip() or (raw_input.url or "").strip()
+    if not location:
+        return _skipped_outcome(raw_input, f"{kind.value} input requires a path or url."), None
+
+    if _is_http_url(location):
+        return (
+            _accepted_outcome(
+                raw_input,
+                input_id,
+                kind_label,
+                detail=location,
+                artifact=artifact_from_remote(
+                    _artifact_kind(kind),
+                    location,
+                    title=urlsplit(location).netloc or None,
+                    requested_backend=requested_model,
+                    verification_method="input_uri_provided",
+                ),
+            ),
+            _PreparedInput(
+                input_id=input_id,
+                reference=f"[{input_id}] {kind.value} at {location} (use the URL as the content source)",
+            ),
+        )
+
+    if kind is UnderstandInputKind.IMAGE:
+        valid, value = validate_local_file_path(
+            location,
+            allowed_extensions=IMAGE_ATTACHMENT_EXTENSIONS,
+            max_bytes=MAX_IMAGE_ATTACHMENT_BYTES,
+        )
+    else:
+        valid, value = validate_local_file_path(location)
+    if not valid:
+        return _skipped_outcome(raw_input, f"local {kind.value} rejected: {value}"), None
+    if _is_empty_local_file(value):
+        return _skipped_outcome(raw_input, f"local {kind.value} is empty (0 bytes); provide a non-empty file."), None
+    return (
+        _accepted_outcome(
+            raw_input,
+            input_id,
+            kind_label,
+            detail=value,
+            artifact=artifact_from_local_path(
+                _artifact_kind(kind),
+                value,
+                title=Path(value).name,
+                requested_backend=requested_model,
+            ),
+        ),
+        _PreparedInput(
+            input_id=input_id,
+            reference=f"[{input_id}] {kind.value} attached to this message",
+            file_path=value,
+        ),
+    )
 
 
 @dataclass(frozen=True)

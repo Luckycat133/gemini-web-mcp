@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +14,9 @@ from ..domain import (
     LongOperationData,
     OperationState,
 )
-from gemini_web_core.infrastructure.account_identity import operation_account_matches
+from gemini_web_core.infrastructure.account_identity import (
+    operation_account_matches as _default_operation_account_matches,
+)
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from gemini_web_core.services.model_policy import model_policy_scope
 from .research_helpers import (
@@ -21,17 +24,22 @@ from .research_helpers import (
     _has_ready_research_document,
     is_default_deep_research_transport,
     operation_state_from_upstream,
-    read_existing_research_plan,
+    read_existing_research_plan as _default_read_existing_research_plan,
     research_domain_result,
     research_operation_data,
-    research_thinking_scope,
+    research_thinking_scope as _default_research_thinking_scope,
     research_unknown_result,
-    resolve_deep_research_transport_model,
-    start_deep_research_with_recovery,
+    resolve_deep_research_transport_model as _default_resolve_deep_research_transport_model,
+    start_deep_research_with_recovery as _default_start_deep_research_with_recovery,
 )
 
 if TYPE_CHECKING:
     from .research import ResearchServiceDependencies
+
+
+def _resolve_research(name: str, default: Any) -> Any:
+    mod = sys.modules.get("src.services.research")
+    return getattr(mod, name, default) if mod is not None else default
 
 
 class _ResearchResumeMixin:
@@ -42,7 +50,16 @@ class _ResearchResumeMixin:
 
     async def _resume_existing_plan(self, store: OperationStore, record: Any) -> DomainResult[LongOperationData]:
         """Confirm an observed original plan once, without submitting its query again."""
-        if not operation_account_matches(record):
+        account_matches = _resolve_research("operation_account_matches", _default_operation_account_matches)
+        read_plan = _resolve_research("read_existing_research_plan", _default_read_existing_research_plan)
+        resolve_transport = _resolve_research(
+            "resolve_deep_research_transport_model", _default_resolve_deep_research_transport_model
+        )
+        thinking_scope = _resolve_research("research_thinking_scope", _default_research_thinking_scope)
+        start_with_recovery = _resolve_research(
+            "start_deep_research_with_recovery", _default_start_deep_research_with_recovery
+        )
+        if not account_matches(record):
             return DomainResult.failure(
                 DomainErrorCode.CAPABILITY_UNAVAILABLE,
                 "Operation account could not be verified.",
@@ -55,9 +72,9 @@ class _ResearchResumeMixin:
 
             async def prepare_and_read() -> tuple[Any, Any]:
                 client = await self._prepare_client(record)
-                if not operation_account_matches(record):
+                if not account_matches(record):
                     return client, None
-                return client, await read_existing_research_plan(client, record.upstream_chat_id)
+                return client, await read_plan(client, record.upstream_chat_id)
 
             client, plan = await prepare_and_read()
             if plan is None:
@@ -65,7 +82,7 @@ class _ResearchResumeMixin:
             if isinstance(plan, _ResearchPlanRejection):
                 cid, rid, rcid = plan.metadata
                 if (
-                    not operation_account_matches(record)
+                    not account_matches(record)
                     or not record.account_key
                     or not store.reject_research_turn(
                         record.operation_id,
@@ -77,7 +94,7 @@ class _ResearchResumeMixin:
                 ):
                     return original
                 cleanup = None
-                if self._dependencies.finalize_chat_cleanup is not None and operation_account_matches(record):
+                if self._dependencies.finalize_chat_cleanup is not None and account_matches(record):
                     try:
                         cleanup = await self._dependencies.finalize_chat_cleanup(
                             cid,
@@ -85,7 +102,7 @@ class _ResearchResumeMixin:
                             delete_after_seconds=record.delete_after_seconds,
                             source=record.operation,
                         )
-                        if operation_account_matches(record):
+                        if account_matches(record):
                             store.update_cleanup(record.operation_id, cleanup.state.value)
                     except Exception:
                         pass
@@ -114,7 +131,7 @@ class _ResearchResumeMixin:
                 or (record.upstream_candidate_id and metadata[2] != record.upstream_candidate_id)
             ):
                 return original
-            model, _note = resolve_deep_research_transport_model(record.requested_model, client)
+            model, _note = resolve_transport(record.requested_model, client)
             # A fallback unspecified model cannot prove preservation of the
             # original selection, so do not confirm on that basis.
             if is_default_deep_research_transport(model):
@@ -137,23 +154,23 @@ class _ResearchResumeMixin:
 
         # A crash after this commit is intentionally not retried: it may have
         # sent the confirmation even when its response was lost.
-        if not operation_account_matches(record):
+        if not account_matches(record):
             return original
         if not store.claim_research_confirmation(record.operation_id, expected_phase="plan_outcome_unverified"):
             return original
         try:
             with (
-                research_thinking_scope(
+                thinking_scope(
                     client, model, self._dependencies.resolve_model(record.requested_model), record.thinking_level
                 ),
                 model_policy_scope("research"),
             ):
-                output = await start_deep_research_with_recovery(
+                output = await start_with_recovery(
                     client,
                     plan,
                     chat,
                 )
-            if not operation_account_matches(record):
+            if not account_matches(record):
                 return original
             state = (
                 OperationState.COMPLETED
