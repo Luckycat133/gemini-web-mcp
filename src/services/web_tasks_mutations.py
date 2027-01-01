@@ -357,51 +357,34 @@ class _WebTaskMutationsMixin:
         asyncio_mod = _facade_asyncio()
         await_deadline = _facade_await_before_deadline()
         post_task: WebTask | None = None
+
+        def readback_mismatch(message: str) -> DomainResult[WebTaskDeleteData]:
+            return self._delete_failure(
+                chat_id,
+                replace(delete_data, pre_read_task=None, post_read_task=None),
+                DomainErrorCode.AUTH_REQUIRED,
+                message,
+                STATUS_ACCOUNT_MISMATCH,
+            )
+
         for delay in (None, *self._dependencies.readback_delays):
             if delay is not None and self._account_identity() != owner:
-                return self._delete_failure(
-                    chat_id,
-                    replace(delete_data, pre_read_task=None, post_read_task=None),
-                    DomainErrorCode.AUTH_REQUIRED,
-                    "The account changed after the deletion; read-back was not trusted.",
-                    STATUS_ACCOUNT_MISMATCH,
-                )
+                return readback_mismatch("The account changed after the deletion; read-back was not trusted.")
             try:
                 if delay is not None:
                     await await_deadline(asyncio_mod.sleep(delay), timeout=delay + 1)
                     if self._account_identity() != owner:
-                        return self._delete_failure(
-                            chat_id,
-                            replace(delete_data, pre_read_task=None, post_read_task=None),
-                            DomainErrorCode.AUTH_REQUIRED,
-                            "The account changed during read-back; no further read was sent.",
-                            STATUS_ACCOUNT_MISMATCH,
-                        )
+                        return readback_mismatch("The account changed during read-back; no further read was sent.")
                 post_task = await await_deadline(self._dependencies.get_task(client, chat_id), timeout=10)
             except Exception:
                 if self._account_identity() != owner:
-                    return self._delete_failure(
-                        chat_id,
-                        replace(delete_data, pre_read_task=None, post_read_task=None),
-                        DomainErrorCode.AUTH_REQUIRED,
-                        "The account changed during read-back; no result was trusted.",
-                        STATUS_ACCOUNT_MISMATCH,
-                    )
+                    return readback_mismatch("The account changed during read-back; no result was trusted.")
                 return self._delete_failure(
-                    chat_id,
-                    delete_data,
-                    DomainErrorCode.VERIFICATION_FAILED,
-                    "The post-deletion read-back failed; the deletion is unverified.",
-                    STATUS_READ_ERROR,
+                    chat_id, delete_data, DomainErrorCode.VERIFICATION_FAILED,
+                    "The post-deletion read-back failed; the deletion is unverified.", STATUS_READ_ERROR,
                 )
             if self._account_identity() != owner:
-                return self._delete_failure(
-                    chat_id,
-                    replace(delete_data, pre_read_task=None, post_read_task=None),
-                    DomainErrorCode.AUTH_REQUIRED,
-                    "The account changed after the deletion; read-back was not trusted.",
-                    STATUS_ACCOUNT_MISMATCH,
-                )
+                return readback_mismatch("The account changed after the deletion; read-back was not trusted.")
             if post_task is None or post_task.chat_id != chat_id:
                 break
 
