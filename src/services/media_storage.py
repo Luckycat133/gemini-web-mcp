@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import hashlib
+import logging
+import math
 import os
 import re
 import shutil
@@ -350,7 +351,8 @@ def _probe_duration(path: str) -> Optional[float]:
             text=True,
             timeout=15,
         )
-        return float(completed.stdout.strip())
+        duration = float(completed.stdout.strip())
+        return duration if math.isfinite(duration) and duration > 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

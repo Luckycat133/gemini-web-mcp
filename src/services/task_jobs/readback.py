@@ -70,7 +70,16 @@ async def read_task_operation(record: Any, *, store: Any, client_provider: Any, 
         saved_artifact = load_task_result(store, record, include_text=include_answer)
     except (TaskResultUnavailable, OSError, UnicodeError):
         return DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED, f'The saved {workflow} result was removed or changed.', verification_status='task_artifact_verification_failed')
-    if saved_artifact is not None and (notebook_chat or store.task_files_committed(operation_id)):
+    # Publishing a report (and its file manifest) and recording the observed
+    # terminal outcome are separate transactions. If the reader was interrupted
+    # between them, recovering the local bytes alone cannot distinguish a
+    # completed Task from a failed one. Re-observe the exact terminal reply
+    # before taking the cache-only path or releasing cleanup.
+    terminal_checkpoint_saved = (
+        getattr(record, 'verification_status', None) == 'task_artifact_verified'
+        or not getattr(record, 'cleanup_protected', False)
+    )
+    if saved_artifact is not None and terminal_checkpoint_saved and (notebook_chat or store.task_files_committed(operation_id)):
         artifact, preview = saved_artifact
         try:
             file_artifacts = () if notebook_chat else load_task_files(store, record)
@@ -86,8 +95,14 @@ async def read_task_operation(record: Any, *, store: Any, client_provider: Any, 
                     return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
                 cleanup, cached_warnings = await getattr(sys.modules[__package__], '_finish_saved_task_cleanup')(record, store, client_provider(), finalize_chat_cleanup, cached_state)
             except TaskResultUnavailable:
-                return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_partial_saved_answer')(record, saved_artifact, reason='task_artifact_verification_failed'))
+                return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_unverified_task_output')(record, store))
             except Exception:
+                if not operation_account_matches(record):
+                    return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
+                try:
+                    getattr(sys.modules[__package__], '_revalidate_task_output')(record, store)
+                except TaskResultUnavailable:
+                    return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_unverified_task_output')(record, store))
                 cached_warnings = (DomainWarning(code='cleanup_unverified', message=f'{workflow} cleanup is still protected.'),)
             if not operation_account_matches(record):
                 return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
@@ -248,16 +263,21 @@ async def read_task_operation(record: Any, *, store: Any, client_provider: Any, 
                     raise ValueError('Task result identity unavailable')
                 if not answer_artifact.local_path:
                     raise ValueError('Task answer location unavailable')
-                cards = await getattr(sys.modules[__package__], 'fetch_task_file_cards')(client, upstream_chat_id, rid, rcid)
-                if not operation_account_matches(record):
-                    return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
-                downloaded = []
-                for card in cards:
-                    downloaded.append(await getattr(sys.modules[__package__], 'save_task_file')(client.client, card, output_dir=Path(answer_artifact.local_path).parent, chat_id=upstream_chat_id, rid=rid, rcid=rcid, account_matches=lambda: operation_account_matches(record)))
+                if store.task_files_committed(operation_id):
+                    # A previous reader may have committed the complete file
+                    # set just before its terminal-state checkpoint was lost.
+                    file_artifacts = load_task_files(store, record)
+                else:
+                    cards = await getattr(sys.modules[__package__], 'fetch_task_file_cards')(client, upstream_chat_id, rid, rcid)
                     if not operation_account_matches(record):
                         return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
-                file_artifacts = tuple(downloaded)
-                store.commit_task_files(operation_id, response_id=rid, candidate_id=rcid, artifacts=file_artifacts)
+                    downloaded = []
+                    for card in cards:
+                        downloaded.append(await getattr(sys.modules[__package__], 'save_task_file')(client.client, card, output_dir=Path(answer_artifact.local_path).parent, chat_id=upstream_chat_id, rid=rid, rcid=rcid, account_matches=lambda: operation_account_matches(record)))
+                        if not operation_account_matches(record):
+                            return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
+                    file_artifacts = tuple(downloaded)
+                    store.commit_task_files(operation_id, response_id=rid, candidate_id=rcid, artifacts=file_artifacts)
             if not store.checkpoint_task_result_state(operation_id, terminal_state='failed' if state == OperationState.FAILED else 'completed'):
                 return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())
         except Exception:
@@ -280,11 +300,7 @@ async def read_task_operation(record: Any, *, store: Any, client_provider: Any, 
         try:
             finalized, cleanup_warnings = await getattr(sys.modules[__package__], '_finish_saved_task_cleanup')(record, store, client, finalize_chat_cleanup, state)
         except TaskResultUnavailable:
-            try:
-                saved = load_task_result(store, record, include_text=True)
-            except (TaskResultUnavailable, OSError, UnicodeError):
-                saved = None
-            return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_partial_saved_answer')(record, saved, reason='task_artifact_verification_failed'))
+            return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_unverified_task_output')(record, store))
         warnings.extend(cleanup_warnings)
         if not operation_account_matches(record):
             return cast(DomainResult[OperationReadData], getattr(sys.modules[__package__], '_task_account_mismatch')())

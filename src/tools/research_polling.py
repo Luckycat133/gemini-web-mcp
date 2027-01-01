@@ -6,7 +6,6 @@ import sys
 
 import asyncio
 import logging
-import re
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,14 +40,6 @@ def _finalize_remote_chat_cleanup(*args, **kwargs):
 
 
 finalize_remote_chat_cleanup = _finalize_remote_chat_cleanup
-_CITATION_MARKER_RE = re.compile(r"\[cite:[^\]]+\]")
-_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-_MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+", flags=re.MULTILINE)
-_WHITESPACE_RE = re.compile(r"\s+")
-_MD_SECTION_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
-_MD_TITLE_HEADING_RE = re.compile(r"^#\s+(.+)$")
-_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 async def _save_and_present_research(
     store: OperationStore, operation_id: str, upstream: Any, query: str,

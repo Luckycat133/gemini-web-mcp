@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import logging
-import mimetypes
 import json
+import logging
+import math
+import mimetypes
 import shutil
 import subprocess
 import sys
@@ -705,7 +706,7 @@ def _positive_int(value: Any) -> int | None:
 
 
 def _positive_float(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
         return float(value)
     return None
 

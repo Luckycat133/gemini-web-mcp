@@ -52,6 +52,8 @@ from .support import _checkpoint_task as _checkpoint_task
 from .support import _optional_scope as _optional_scope
 from .support import _task_account_mismatch as _task_account_mismatch
 from .support import _partial_saved_answer as _partial_saved_answer
+from .support import _unverified_task_output as _unverified_task_output
+from .support import _revalidate_task_output as _revalidate_task_output
 from .support import _setup_app_name as _setup_app_name
 from .support import _native_task_url as _native_task_url
 from .support import _task_read_result as _task_read_result

@@ -99,9 +99,11 @@ class _ChatSessionMixin:
             verification_status=created.meta.verification_status,
         )
 
-    async def send_session(
+    async def _dispatch_session_send(
         self,
         request: SessionMessageRequest,
+        *,
+        stream: bool,
     ) -> DomainResult[ChatOperationData]:
         lookup = self._dependencies.lookup_session(request.session_id)
         if not lookup.ok or lookup.session is None:
@@ -113,104 +115,38 @@ class _ChatSessionMixin:
                     DomainErrorCode.SESSION_NOT_FOUND, "The session no longer exists.",
                     suggested_action="Start a new session explicitly with ask-gemini and start_session=true.",
                 )
+            if stream:
+                return await self._send_session_stream_locked(request, state)
             return await self._send_session_locked(request, state)
 
-    async def _send_session_locked(
-        self, request: SessionMessageRequest, state: SessionData,
+    async def send_session(
+        self,
+        request: SessionMessageRequest,
     ) -> DomainResult[ChatOperationData]:
-        if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
-            return self._account_failure()
-        if request.recover_only:
-            return await self._recover_session_pending(request, state)
-        if state.pending_turn is not None:
-            return self._session_pending_failure()
-        policy, failure = self._apply_session_policy(request, state)
-        if failure is not None:
-            return failure
-        if request.prepare_client:
-            await self._prepare_client()
-
-        if self._dependencies.account_key_provider() != state.account_key:
-            return self._account_failure()
-        request_kwargs = self._session_request_kwargs(request, state)
-        observer = _FrameCleanup(cast("ChatService", self), retain_chat=state.retain_chat,
-                                 delay=(state.delete_after_seconds if state.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=state.account_key, reschedule_pending=True)
-        prior_metadata = tuple(getattr(state.session, "metadata", ()) or ())
-        def observe_session(value: Any) -> None:
-            cid = self._response_chat_id(value)
-            if cid:
-                if self._remember_session_turn(state, value, cid, prior_metadata):
-                    state.unverified_chat_ids.add(cid)
-            observer.observe(value)
-
-        try:
-            sent = await self._send_session_request(
-                self._dependencies.send_session_message, request.session_id, request_kwargs,
-                observe=observe_session,
-            )
-        except BaseException as error:
-            observe_session(state.session)
-            if observer.failed:
-                observer.fallback(immediate=False)
-            if self._ambiguous_session_error(error):
-                self._protect_ambiguous_session_turn(state, prior_metadata)
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                return await self._recover_session_pending(request, state)
-            raise
-        if observer.failed:
-            raise RuntimeError("Conversation cleanup could not be persisted.")
-        if self._dependencies.account_key_provider() != state.account_key:
-            return self._account_failure()
-        if not sent.ok or sent.session is None:
-            return self._copy_failure(sent)
-        state = sent.session
-        response = sent.response
-        if not self._session_reply_matches_pending(state, response):
-            return await self._recover_session_pending(request, state)
-        if not self._session_reply_has_content(response):
-            observe_session(response if self._response_chat_id(response) else state.session)
-            self._protect_ambiguous_session_turn(state, prior_metadata)
-            if observer.failed:
-                raise RuntimeError("Conversation cleanup could not be persisted.")
-            return await self._recover_session_pending(request, state)
-        completed_cid = self._response_chat_id(response)
-        if completed_cid:
-            state.unverified_chat_ids.discard(completed_cid)
-            state.pending_turn = None
-            if completed_cid in observer.registered:
-                policy = self._completed_session_policy(request, state, completed_cid)
-        remote_chat_id, cleanup = self._session_cleanup_after_send(request, state, response, policy)
-        return self._session_reply_result(
-            request,
-            state,
-            response=response,
-            remote_chat_id=remote_chat_id,
-            cleanup=cleanup,
-            request_id=sent.meta.request_id,
-            verification_status=sent.meta.verification_status,
-        )
+        return await self._dispatch_session_send(request, stream=False)
 
     async def send_session_stream(
         self,
         request: SessionMessageRequest,
     ) -> DomainResult[ChatOperationData]:
-        lookup = self._dependencies.lookup_session(request.session_id)
-        if not lookup.ok or lookup.session is None:
-            return self._copy_failure(lookup)
-        state = lookup.session
-        async with state._policy_lock:
-            if state.lifecycle_state is not SessionLifecycleState.ACTIVE:
-                return DomainResult.failure(
-                    DomainErrorCode.SESSION_NOT_FOUND, "The session no longer exists.",
-                    suggested_action="Start a new session explicitly with ask-gemini and start_session=true.",
-                )
-            return await self._send_session_stream_locked(request, state)
+        return await self._dispatch_session_send(request, stream=True)
+
+    async def _send_session_locked(
+        self, request: SessionMessageRequest, state: SessionData,
+    ) -> DomainResult[ChatOperationData]:
+        return await self._send_session_core(request, state, stream=False)
 
     async def _send_session_stream_locked(
         self, request: SessionMessageRequest, state: SessionData,
+    ) -> DomainResult[ChatOperationData]:
+        return await self._send_session_core(request, state, stream=True)
+
+    async def _send_session_core(
+        self,
+        request: SessionMessageRequest,
+        state: SessionData,
+        *,
+        stream: bool,
     ) -> DomainResult[ChatOperationData]:
         if not state.account_key or self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
@@ -227,11 +163,20 @@ class _ChatSessionMixin:
         if self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
         request_kwargs = self._session_request_kwargs(request, state)
-        observer = _FrameCleanup(cast("ChatService", self), retain_chat=state.retain_chat,
-                                 delay=(state.delete_after_seconds if state.retain_chat else
-                                        max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)),
-                                 source=request.cleanup_source, owner=state.account_key, reschedule_pending=True)
+        observer = _FrameCleanup(
+            cast("ChatService", self),
+            retain_chat=state.retain_chat,
+            delay=(
+                state.delete_after_seconds
+                if state.retain_chat
+                else max(DEFAULT_SESSION_MAX_AGE_SECONDS, state.delete_after_seconds or 0)
+            ),
+            source=request.cleanup_source,
+            owner=state.account_key,
+            reschedule_pending=True,
+        )
         prior_metadata = tuple(getattr(state.session, "metadata", ()) or ())
+
         def observe_session(value: Any) -> None:
             cid = self._response_chat_id(value)
             if cid:
@@ -239,10 +184,14 @@ class _ChatSessionMixin:
                     state.unverified_chat_ids.add(cid)
             observer.observe(value)
 
+        sender = (
+            self._dependencies.send_session_message_stream
+            if stream
+            else self._dependencies.send_session_message
+        )
         try:
-            streamed = await self._send_session_request(
-                self._dependencies.send_session_message_stream, request.session_id, request_kwargs,
-                observe=observe_session,
+            outcome = await self._send_session_request(
+                sender, request.session_id, request_kwargs, observe=observe_session,
             )
         except BaseException as error:
             observe_session(state.session)
@@ -258,23 +207,42 @@ class _ChatSessionMixin:
             raise RuntimeError("Conversation cleanup could not be persisted.")
         if self._dependencies.account_key_provider() != state.account_key:
             return self._account_failure()
-        if not streamed.ok or streamed.session is None:
-            return self._copy_failure(streamed)
-        state = streamed.session
-        responses = tuple(streamed.response or ())
-        final_response = responses[-1] if responses else None
-        if not self._session_reply_matches_pending(state, final_response):
-            return await self._recover_session_pending(request, state)
-        matching_responses = tuple(response for response in responses if self._session_reply_matches_pending(state, response))
-        collector = StreamTextAccumulator()
-        for response in matching_responses:
-            collector.consume(response)
-        if not collector.text.strip() and not any(self._session_reply_has_content(response) for response in matching_responses):
+        if not outcome.ok or outcome.session is None:
+            return self._copy_failure(outcome)
+        state = outcome.session
+
+        responses: tuple[Any, ...] = ()
+        stream_text = ""
+        stream_meta: StreamCollectionMetadata | None = None
+        if stream:
+            responses = tuple(outcome.response or ())
+            final_response = responses[-1] if responses else None
+            if not self._session_reply_matches_pending(state, final_response):
+                return await self._recover_session_pending(request, state)
+            matching_responses = tuple(
+                item for item in responses if self._session_reply_matches_pending(state, item)
+            )
+            collector = StreamTextAccumulator()
+            for item in matching_responses:
+                collector.consume(item)
+            has_content = bool(collector.text.strip()) or any(
+                self._session_reply_has_content(item) for item in matching_responses
+            )
+            stream_text = collector.text
+            stream_meta = collector.metadata
+        else:
+            final_response = outcome.response
+            if not self._session_reply_matches_pending(state, final_response):
+                return await self._recover_session_pending(request, state)
+            has_content = self._session_reply_has_content(final_response)
+
+        if not has_content:
             observe_session(final_response if self._response_chat_id(final_response) else state.session)
             self._protect_ambiguous_session_turn(state, prior_metadata)
             if observer.failed:
                 raise RuntimeError("Conversation cleanup could not be persisted.")
             return await self._recover_session_pending(request, state)
+
         completed_cid = self._response_chat_id(final_response)
         if completed_cid:
             state.unverified_chat_ids.discard(completed_cid)
@@ -287,12 +255,12 @@ class _ChatSessionMixin:
             state,
             response=final_response,
             responses=responses,
-            stream_text=collector.text,
-            stream=collector.metadata,
+            stream_text=stream_text,
+            stream=stream_meta,
             remote_chat_id=remote_chat_id,
             cleanup=cleanup,
-            request_id=streamed.meta.request_id,
-            verification_status=streamed.meta.verification_status,
+            request_id=outcome.meta.request_id,
+            verification_status=outcome.meta.verification_status,
         )
 
     @staticmethod
@@ -662,4 +630,3 @@ class _ChatSessionMixin:
             warnings=result.warnings,
             meta=result.meta,
         )
-        raise NotImplementedError

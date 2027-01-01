@@ -100,9 +100,24 @@ def _partial_saved_answer(record: Any, saved: Any, *, reason: str) -> DomainResu
     notebook_chat = record.operation == 'gemini_notebook_chat'
     artifact, preview = saved if saved is not None and (not notebook_chat) else (None, None)
     data = OperationReadData(operation_id=record.operation_id, operation=record.operation, state=OperationState.PARTIAL, continuation_possible=bool(record.cleanup_protected), report_available=False, verification_status=reason, task_response=preview[:getattr(sys.modules[__package__], 'TASK_ANSWER_MAX_CHARS')] if preview else None, execution_mode='chat' if notebook_chat else 'task', upstream_chat_id=record.upstream_chat_id, artifacts=(artifact,) if artifact is not None else (), artifact_state=artifact.state if artifact is not None else None)
-    message = 'Notebook Chat answer artifact could not be reverified.' if notebook_chat else 'Task file evidence is incomplete; the saved answer remains available.'
+    if artifact is None:
+        workflow = 'Notebook Chat' if notebook_chat else 'Task'
+        message = f'{workflow} answer artifact could not be reverified.'
+    else:
+        message = 'Task file evidence is incomplete; the saved answer remains available.'
     result: DomainResult[OperationReadData] = getattr(sys.modules[__package__], '_task_read_result')(data, warnings=(DomainWarning(code=reason, message=message),))
     return result
+
+
+def _unverified_task_output(record: Any, store: Any) -> DomainResult[OperationReadData]:
+    """After a cleanup await, only a freshly verified Task report can survive a file failure."""
+    saved = None
+    if record.operation == 'gemini_run_task':
+        try:
+            saved = load_task_result(store, record, include_text=True)
+        except (TaskResultUnavailable, OSError, UnicodeError):
+            pass
+    return _partial_saved_answer(record, saved, reason='task_artifact_verification_failed')
 
 def _setup_app_name(turn: Any, cid: str, rid: str, rcid: str) -> str | None:
     if not isinstance(turn, dict) or turn.get('chat_id') != cid or turn.get('rid') != rid or (turn.get('rcid') != rcid) or (turn.get('setup_required') is not True) or (turn.get('setup_kind') != 'app_connection'):
@@ -137,6 +152,16 @@ async def _read_exact_answer(client: Any, cid: str, rid: str, rcid: str, *, limi
         return text
     return None
 
+def _revalidate_task_output(record: Any, store: Any) -> None:
+    try:
+        if load_task_result(store, record, include_text=False) is None:
+            raise TaskResultUnavailable('Task answer unavailable.')
+        if record.operation == 'gemini_run_task':
+            load_task_files(store, record)
+    except (OSError, UnicodeError) as error:
+        raise TaskResultUnavailable('Task artifact could not be revalidated.') from error
+
+
 async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, finalize: Any, state: OperationState) -> tuple[CleanupObservation | None, tuple[DomainWarning, ...]]:
     """A saved answer permits cleanup only after checking for persistent schedules."""
     if not operation_account_matches(record):
@@ -148,10 +173,7 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
                 return (None, ())
         else:
             schedules = []
-        if load_task_result(store, record, include_text=False) is None:
-            raise TaskResultUnavailable('Task answer unavailable.')
-        if record.operation == 'gemini_run_task':
-            load_task_files(store, record)
+        _revalidate_task_output(record, store)
         terminal = 'failed' if state == OperationState.FAILED else 'completed'
         if not store.release_task_result_cleanup(record.operation_id, terminal_state=terminal):
             return (None, ())
@@ -170,5 +192,7 @@ async def _finish_saved_task_cleanup(record: Any, store: Any, client: Any, final
     except (OSError, UnicodeError) as error:
         raise TaskResultUnavailable('Task artifact could not be revalidated.') from error
     except Exception:
+        if operation_account_matches(record):
+            _revalidate_task_output(record, store)
         message = 'Notebook Chat cleanup could not be verified.' if record.operation == 'gemini_notebook_chat' else 'Task cleanup or its schedule protection could not be verified.'
         return (None, (DomainWarning(code='cleanup_unverified', message=message),))

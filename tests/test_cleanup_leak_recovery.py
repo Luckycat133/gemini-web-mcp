@@ -465,3 +465,48 @@ def test_run_worker_caps_static_partial_polls_and_keeps_cleanup_protection(monke
     assert not store.released
     assert store.updated_state is None
     finalize.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation_name", ["gemini_deep_research", "gemini_notebook_chat"])
+def test_repair_operation_cleanup_releases_stale_uncollected_deep_research_and_notebook_chat(
+    tmp_path, monkeypatch, operation_name
+):
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+    from src.services.background import (
+        TASK_UNCOLLECTED_RELEASE_SECONDS,
+        _resolve_positive_int_env,
+        repair_operation_cleanup,
+    )
+
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-uncollected-account")
+    now = [1_700_000_000.0]
+    store = OperationStore(tmp_path / "operations.sqlite3", clock=lambda: now[0])
+    op_id = f"op_{operation_name}_stale"
+    store.create(op_id, operation_name, retain_chat=False)
+    store.update(op_id, state="completed", phase="completed", upstream_chat_id="c_stale1234567890")
+    now[0] += TASK_UNCOLLECTED_RELEASE_SECONDS + 5
+
+    scheduled: list[tuple[str, dict]] = []
+    repaired = repair_operation_cleanup(
+        store,
+        lambda _cid: None,
+        lambda cid, **kwargs: scheduled.append((cid, kwargs)),
+    )
+    assert repaired == 1
+    assert not store.get(op_id).cleanup_protected
+    assert scheduled == [(
+        "c_stale1234567890",
+        {
+            "retain_chat": False,
+            "delete_after_seconds": 0,
+            "reschedule_pending": True,
+            "source": f"{operation_name}:uncollected_expired",
+        },
+    )]
+
+    monkeypatch.setenv("GEMINI_TEST_INT_ENV", "not-a-number")
+    assert _resolve_positive_int_env("GEMINI_TEST_INT_ENV", 1800) == 1800
+    monkeypatch.setenv("GEMINI_TEST_INT_ENV", "-5")
+    assert _resolve_positive_int_env("GEMINI_TEST_INT_ENV", 1800) == 1800
+    monkeypatch.setenv("GEMINI_TEST_INT_ENV", "900")
+    assert _resolve_positive_int_env("GEMINI_TEST_INT_ENV", 1800) == 900

@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from gemini_webapi.types import Candidate, ModelOutput
 from gemini_webapi.types.image import GeneratedImage, WebImage
 from gemini_webapi.types.video import GeneratedVideo
@@ -645,3 +647,38 @@ def test_compact_create_and_edit_save_images_before_cleanup(monkeypatch, tmp_pat
         result = _domain_payload(content)
         assert result["data"]["artifacts"][0]["state"] == "local"
         assert Path(result["data"]["artifacts"][0]["local_path"]).read_bytes() == png
+
+
+@pytest.mark.parametrize("bad_duration", [float("inf"), float("-inf"), float("nan"), 0.0, -3.5, True])
+def test_artifact_duration_rejects_non_finite_and_non_positive_values(bad_duration, tmp_path):
+    remote = artifact_from_remote(
+        ArtifactKind.AUDIO, "https://example.test/track.mp3", duration_seconds=bad_duration
+    )
+    assert remote.duration_seconds is None
+
+    sample = tmp_path / "sample.mp3"
+    sample.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+    local = artifact_from_local_path(
+        ArtifactKind.AUDIO, str(sample), duration_probe=lambda _path: bad_duration
+    )
+    assert local.duration_seconds is None
+    assert "duration_probe" not in local.verification.methods
+
+
+@pytest.mark.parametrize("stdout,expected", [
+    ("12.5\n", 12.5),
+    ("inf\n", None),
+    ("-inf\n", None),
+    ("nan\n", None),
+    ("0\n", None),
+    ("-1.5\n", None),
+    ("N/A\n", None),
+])
+def test_probe_duration_rejects_non_finite_ffprobe_output(monkeypatch, stdout, expected):
+    monkeypatch.setattr(media_storage.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(
+        media_storage.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(stdout=stdout),
+    )
+    assert media_storage._probe_duration("/tmp/fake.mp4") == expected

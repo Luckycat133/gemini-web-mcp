@@ -29,9 +29,6 @@ from .media_generation import music_options_error, video_options_error
 from .media_inputs import MediaSourceUnavailable, image_workflow_options_error, resolve_saved_image, verify_source_image
 from .media_storage import _valid_media_filename
 
-_MEDIA_RATE_LIMIT_BACKOFF_SECONDS = 5 * 60
-_MEDIA_RATE_LIMIT_MAX_BACKOFF_SECONDS = 30 * 60
-
 # Bound concurrent detached worker spawns so a burst of submissions cannot
 # trigger a simultaneous subprocess/cookie spawn storm.
 _DISPATCH_SEMAPHORE = threading.BoundedSemaphore(2)
@@ -414,9 +411,28 @@ async def maintain_background_operations() -> None:
             return
 
 
+def _resolve_positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
 TASK_UNCOLLECTED_RELEASE_SECONDS = 30 * 60
-MEDIA_UNCOLLECTED_RELEASE_SECONDS = int(os.environ.get("GEMINI_MEDIA_UNCOLLECTED_RELEASE_SECONDS", str(30 * 60)))
+MEDIA_UNCOLLECTED_RELEASE_SECONDS = _resolve_positive_int_env(
+    "GEMINI_MEDIA_UNCOLLECTED_RELEASE_SECONDS", 30 * 60
+)
 _UNCOLLECTED_TERMINAL_STATES = frozenset({"completed", "failed", "partial", "timed_out", "cancelled", "unavailable"})
+_UNCOLLECTED_RELEASABLE_OPERATIONS = frozenset({
+    "gemini_research",
+    "gemini_deep_research",
+    "gemini_run_task",
+    "gemini_notebook_chat",
+})
 
 
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
@@ -440,7 +456,7 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
             and record.cleanup_protected
             and not worker_active(record, now=now)
             and record.state in _UNCOLLECTED_TERMINAL_STATES
-            and (bool(record.media_type) or record.operation in {"gemini_research", "gemini_run_task"})
+            and (bool(record.media_type) or record.operation in _UNCOLLECTED_RELEASABLE_OPERATIONS)
             and record.phase not in {"media_readback_error", "media_identity_incomplete", "media_readback_unverified"}
         ):
             ttl = MEDIA_UNCOLLECTED_RELEASE_SECONDS if record.media_type else TASK_UNCOLLECTED_RELEASE_SECONDS
