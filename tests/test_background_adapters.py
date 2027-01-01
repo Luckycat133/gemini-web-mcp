@@ -138,6 +138,11 @@ def test_sync_media_rejects_operation_handle_before_client_or_dispatch(monkeypat
 def test_research_wait_override_and_sync_handle_rejection_are_preflight(monkeypatch):
     submit = AsyncMock(return_value=accepted())
     monkeypatch.setattr(background, "submit_research", submit)
+    # Sync research now initializes the bound client before obtaining it.
+    # This adapter test must never touch real credential/token discovery.
+    initialize = AsyncMock()
+    monkeypatch.setattr(research, "initialize_client", initialize)
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-research-preflight-account")
     entered = []
     def stop_at_sync_client():
         entered.append(True)
@@ -157,4 +162,5 @@ def test_research_wait_override_and_sync_handle_rejection_are_preflight(monkeypa
             pass
     asyncio.run(run())
     assert entered == [True]
+    initialize.assert_awaited_once_with()
     submit.assert_not_awaited()

@@ -381,11 +381,6 @@ def test_chat_success_records_requested_effective_and_verification_metadata(monk
         "schedule_remote_chat_cleanup_from_response",
         lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(
-        chat_tools,
-        "parse_response",
-        lambda _response, _model: [TextContent(type="text", text="done")],
-    )
     primary = MCPServer("success-metadata")
     chat_tools.register_chat_tools(primary)
 
@@ -400,6 +395,7 @@ def test_chat_success_records_requested_effective_and_verification_metadata(monk
     payload = _payload(content[0])
 
     assert payload["ok"] is True
+    assert "done" in content[0].text and "Remote chat ID: c_fixture" in content[0].text
     assert payload["meta"]["requested_backend"] == "flash"
     assert payload["meta"]["effective_backend"] == "web-flash"
     assert payload["meta"]["verification_status"] == "upstream_response_received"

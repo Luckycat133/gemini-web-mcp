@@ -45,7 +45,7 @@ from gemini_web_core.constants import normalize_model_alias, resolve_model_name
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperationData, OperationState, result_from_exception
 from ..services.attachment_observation import AttachmentObservation, attachments_match
-from ..services.search import ObservedSource, invalid_reply_result, reply_shape_valid, response_evidence, source_warnings
+from ..services.search import ObservedSource, invalid_reply_result, response_evidence, source_warnings
 from ..services.understanding import (
     UnderstandingOutcome, input_id_label, normalize_understand_inputs as _normalize_understand_inputs,
     prepare_understand_inputs,
@@ -200,7 +200,7 @@ def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
     show_session_id: bool = False, compact: bool = False,
 ) -> list[TextContent]:
-    if result.ok and result.data is not None and not reply_shape_valid(result.data.response):
+    if result.ok and result.data is not None and result.data.reply is None:
         result = invalid_reply_result(result)
     if not result.ok:
         if session_id is None:
@@ -214,14 +214,16 @@ def _render_ask_response(
         return domain_text(result, text, data=data)
     chat_data = result.data
     assert chat_data is not None
-    evidence = response_evidence(chat_data.responses, chat_data.response,
-                                 stream_text=chat_data.stream_text, observed_at=result.meta.observed_at,
+    reply = chat_data.reply
+    assert reply is not None
+    evidence = response_evidence(chat_data.reply_frames, reply,
+                                 answer_override=chat_data.answer_text, observed_at=result.meta.observed_at,
                                  strip_followups=compact)
     display_text = evidence.answer
     data = {
         "requested_model": chat_data.requested_model,
         "effective_model": chat_data.effective_model,
-        "observed_backend": observed_backend_from_response(chat_data.response),
+        "observed_backend": observed_backend_from_response(reply),
         "lifecycle": chat_data.lifecycle,
         "grounding_state": evidence.grounding_state,
         "sources": evidence.sources,
@@ -238,7 +240,7 @@ def _render_ask_response(
         display_text += "\n\nLocal attachment changed; the reply may not describe the current file."
     result = replace(result, warnings=(*result.warnings, *source_warnings(evidence.sources)))
     content = parse_response(
-        chat_data.response, model, text_override=display_text,
+        reply, model, text_override=display_text,
         show_remote_chat_id=not compact or chat_data.lifecycle.retain_chat,
     )
     if show_session_id:

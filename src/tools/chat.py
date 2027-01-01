@@ -32,6 +32,7 @@ from ..services import (
     SessionMessageRequest,
     StartSessionRequest,
 )
+from ..services.search import invalid_reply_result
 from ..services.session_access import read_session_inventory, public_session_items, reset_owned_session
 from .annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READ_ONLY_LOCAL
 from .utils import parse_response, validate_image_paths
@@ -112,11 +113,13 @@ def _register_conversation_tools(mcp: MCPServer, chat_service) -> None:
                 include_gem_argument=True,
             )
         )
+        if result.ok and result.data is not None and result.data.reply is None:
+            result = invalid_reply_result(result)
         if not result.ok or result.data is None:
             return domain_text(result, domain_failure_text(result))
         logger.info(f"正在使用 {result.data.effective_model} 生成响应...")
         return attach_domain_result(
-            parse_response(result.data.response, model),
+            parse_response(result.data.reply, model, text_override=result.data.answer_text),
             result,
             data={
                 "model": result.data.requested_model,
@@ -204,6 +207,8 @@ def _register_conversation_tools(mcp: MCPServer, chat_service) -> None:
                 cleanup_source="gemini_send_message",
             )
         )
+        if result.ok and result.data is not None and result.data.reply is None:
+            result = invalid_reply_result(result)
         if not result.ok or result.data is None:
             return domain_text(
                 result,
@@ -212,7 +217,7 @@ def _register_conversation_tools(mcp: MCPServer, chat_service) -> None:
             )
         return domain_text(
             result,
-            result.data.response.text,
+            result.data.answer_text,
             data={
                 "session_id": session_id,
                 "model": result.data.requested_model,
@@ -300,27 +305,13 @@ def _register_streaming_tools(mcp: MCPServer, chat_service) -> None:
                 include_gem_argument=True,
             ),
         )
+        if result.ok and result.data is not None and result.data.reply is None:
+            result = invalid_reply_result(result)
         if not result.ok or result.data is None:
             return domain_text(result, domain_failure_text(result))
-        if result.data.response is not None:
-            return attach_domain_result(
-                parse_response(
-                    result.data.response,
-                    model,
-                    text_override=(result.data.stream_text or getattr(result.data.response, "text", "")),
-                ),
-                result,
-                data={
-                    "model": result.data.requested_model,
-                    "resolved_model": result.data.effective_model,
-                    "temporary": result.data.temporary,
-                    "stream": result.data.stream,
-                    "lifecycle": result.data.lifecycle,
-                },
-            )
-        return domain_text(
+        return attach_domain_result(
+            parse_response(result.data.reply, model, text_override=result.data.answer_text),
             result,
-            result.data.stream_text,
             data={
                 "model": result.data.requested_model,
                 "resolved_model": result.data.effective_model,
@@ -365,6 +356,8 @@ def _register_streaming_tools(mcp: MCPServer, chat_service) -> None:
                 cleanup_source="gemini_send_message_stream",
             ),
         )
+        if result.ok and result.data is not None and result.data.reply is None:
+            result = invalid_reply_result(result)
         if not result.ok or result.data is None:
             return domain_text(
                 result,
@@ -373,7 +366,7 @@ def _register_streaming_tools(mcp: MCPServer, chat_service) -> None:
             )
         return domain_text(
             result,
-            result.data.stream_text,
+            result.data.answer_text,
             data={
                 "session_id": session_id,
                 "model": result.data.requested_model,

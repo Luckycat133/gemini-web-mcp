@@ -27,7 +27,6 @@ from ..domain import (
     DomainErrorCode,
     DomainResult,
     DomainWarning,
-    is_valid_remote_chat_id,
 )
 from ..services import (
     artifact_exception_result,
@@ -40,7 +39,8 @@ from ..services import (
     response_chat_id,
 )
 from ..services.attachment_observation import AttachmentObservation, invalidate_attachment_artifact
-from ..services.search import reply_shape_valid, response_evidence, source_warnings
+from ..services.reply_collection import ReplyCallbackSnapshots, ReplyIdentity, ReplyShapeChanged
+from ..services.search import response_evidence, source_warnings
 from ..services.web_urls import is_http_url
 from .annotations import MUTATES_REMOTE
 from .utils import validate_local_file_path
@@ -70,18 +70,21 @@ class _AnalysisCleanupObserver:
         self.failed: set[str] = set()
         self.chat_id: str | None = None
         self.conflict = False
+        self.identity = ReplyIdentity()
+        self.reply_callbacks = ReplyCallbackSnapshots()
 
-    def observe(self, value: Any) -> None:
-        metadata = getattr(value, "metadata", None)
-        meta_cid = metadata[0] if isinstance(metadata, (tuple, list)) and metadata else None
-        explicit = getattr(value, "cid", None)
-        observed = {cid for cid in (explicit, meta_cid) if is_valid_remote_chat_id(cid)}
-        if len(observed) > 1 or (self.chat_id and observed and observed != {self.chat_id}):
+    def observe(self, value: Any, *, callback: bool = False) -> None:
+        try:
+            observed = ReplyIdentity.observed(value)
+            self.identity = self.identity.merge(ReplyIdentity(observed.cid, observed.rid))
+        except ReplyShapeChanged:
             self.conflict = True
             return
-        if self.conflict or not observed:
+        if callback:
+            self.reply_callbacks.observe(value)
+        if self.conflict or not observed.cid:
             return
-        cid = next(iter(observed))
+        cid = observed.cid
         self.chat_id = cid
         if cid in self.registered:
             return
@@ -135,7 +138,7 @@ async def _generate_analysis(client: Any, prompt: str, *, observer: _AnalysisCle
         kwargs["chat"] = chat
     observer.require_scope()
     try:
-        with observe_cleanup_frames(observer.observe):
+        with observe_cleanup_frames(lambda value: observer.observe(value, callback=True)):
             return await client.generate_content(prompt, timeout=0, **kwargs)
     finally:
         if chat is not None:
@@ -359,14 +362,17 @@ async def _execute_analysis(
         response = await _generate_analysis(client, prompt, observer=observer, **kwargs)
         observer.observe(response)
         observer.require_scope()
-        if not reply_shape_valid(response):
-            raise _AnalysisIdentityChanged("Invalid selected reply")
+        try:
+            reply = observer.reply_callbacks.delivered(response)
+            observer.identity.merge(ReplyIdentity(reply.identity.cid, reply.rid))
+        except ReplyShapeChanged as error:
+            raise _AnalysisIdentityChanged("Invalid selected reply") from error
         if observation is not None and not observation.matches():
             raise _AnalysisAttachmentChanged()
-        result = _analysis_result(response, context, observer.chat_id)
+        result = _analysis_result(reply, context, observer.chat_id)
         assert result.data is not None
-        result_text = _response_result_text(response)
-        if observer.chat_id and response_chat_id(response) != observer.chat_id:
+        result_text = _response_result_text(reply)
+        if observer.chat_id and response_chat_id(reply) != observer.chat_id:
             result_text += f"\n\nRemote chat ID: {observer.chat_id}"
         if not result.ok:
             result_text = failure_message

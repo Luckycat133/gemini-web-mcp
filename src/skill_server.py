@@ -71,6 +71,7 @@ from .services import (
     response_chat_id,
     merge_artifacts,
 )
+from .services.search import invalid_reply_result
 from .services.browser_profiles import normalize_browser_profiles, selection_label
 from .services.prompt_catalog import CompactPromptManager as PromptManager, PromptCatalog, prompt_error_message
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
@@ -418,6 +419,8 @@ async def chat(
                     delete_after_seconds=delete_after_seconds,
                 )
             )
+            if result.ok and result.data is not None and result.data.reply is None:
+                result = invalid_reply_result(result)
             if not result.ok or result.data is None:
                 return domain_text(
                     result,
@@ -440,11 +443,13 @@ async def chat(
                 )
             )
 
+        if result.ok and result.data is not None and result.data.reply is None:
+            result = invalid_reply_result(result)
         if not result.ok or result.data is None:
             return domain_text(result, domain_failure_text(result))
 
         return attach_domain_result(
-            _format_response(result.data.response),
+            _format_response(result.data.reply, text_override=result.data.answer_text),
             result,
             data=(
                 {
@@ -1586,6 +1591,8 @@ async def _session_send(
             cleanup_source="skill_session:send",
         )
     )
+    if result.ok and result.data is not None and result.data.reply is None:
+        result = invalid_reply_result(result)
     if not result.ok or result.data is None:
         return domain_text(
             result,
@@ -1593,7 +1600,7 @@ async def _session_send(
              if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
         )
     return attach_domain_result(
-        _format_response(result.data.response),
+        _format_response(result.data.reply, text_override=result.data.answer_text),
         result,
         data={
             "session_id": session_id,
@@ -1889,12 +1896,14 @@ def _format_response(
     media_type: str = "",
     backend_label: str | None = None,
     backend_note: str | None = None,
+    *, text_override: str | None = None,
 ) -> list[TextContent]:
     """Format Gemini response to TextContent."""
     parts = []
 
-    if response.text:
-        parts.append(response.text)
+    text = response.text if text_override is None else text_override
+    if text:
+        parts.append(text)
 
     images = response_image_items(response, generated_only=media_type == "image")
     if images:

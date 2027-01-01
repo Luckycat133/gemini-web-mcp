@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
@@ -17,6 +17,7 @@ from ..domain import (
     result_from_exception,
 )
 from gemini_web_core.infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
+from .reply_collection import maybe_snapshot
 from .artifacts import observed_backend_from_response
 from .chat import ChatOperationData, ChatRequest, ChatService
 from .web_urls import is_http_url
@@ -93,16 +94,20 @@ class ResponseEvidence:
 
 def response_evidence(
     responses: Sequence[Any], response: Any, *, stream_text: str = "",
-    observed_at: str | None = None, strip_followups: bool = False,
+    observed_at: str | None = None, strip_followups: bool = False, answer_override: str | None = None,
 ) -> ResponseEvidence:
     """Use the same selected reply for visible answer and source evidence."""
-    if not reply_shape_valid(response):
+    snapshot = maybe_snapshot(response)
+    if snapshot is None:
         return ResponseEvidence("", GroundingState.UNAVAILABLE, (), 0, observed_at)
-    final_text = _answer_text(response)
-    answer = final_text if final_text.strip() else stream_text
+    # A chat service's collection receipt has already normalized the
+    # selected reply. Direct/legacy callers without the receipt retain the
+    # exact nonempty terminal snapshot (or their supplied stream fallback).
+    final_text = snapshot.text
+    answer = answer_override if answer_override is not None else (final_text if final_text.strip() else stream_text)
     if strip_followups:
         answer = _TRAILING_FOLLOW_UPS.sub("", answer)
-    sources = observed_sources_from_frames(responses, response, final_answer=answer)
+    sources = observed_sources_from_frames(responses, snapshot, final_answer=answer)
     answer = answer.strip()
     return ResponseEvidence(answer, _classify_grounding(answer, sources), sources, len(sources), observed_at)
 
@@ -158,10 +163,10 @@ class SearchService:
 
         chat_data = chat_result.data
         assert chat_data is not None
-        response = chat_data.response
-        if not reply_shape_valid(response):
+        response = chat_data.reply
+        if response is None:
             return _search_failure(request, invalid_reply_result(chat_result))
-        evidence = response_evidence(chat_data.responses, response, stream_text=chat_data.stream_text,
+        evidence = response_evidence(chat_data.reply_frames, response, answer_override=chat_data.answer_text,
                                      observed_at=chat_result.meta.observed_at)
         # Keep upstream source order within each class. A short result must
         # not hide every supporting source behind earlier retrieved-only URLs.
@@ -216,46 +221,9 @@ class SearchService:
         return _search_failure(request, classified)
 
 
-def _field(value: Any, name: str, default: Any = None) -> Any:
-    """SDK selected-candidate properties may raise on changed DTO shapes."""
-    try:
-        return getattr(value, name, default)
-    except (AttributeError, IndexError, TypeError, ValueError):
-        return default
-
-
-def _sequence(value: Any) -> Sequence[Any]:
-    return value if isinstance(value, (tuple, list)) else ()
-
-
-def _selected_candidate(response: Any) -> Any:
-    candidates = _sequence(_field(response, "candidates"))
-    chosen = _field(response, "chosen", 0)
-    return candidates[chosen] if type(chosen) is int and 0 <= chosen < len(candidates) else None
-
-
-def _canonical_id(value: Any) -> str | None:
-    return value if (isinstance(value, str) and value
-                     and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)) else None
-
-
 def reply_shape_valid(response: Any) -> bool:
-    """Reject an invalid selected candidate or contradictory conversation DTO."""
-    if response is None:
-        return False
-    candidates = _field(response, "candidates")
-    if candidates is not None:
-        selected = _selected_candidate(response)
-        if selected is None:
-            return False
-        explicit_rcid = _field(response, "rcid")
-        if explicit_rcid is not None and explicit_rcid != _field(selected, "rcid"):
-            return False
-    metadata = _sequence(_field(response, "metadata"))
-    explicit_cid = _field(response, "cid")
-    if explicit_cid and metadata and metadata[0] and explicit_cid != metadata[0]:
-        return False
-    return True
+    """Check the same exact selected reply used for answers and sources."""
+    return maybe_snapshot(response) is not None
 
 
 _EVIDENCE_STRENGTH = {"retrieved_only": 0, "source_attribution": 1, "citation": 2}
@@ -267,12 +235,21 @@ def _merge_source(sources: dict[str, ObservedSource], source: ObservedSource) ->
         sources[source.url] = source
 
 
+def _attribution_supports(item: CandidateSourceEvidence, answer: str) -> bool:
+    try:
+        return attribution_matches_answer(item, answer)
+    except (TypeError, ValueError, UnicodeError):
+        # Unrecognized span evidence can still establish retrieval, not support.
+        return False
+
+
 def observed_sources_from_response(response: Any, *, final_answer: str | None = None) -> tuple[ObservedSource, ...]:
     """Collect only valid selected-candidate sources, with truthful support."""
-    if not reply_shape_valid(response):
+    snapshot = maybe_snapshot(response)
+    if snapshot is None:
         return ()
     sources: dict[str, ObservedSource] = {}
-    current_answer = _answer_text(response)
+    current_answer = snapshot.text
     target_answer = current_answer if final_answer is None else final_answer
     # The SDK exposes ordinary citations without an answer span. An early
     # citation can support the unchanged text prefix, but not an answer that
@@ -283,24 +260,18 @@ def observed_sources_from_response(response: Any, *, final_answer: str | None = 
     unchanged = bool(prefix and (target == prefix or
         (target.startswith(prefix) and len(target) > len(prefix) and target[len(prefix)].isspace())))
     citation_role = "citation" if unchanged else "retrieved_only"
-    selected = _selected_candidate(response)
-    citation_owner = selected if selected is not None else response
-    for citation in _sequence(_field(citation_owner, "citations")):
-        raw_url = _citation_field(citation, "url")
-        url = raw_url.strip(" ") if isinstance(raw_url, str) else ""
+    for citation in snapshot.citations:
+        url = citation.url.strip(" ") if isinstance(citation.url, str) else ""
         if not is_http_url(url):
             continue
-        title = _citation_field(citation, "title")
-        title_text = title.strip() if isinstance(title, str) else ""
+        title_text = citation.title.strip() if citation.title is not None else ""
         _merge_source(sources, ObservedSource(url=url, title=title_text or None, role=citation_role))
-
-    if selected is not None:
-        for item in _sequence(_field(selected, "_retrieved_sources")):
-            if not isinstance(item, CandidateSourceEvidence) or not is_http_url(item.url):
-                continue
-            verified = attribution_matches_answer(item, current_answer) and attribution_matches_answer(item, target_answer)
-            role = "source_attribution" if verified else "retrieved_only"
-            _merge_source(sources, ObservedSource(url=item.url, title=item.title, role=role))
+    for item in snapshot.retrieved_sources:
+        if not is_http_url(item.url):
+            continue
+        verified = _attribution_supports(item, current_answer) and _attribution_supports(item, target_answer)
+        role = "source_attribution" if verified else "retrieved_only"
+        _merge_source(sources, ObservedSource(url=item.url, title=item.title, role=role))
     return tuple(sources.values())
 
 
@@ -308,31 +279,21 @@ def observed_sources_from_frames(
     responses: Sequence[Any], final_response: Any, *, final_answer: str | None = None,
 ) -> tuple[ObservedSource, ...]:
     """Preserve sources only from the exact selected conversation/turn/candidate."""
-    answer = _answer_text(final_response) if final_answer is None else final_answer
-    if not reply_shape_valid(final_response):
+    terminal = maybe_snapshot(final_response)
+    if terminal is None:
         return ()
-    anchor = _reply_identity(final_response)
+    answer = terminal.text if final_answer is None else final_answer
+    anchor = terminal.identity.exact
     if anchor is None:
-        return observed_sources_from_response(final_response, final_answer=answer)
+        return observed_sources_from_response(terminal, final_answer=answer)
     sources: dict[str, ObservedSource] = {}
-    for frame in (*responses, final_response):
-        if _reply_identity(frame) != anchor:
+    for frame in (*responses, terminal):
+        snapshot = maybe_snapshot(frame)
+        if snapshot is None or snapshot.identity.exact != anchor:
             continue
-        for source in observed_sources_from_response(frame, final_answer=answer):
+        for source in observed_sources_from_response(snapshot, final_answer=answer):
             _merge_source(sources, source)
     return tuple(sources.values())
-
-
-def _reply_identity(response: Any) -> tuple[str, str, str] | None:
-    if not reply_shape_valid(response):
-        return None
-    metadata = _sequence(_field(response, "metadata"))
-    if len(metadata) < 2:
-        return None
-    cid, rid = (_canonical_id(value) for value in metadata[:2])
-    selected = _selected_candidate(response)
-    rcid = _canonical_id(_field(selected, "rcid") if selected is not None else _field(response, "rcid"))
-    return (cid, rid, rcid) if cid and rid and rcid else None
 
 
 def _classify_grounding(answer: str, sources: Sequence[ObservedSource]) -> GroundingState:
@@ -375,20 +336,6 @@ def _normalize_domains(domains: Sequence[str]) -> tuple[str, ...]:
         seen.add(value)
         normalized.append(value)
     return tuple(normalized)
-
-
-def _answer_text(response: Any) -> str:
-    if not reply_shape_valid(response):
-        return ""
-    selected = _selected_candidate(response)
-    text = _field(selected if selected is not None else response, "text", "")
-    return text if isinstance(text, str) else ""
-
-
-def _citation_field(citation: Any, name: str) -> Any:
-    if isinstance(citation, Mapping):
-        return citation.get(name)
-    return _field(citation, name)
 
 
 def invalid_reply_result(original: DomainResult[ChatOperationData]) -> DomainResult[ChatOperationData]:

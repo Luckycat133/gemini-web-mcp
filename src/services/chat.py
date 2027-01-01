@@ -29,7 +29,10 @@ from .artifacts import extract_response_artifacts
 from .attachment_observation import AttachmentObservation, attachments_match
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.deadlines import await_before_deadline
-from gemini_web_core.services.streams import StreamTextAccumulator
+from .reply_collection import (
+    CollectedReply, ReplyIdentity as _ReplyIdentity, ReplyShapeChanged as _ChatIdentityChanged,
+    ReplyCallbackSnapshots, ReplySnapshot, collect_reply, maybe_snapshot, snapshot_reply,
+)
 from gemini_web_core.services.model_policy import ModelSelection, model_policy_scope, model_selection_from_response
 
 
@@ -127,6 +130,31 @@ class ChatOperationData:
         metadata={"domain_exclude": True},
     )
     stream_text: str = field(default="", metadata={"domain_exclude": True})
+    reply_collection: CollectedReply | None = field(default=None, metadata={"domain_exclude": True})
+
+    @property
+    def reply(self) -> ReplySnapshot | None:
+        """Public evidence stays bound to what was observed, not a live DTO."""
+        return self.reply_collection.terminal if self.reply_collection is not None else maybe_snapshot(self.response)
+
+    @property
+    def reply_frames(self) -> tuple[ReplySnapshot, ...]:
+        if self.reply_collection is not None:
+            return self.reply_collection.frames
+        return tuple(snapshot for value in self.responses if (snapshot := maybe_snapshot(value)) is not None)
+
+    @property
+    def answer_text(self) -> str:
+        if self.reply_collection is not None:
+            return self.reply_collection.text
+        reply = self.reply
+        if reply is None:
+            return ""
+        # Compatibility for older in-process service adapters without an
+        # observation receipt: native nonempty snapshots are authoritative.
+        if reply.is_cumulative and reply.text.strip():
+            return reply.text
+        return self.stream_text or reply.text
 
 
 class _ChatAccountChanged(RuntimeError):
@@ -135,44 +163,6 @@ class _ChatAccountChanged(RuntimeError):
 
 class _AttachmentChanged(RuntimeError):
     """An observed local file changed before this request could be submitted."""
-
-
-class _ChatIdentityChanged(RuntimeError):
-    """Two explicit observations describe different upstream replies."""
-
-
-@dataclass(frozen=True)
-class _ReplyIdentity:
-    cid: str | None = None
-    rid: str | None = None
-    rcid: str | None = None
-
-    @staticmethod
-    def _string(value: Any) -> str | None:
-        return value.strip() if isinstance(value, str) and value.strip() else None
-
-    @classmethod
-    def observed(cls, value: Any) -> "_ReplyIdentity":
-        metadata = getattr(value, "metadata", None)
-        values = metadata if isinstance(metadata, (tuple, list)) else ()
-        explicit = getattr(value, "cid", None)
-        cid = explicit if is_valid_remote_chat_id(explicit) else None
-        meta_cid = values[0] if values and is_valid_remote_chat_id(values[0]) else None
-        if cid and meta_cid and cid != meta_cid:
-            raise _ChatIdentityChanged("Conflicting explicit chat identities")
-        rid = cls._string(values[1]) if len(values) > 1 else None
-        # ModelOutput.rcid identifies the selected candidate; its metadata
-        # may still contain the first candidate in the upstream envelope.
-        rcid = cls._string(getattr(value, "rcid", None))
-        if rcid is None and len(values) > 2:
-            rcid = cls._string(values[2])
-        return cls(cid or meta_cid, rid, rcid)
-
-    def merge(self, observed: "_ReplyIdentity") -> "_ReplyIdentity":
-        for current, new in zip((self.cid, self.rid, self.rcid), (observed.cid, observed.rid, observed.rcid)):
-            if current and new and current != new:
-                raise _ChatIdentityChanged("A different reply was returned")
-        return _ReplyIdentity(self.cid or observed.cid, self.rid or observed.rid, self.rcid or observed.rcid)
 
 
 def _cleanup_evidence(
@@ -311,7 +301,8 @@ class ChatService:
             identity = _ReplyIdentity()
             conflict = False
             responses: list[Any] = []
-            collector = StreamTextAccumulator()
+            snapshots: list[ReplySnapshot] = []
+            reply_callbacks = ReplyCallbackSnapshots()
             cleanup_response = None
             chat = None
             completed = False
@@ -328,6 +319,8 @@ class ChatService:
                 except _ChatIdentityChanged:
                     conflict = True
                     return
+                if not response_frame:
+                    reply_callbacks.observe(value)
                 if got.cid:
                     observer.observe(value)
                     if response_frame or cleanup_response is None:
@@ -348,11 +341,14 @@ class ChatService:
                     responses.append(output)
                     observe(output, response_frame=True)
                     ensure_scope()
+                    if output is not None:
+                        snapshots.append(reply_callbacks.delivered(output))
                     return output
                 async for output in client.generate_content_stream(**request_kwargs):
                     responses.append(output)
                     observe(output, response_frame=True)
                     ensure_scope()
+                    snapshots.append(reply_callbacks.delivered(output))
                 return responses[-1] if responses else None
 
             def late(done: asyncio.Future[Any]) -> None:
@@ -412,20 +408,12 @@ class ChatService:
                             upstream_chat_id=identity.cid, retain_chat=request.retain_chat,
                             delete_after_seconds=request.delete_after_seconds, cleanup=cleanup)},
                     )
+                projection = collect_reply(snapshots, stream=stream)
+                # Legacy opaque identifiers can match sources, but cannot
+                # silently contradict a recognized routing identity.
+                identity.merge(_ReplyIdentity(projection.terminal.identity.cid, projection.terminal.rid))
                 if stream:
-                    selected = _ReplyIdentity.observed(response).rcid
-                    candidates = {_ReplyIdentity.observed(value).rcid for value in responses}
-                    identified = {candidate for candidate in candidates if candidate}
-                    if selected is None and len(identified) > 1:
-                        raise _ChatIdentityChanged("The final candidate could not be established")
-                    selected = selected or next(iter(identified), None)
-                    # Candidate-less legacy frames are compatible only when
-                    # there is no evidence of competing selected candidates.
-                    responses = [value for value in responses
-                                 if _ReplyIdentity.observed(value).rcid == selected
-                                 or (_ReplyIdentity.observed(value).rcid is None and len(identified) <= 1)]
-                    for value in responses:
-                        collector.consume(value)
+                    responses = [responses[index] for index in projection.selected_indices]
                 # Cleanup must use the exact proven chat, not a last frame
                 # which omitted its identity or an unrelated callback CID.
                 cleanup_target = cleanup_response if cleanup_response is not None else response
@@ -449,8 +437,8 @@ class ChatService:
                 completed = True  # finalization and bounded pinned fallback have both run
                 if observer.failed:
                     raise RuntimeError("Conversation cleanup could not be persisted.")
-                if (attempt == 0 and is_generation_failure_reply(getattr(response, "text", None) or collector.text)
-                        and not extract_response_artifacts(response)):
+                if (attempt == 0 and is_generation_failure_reply(projection.text)
+                        and not extract_response_artifacts(projection.terminal)):
                     # This is an explicit rejected answer, not an ambiguous
                     # accepted transport failure. Its own chat is already finalized.
                     await asyncio.sleep(0.5)
@@ -464,7 +452,8 @@ class ChatService:
                     ),
                     temporary=request.temporary, remote_chat_id=identity.cid,
                     response=response, responses=tuple(responses) if stream else (),
-                    stream=collector.metadata if stream else None, stream_text=collector.text if stream else "",
+                    stream=projection.stream, stream_text=projection.text if stream else "",
+                    reply_collection=projection,
                 ))
             except _ChatAccountChanged:
                 return self._account_failure()
@@ -620,6 +609,8 @@ class ChatService:
             if hasattr(state.session, "last_output"):
                 state.session.last_output = prior_output
 
+        reply_callbacks = ReplyCallbackSnapshots(retain_stream=stream)
+
         def observe_session(value: Any, *, register: bool = True) -> None:
             if state.account_key != owner:
                 return
@@ -636,6 +627,7 @@ class ChatService:
                 state.unverified_chat_ids.add(cid)
             if register:
                 observer.observe(value)
+                reply_callbacks.observe(value)
 
         send = self._dependencies.send_session_message_stream if stream else self._dependencies.send_session_message
         try:
@@ -675,12 +667,19 @@ class ChatService:
         # Bind a returned terminal identity even if an older client did not
         # call the early-frame observer. Never bind an unrelated/preceding turn.
         try:
-            returned = _ReplyIdentity.observed(final_response)
+            terminal = reply_callbacks.delivered(final_response)
+            returned = _ReplyIdentity.observed(terminal)
         except _ChatIdentityChanged:
             preserve_binding()
             self._protect_ambiguous_session_turn(state, prior_metadata)
-            self._hold_pending_session(state, prior_cid, owner=owner, source=request.cleanup_source)
-            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+            pending = state.pending_turn
+            self._hold_pending_session(state, pending[0] if pending else prior_cid,
+                                       owner=owner, source=request.cleanup_source)
+            if not self._session_owned(state, owner):
+                return self._account_failure()
+            if pending and all(pending):
+                return await self._recover_session_pending(request, state)
+            return self._session_pending_failure()
         if prior_cid and returned.cid and returned.cid != prior_cid:
             preserve_binding()
             self._protect_ambiguous_session_turn(state, prior_metadata)
@@ -692,30 +691,41 @@ class ChatService:
             self._protect_ambiguous_session_turn(state, prior_metadata)
             self._hold_pending_session(state, prior_cid, owner=owner, source=request.cleanup_source)
             return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
-        observe_session(final_response, register=False)
+        observe_session(terminal, register=False)
         if not self._session_owned(state, owner):
             # The original request may have committed. Keep only its opaque
             # identity and its old-account grace period, not its private reply.
-            observe_session(final_response)
+            observe_session(terminal)
             self._protect_ambiguous_session_turn(state, prior_metadata)
             return self._account_failure()
-        if not self._session_reply_matches_pending(state, final_response):
+        if not self._session_reply_matches_pending(state, terminal):
             preserve_binding()
             self._hold_pending_session(state, state.pending_turn[0] if state.pending_turn else prior_cid,
                                        owner=owner, source=request.cleanup_source)
             return await self._recover_session_pending(request, state)
 
-        matching = tuple(response for response in responses if self._session_reply_matches_pending(state, response))
-        collector = StreamTextAccumulator()
-        if stream:
-            for response in matching:
-                collector.consume(response)
-        if not collector.text.strip() and not any(self._session_reply_has_content(value) for value in matching):
-            observe_session(final_response if returned.cid else state.session)
+        try:
+            matching_pairs = []
+            for response in responses:
+                snapshot = terminal if response is final_response else reply_callbacks.delivered(response)
+                if prior_cid and snapshot.identity.cid and snapshot.identity.cid != prior_cid:
+                    continue
+                if self._session_reply_matches_pending(state, snapshot):
+                    matching_pairs.append((response, snapshot))
+            projection = collect_reply(tuple(snapshot for _, snapshot in matching_pairs), stream=stream)
+        except _ChatIdentityChanged:
+            preserve_binding()
+            self._protect_ambiguous_session_turn(state, prior_metadata)
+            self._hold_pending_session(state, prior_cid or returned.cid, owner=owner, source=request.cleanup_source)
+            return self._session_pending_failure() if self._session_owned(state, owner) else self._account_failure()
+        if (not projection.text.strip()
+                and not any(self._session_reply_has_content(snapshot) for _, snapshot in matching_pairs)):
+            observe_session(terminal if returned.cid else state.session)
             self._protect_ambiguous_session_turn(state, prior_metadata)
             if observer.failed:
                 observer.fallback(immediate=False)
             return await self._recover_session_pending(request, state)
+        matching = tuple(matching_pairs[index][0] for index in projection.selected_indices) if stream else ()
 
         cid = returned.cid or prior_cid or self._session_chat_id(state)
         pending_before = state.pending_turn
@@ -742,8 +752,9 @@ class ChatService:
             state.unverified_chat_ids.discard(cid)
             state.pending_turn = None
         return self._session_reply_result(
-            request, state, response=final_response, responses=matching if stream else (),
-            stream_text=collector.text if stream else "", stream=collector.metadata if stream else None,
+            request, state, response=final_response, responses=matching,
+            stream_text=projection.text if stream else "", stream=projection.stream,
+            reply_collection=projection,
             remote_chat_id=cid, cleanup=cleanup, request_id=sent.meta.request_id,
             verification_status=sent.meta.verification_status,
         )
@@ -887,6 +898,10 @@ class ChatService:
             return self._session_pending_failure()
         metadata = [cid, rid, result["rcid"]]
         output = ModelOutput(metadata=metadata, candidates=[Candidate(rcid=result["rcid"], text=result["text"])])
+        try:
+            projection = collect_reply((snapshot_reply(output),), stream=False)
+        except _ChatIdentityChanged:
+            return self._session_pending_failure()
         cleanup = self._completed_session_cleanup(request, state, cid, owner=owner, policy=None, refresh=True)
         if not self._session_owned(state, owner):
             self._hold_pending_session(state, cid, owner=owner, source=request.cleanup_source)
@@ -904,7 +919,8 @@ class ChatService:
         state.pending_turn = None
         state.unverified_chat_ids.discard(cid)
         return self._session_reply_result(
-            request, state, response=output, stream_text=output.text, remote_chat_id=cid, cleanup=cleanup,
+            request, state, response=output, stream_text=projection.text, remote_chat_id=cid, cleanup=cleanup,
+            reply_collection=projection,
             request_id=SessionOperationResult.success(state, output).meta.request_id,
             verification_status="original_session_reply_verified",
         )
@@ -1074,6 +1090,7 @@ class ChatService:
         responses: Sequence[Any] = (),
         stream_text: str = "",
         stream: StreamCollectionMetadata | None = None,
+        reply_collection: CollectedReply | None = None,
         remote_chat_id: str | None,
         cleanup: CleanupObservation,
         request_id: str,
@@ -1105,6 +1122,7 @@ class ChatService:
                 response=response,
                 responses=tuple(responses),
                 stream_text=stream_text,
+                reply_collection=reply_collection,
             ),
             request_id=request_id,
             verification_status=verification_status,
@@ -1160,7 +1178,8 @@ class ChatService:
         request_id: str | None = None,
         verification_status: str = "upstream_response_received",
     ) -> DomainResult[ChatOperationData]:
-        selection = model_selection_from_response(data.response)
+        reply = data.reply
+        selection = model_selection_from_response(reply)
         warnings: list[DomainWarning] = []
         details: dict[str, Any] = {"service": "chat", "lifecycle": data.lifecycle}
         if selection is not None:
@@ -1170,8 +1189,8 @@ class ChatService:
                 warnings.append(DomainWarning(code="model_fallback", message="Verified Flash quota exhaustion selected Flash-Lite for this new request."))
             if not selection.thinking_selectable:
                 warnings.append(DomainWarning(code="thinking_unavailable", message="Thinking strength is fixed in quota fallback; the requested strength was not applied."))
-        final_text = getattr(data.response, "text", None) or data.stream_text
-        if is_generation_failure_reply(final_text) and not extract_response_artifacts(data.response):
+        final_text = data.answer_text
+        if is_generation_failure_reply(final_text) and not extract_response_artifacts(reply):
             return DomainResult.failure(
                 DomainErrorCode.UPSTREAM_REJECTED,
                 "Gemini returned a generation failure notice.",

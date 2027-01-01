@@ -255,8 +255,10 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 
 ### gemini_chat_stream
 
-兼容名称保持不变：工具会收集 Gemini Web 的上游流，归一化 delta、累计文本或混合片段，
-再把正文作为一个 MCP 结果返回；它不声明 MCP 客户端会收到增量内容。
+兼容名称保持不变：工具会收集 Gemini Web 的上游流，再把选定答复的完整正文作为一个
+MCP 结果返回；它不声明 MCP 客户端会收到增量内容。原生 SDK 的累计文本以最后一个
+非空的选定答复快照为准（包括修订），不把旧文本与修订片段拼接；旧式 delta 或未标明
+语义的兼容流仍保留原有收集规则。不一致的答复身份不会被拼成一个结果。
 
 **参数：**
 - `message`: str - 要发送的消息
@@ -269,7 +271,7 @@ report 本地产物；history 的 list/search/read/export/delete 也在 primary 
 
 **结构化结果：** `_meta.domain_result.data.stream.delivery="collected"`，并提供
 `chunk_semantics`、`chunk_count`、`emitted_piece_count`、`duplicate_chunk_count` 和
-`text_length`。累计或重复片段不会让最终正文重复。
+`text_length`。这些计数描述一次性收集的正文，包括累计快照的修订与重复观察，而不是 MCP 增量推送。
 
 ### gemini_start_chat
 
@@ -1001,7 +1003,7 @@ assist 的 `gemini_research(action="start")` 默认返回后台 operation handle
 
 `gemini_search` 与 `gemini_understand` 返回信息而不是 Artifact；Deep Research 报告通过保存的句柄取回，默认在报告提取后清理远端聊天，只有显式保留才支持再次远端读取。对应 Runtime Skill 为 `gemini-assist`。
 
-搜索结果的来源 `role` 为 `citation` 或 `source_attribution` 时，有上游引用或经严格正文片段与 offset 匹配的关联证据；`retrieved_only` 表示观察到来源，但尚未确认它支持回答，因此不会使结果变为 `grounded`。这些标记不保证来源内容或回答本身正确。
+搜索结果的来源 `role` 为 `citation` 或 `source_attribution` 时，有上游引用或经严格正文片段与 offset 匹配的关联证据；`retrieved_only` 表示观察到来源，但尚未确认它支持回答，因此不会使结果变为 `grounded`。这些标记不保证来源内容或回答本身正确。Ask、Search、理解及兼容 Chat 入口按同一选定答复观察发布正文；上游修订后旧片段的来源只有仍匹配最终正文时才保留支持角色，不能将另一轮或另一候选的引用附到本轮。
 
 ---
 

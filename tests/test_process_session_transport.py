@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import asyncio
 import hashlib
+from importlib import import_module
 import json
 import uuid
 import urllib.parse
@@ -15,6 +16,17 @@ import pytest
 
 from gemini_web_core.services import process_session_transport as ps
 from gemini_web_core.services.streams import StreamTextAccumulator
+
+
+def _patch_sdk_attachment_upload(monkeypatch, uploader):
+    """Patch the SDK upload used by the actual core attachment function.
+
+    Earlier cores defined this in the transport facade; split cores retain
+    the transport function but resolve its SDK global in the shell module.
+    Do not create a missing facade attribute or replace the guarded upload.
+    """
+    module = import_module(ps._upload_process_session_files.__module__)
+    monkeypatch.setattr(module, "_sdk_upload_file", uploader)
 
 
 @pytest.mark.parametrize("drift", [None, "account", "session", "closed", "push_id", "reference", "exception", "account_exception"])
@@ -44,7 +56,7 @@ def test_text_attachment_upload_is_account_and_session_bound(monkeypatch, tmp_pa
             raise ConnectionError("upload transport failed")
         return reference
 
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    _patch_sdk_attachment_upload(monkeypatch, upload)
 
     async def run():
         call = ps._upload_process_session_files(client, [str(path)], expected_account=owner, expected_session=session)
@@ -70,7 +82,7 @@ def test_text_attachment_refuses_unrelated_client_before_upload(monkeypatch, tmp
     async def upload(*args, **kwargs):
         uploaded.append(args)
 
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    _patch_sdk_attachment_upload(monkeypatch, upload)
 
     async def run():
         with pytest.raises(ps.ProcessSessionAttachmentScopeChanged):
@@ -214,7 +226,7 @@ def test_attachment_transport_preserves_owner_and_native_dispatch(monkeypatch, t
 
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    _patch_sdk_attachment_upload(monkeypatch, upload)
     monkeypatch.setattr(requests, "AsyncSession", Session)
     monkeypatch.setattr(ps, "parse_process_session_frame", lambda raw: ps.ProcessSessionFrame(
         text="Read partial" if raw == b"partial candidate" else "Read full attachment", cid="c_test",
@@ -390,7 +402,7 @@ def test_expired_sid_recovers_only_the_observed_original_request(monkeypatch, tm
 
     monkeypatch.setattr(client_manager, "get_extra_cookies", lambda: cookies)
     monkeypatch.setattr(ps, "_ensure_shell_config", shell)
-    monkeypatch.setattr(ps, "_sdk_upload_file", upload)
+    _patch_sdk_attachment_upload(monkeypatch, upload)
     monkeypatch.setattr(ps, "parse_process_session_frame", frame)
     monkeypatch.setattr(requests, "AsyncSession", Session)
     attachment = tmp_path / "message.txt"

@@ -33,7 +33,7 @@ from .artifacts import artifact_from_local_path, artifact_from_remote, observed_
 from .attachment_observation import AttachmentObservation, invalidate_attachment_artifact
 from .chat import ChatOperationData, ChatRequest, ChatService
 from .search import (
-    GroundingState, ObservedSource, ResponseEvidence, invalid_reply_result, reply_shape_valid,
+    GroundingState, ObservedSource, ResponseEvidence, invalid_reply_result,
     response_evidence, source_warnings,
 )
 from .web_urls import is_http_url, looks_like_http_uri
@@ -330,10 +330,11 @@ class UnderstandService:
             )
             failure = replace(failure, meta=replace(failure.meta, observed_at=chat_result.meta.observed_at))
             return _understand_failure(task, outcomes, failure, requested_model=request.model)
-        if not reply_shape_valid(chat_data.response):
+        reply = chat_data.reply
+        if reply is None:
             return _understand_failure(task, outcomes, invalid_reply_result(chat_result), requested_model=request.model)
         evidence = response_evidence(
-            chat_data.responses, chat_data.response, stream_text=chat_data.stream_text,
+            chat_data.reply_frames, reply, answer_override=chat_data.answer_text,
             observed_at=chat_result.meta.observed_at,
         )
         analysis = evidence.answer
@@ -363,7 +364,7 @@ class UnderstandService:
                 inputs=final_outcomes,
                 requested_model=chat_data.requested_model,
                 effective_model=chat_data.effective_model,
-                observed_backend=observed_backend_from_response(chat_data.response),
+                observed_backend=observed_backend_from_response(reply),
                 lifecycle=chat_data.lifecycle,
                 grounding_state=evidence.grounding_state,
                 sources=evidence.sources,
