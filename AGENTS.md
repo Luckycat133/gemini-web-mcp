@@ -17,7 +17,7 @@ Python 3.11+, MCP Python SDK v2. `src/server.py` owns the main surface; `src/ski
 - **Web RPC approvals**: In `gemini-web-core` (`gemini_web_core.services.web_task_approvals`), preserve each conversation's existing model (`neon`/`carbon`/`auto`) instead of hardcoding `hydrogen`, and decouple Web RPC polling from Mac AX tree walks.
 - **Gateway boundaries**: In `gemini-web-gateway`, never inject language-steering prompts; fix dropped tools via tool-bridge prompt/schema fidelity; prioritize native behavior, quality, and stability over speed; keep incremental sticky-session turns inline.
 - **Core / API parity & lightweight design**: When updating `gemini-web-core` protocols, error handling, or contracts, sync upper MCP / API / `gemini-web-gateway` surfaces together; keep adapters thin without over-engineered layers.
-- For artifact, onboarding, tool-surface, packaging or release work, read [verification contracts and commands](docs/agent-verification.md). Offline/mock results and live-account results are separate evidence.
+- For artifact, onboarding, account CLI, tool-surface, packaging or release work, read [verification contracts and commands](docs/agent-verification.md). Offline/mock results and live-account results are separate evidence.
 
 ## Commands
 

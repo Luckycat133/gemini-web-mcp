@@ -14,7 +14,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, cast
 
-from src.verification import VERIFICATION_SERVER_NAME, offline_environment
+from src.verification import VERIFICATION_ENV, VERIFICATION_SERVER_NAME, offline_environment
 if __package__:
     from .smoke_profiles import PRIMARY_PROFILE_TOOLS, COMPACT_TOOLS, ASSIST_TOOLS
 else:
@@ -137,6 +137,76 @@ def _start_console_entrypoints() -> None:
                 )
 
 
+def _check_cli_entrypoint() -> dict[str, Any]:
+    """Exercise the actual installed local CLI; do not enter account lifecycle."""
+    from src.adapters.cli_results import strict_json_loads
+
+    executable = shutil.which("gemini-web-cli", path=str(Path(sys.executable).parent))
+    if executable is None:
+        raise RuntimeError("Cannot locate installed account CLI")
+    with tempfile.TemporaryDirectory(prefix="gemini-cli-smoke-") as directory:
+        environment = offline_environment(profile="model", state_directory=Path(directory), verification_only=False)
+
+        def run(*args: str, verification: bool = False) -> subprocess.CompletedProcess[str]:
+            env = dict(environment)
+            if verification:
+                env[VERIFICATION_ENV] = "1"
+            return subprocess.run(
+                [executable, *args], cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+
+        def response(completed: subprocess.CompletedProcess[str], expected_exit: int) -> dict[str, Any]:
+            if completed.returncode != expected_exit:
+                raise RuntimeError("Installed account CLI returned an unexpected exit status")
+            try:
+                payload = strict_json_loads(completed.stdout)
+            except (ValueError, RecursionError):
+                raise RuntimeError("Installed account CLI did not produce one valid JSON result") from None
+            if not isinstance(payload, dict):
+                raise RuntimeError("Installed account CLI returned a malformed JSON result")
+            return payload
+
+        version_result = run("--version")
+        if version_result.returncode != 0 or version_result.stdout.strip() != f"gemini-web-cli {version('gemini-mcp-server')}":
+            raise RuntimeError("Installed account CLI version does not match its owning distribution")
+        help_result = run("--help")
+        if help_result.returncode != 0 or not all(
+            name in help_result.stdout for name in ("doctor", "inventory", "notebooks", "gems", "tasks", "cleanup")
+        ):
+            raise RuntimeError("Installed account CLI help does not expose its expected commands")
+
+        doctor = response(run("--compact", "doctor", "--browser", ""), 0)
+        data = doctor.get("data")
+        if (doctor.get("ok") is not True or doctor.get("command") != "doctor" or doctor.get("tool") != "gemini_doctor"
+                or doctor.get("error") is not None or not isinstance(data, dict) or data.get("safe") is not True
+                or data.get("validate_browser") is not False or data.get("browser") != ""
+                or data.get("overall_status") not in {"ok", "warn", "skip"} or data.get("browser_profiles") != []):
+            raise RuntimeError("Installed account CLI local doctor did not preserve its no-browser diagnostic contract")
+        checks = data.get("checks")
+        if not isinstance(checks, list) or not all(isinstance(check, dict) for check in checks):
+            raise RuntimeError("Installed account CLI doctor returned malformed diagnostic checks")
+        statuses = {check.get("name"): check.get("status") for check in checks}
+        if statuses.get("cookie_status") != "warn" or statuses.get("browser_profiles") != "skip":
+            raise RuntimeError("Installed account CLI local doctor observed unexpected cookie or browser state")
+
+        malformed = run("tasks", "create-schedule", "--schedule", '{"title":"one","title":"two"}')
+        if malformed.returncode != 2 or malformed.stdout.strip() or "unambiguous" not in malformed.stderr:
+            raise RuntimeError("Installed account CLI accepted ambiguous JSON input")
+        moved = run("serve")
+        if moved.returncode != 2 or moved.stdout.strip() or "gemini-web-gateway" not in moved.stderr:
+            raise RuntimeError("Installed account CLI did not preserve its moved-gateway sentinel")
+        refused = response(run("--compact", "models", verification=True), 1)
+        error = refused.get("error")
+        if (refused.get("ok") is not False or refused.get("data") is not None or not isinstance(error, dict)
+                or error.get("domain_code") != "INVALID_ARGUMENT" or "only by the unified function" not in str(error.get("message", ""))):
+            raise RuntimeError("Installed account CLI accepted the function-only verification marker")
+
+    return {"status": "passed", "doctor_status": data["overall_status"], "browser_validation": False,
+            "version": True, "help": True, "ambiguous_input_refused": True, "gateway_moved": True,
+            "function_verification_refused": True}
+
+
 def _call_offline_text_tool() -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="gemini-onboarding-smoke-") as directory:
         environment = offline_environment(profile=None, state_directory=Path(directory), verification_only=False)
@@ -175,6 +245,7 @@ def _main() -> None:
     _check_entry_point_metadata()
     primary_count, compact_count, assist_count = asyncio.run(_check_tool_surfaces())
     _start_console_entrypoints()
+    cli_smoke = _check_cli_entrypoint()
     onboarding = _call_offline_text_tool()
     print(
         json.dumps(
@@ -191,6 +262,7 @@ def _main() -> None:
                 "entrypoints_verified": sorted(EXPECTED_ENTRY_POINTS),
                 "entrypoints_started": sorted(SERVER_ENTRY_POINTS),
                 "normal_startup_smoke": "passed",
+                "cli_local_smoke": cli_smoke,
                 "onboarding_verification_only": onboarding["verification_only"],
                 "onboarding_text_tool": onboarding["text_tool"],
                 "onboarding_mode": onboarding["mode"],

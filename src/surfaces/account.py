@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from .. import __version__
 from ..verification import reject_unsupported_verification
-from ..adapters import MCPServer
+from ..adapters import MCPServer, domain_failure_text, domain_text
+from ..adapters.mcp_sdk import CallToolResult, InputRequiredResult
+from ..domain import DomainErrorCode, DomainResult
 from gemini_web_core.client_wrapper import init_startup_infrastructure, server_lifespan
 from ..tools.chat_management import register_chat_management_tools
 from ..tools.manage import register_history_tools, register_notebook_tools
@@ -57,9 +60,33 @@ def _register_full_tools(server: MCPServer) -> None:
     register_managed_skill_tools(server)
 
 
-def build_server(*, full: bool = False) -> MCPServer:
-    server = MCPServer(name="Gemini account", version=__version__, lifespan=server_lifespan,
-                       instructions=_FULL_INSTRUCTIONS if full else _INSTRUCTIONS, strict_arguments=not full)
+class _CLIAccountServer(MCPServer):
+    """Keep unexpected account exceptions private in the one-shot CLI SDK.
+
+    The SDK otherwise logs the chained upstream exception before the CLI can
+    project its failed response. Preserve normal registration, lifecycle, and
+    typed handler results; only sanitize an exceptional, unverified outcome.
+    """
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> CallToolResult | InputRequiredResult:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except Exception as error:
+            logger.warning("Account CLI tool outcome unverified error_type=%s", type(error).__name__)
+            result: DomainResult[Any] = DomainResult.failure(
+                DomainErrorCode.VERIFICATION_FAILED, "Account tool outcome could not be verified.",
+                verification_status="cli_tool_outcome_unverified",
+                suggested_action="Check existing account or operation state before retrying.",
+            )
+            return CallToolResult(content=[*domain_text(result, domain_failure_text(result))], is_error=True)
+
+
+def build_server(*, full: bool = False, cli: bool = False) -> MCPServer:
+    if cli and not full:
+        raise ValueError("The account CLI requires the full account catalog.")
+    server_type = _CLIAccountServer if cli else MCPServer
+    server = server_type(name="Gemini account", version=__version__, lifespan=server_lifespan,
+                         instructions=_FULL_INSTRUCTIONS if full else _INSTRUCTIONS, strict_arguments=not full)
     register_history_tools(server, {"gemini_history", "gemini_delete_chat"}, compact=True)
     notebook_tools = {"gemini_notebooks", "gemini_move_chat_to_notebook"} if full else {"gemini_notebooks"}
     register_notebook_tools(server, notebook_tools, default_source="notebooklm")

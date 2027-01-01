@@ -4,54 +4,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import redirect_stdout, suppress
+from contextlib import redirect_stdout
 import json
+import logging
 import os
-from pathlib import Path
+from pathlib import Path as Path  # compatibility export for existing importers
 import sys
 from typing import Any
 
-from mcp import Client
-from mcp_types import CallToolResult
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from . import __version__
 from gemini_web_core.client_wrapper import init_startup_infrastructure, reset_client_async
-from .onboarding import domain_result_from_call
+from .adapters.cli_results import CLIResult, project_cli_result, strict_json_loads
+from .adapters.mcp_sdk import CallToolResult, Client, InputRequiredResult
+from .cli_config import CLIConfigurationError, load_mcp_env_defaults
+from .domain import OperationState, result_from_exception
+from .verification import reject_unsupported_verification
 from .services.doctor import doctor_payload
 from .surfaces.account import build_server
 
 
-def load_mcp_env_defaults(config_path: Path | None = None) -> None:
-    """Populate unset GEMINI_* defaults from Antigravity/Claude mcp_config.json."""
-    if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
-        return
-    candidates = (
-        (config_path,)
-        if config_path is not None
-        else (
-            Path.home() / ".gemini/config/mcp_config.json",
-            Path.home() / ".gemini/antigravity/mcp_config.json",
-        )
-    )
-    for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        servers = raw.get("mcpServers") if isinstance(raw, dict) else None
-        if not isinstance(servers, dict):
-            continue
-        for server_key in ("gemini-web-mcp", "gemini-function", "gemini-account"):
-            entry = servers.get(server_key)
-            env_map = entry.get("env") if isinstance(entry, dict) else None
-            if not isinstance(env_map, dict):
-                continue
-            for key, value in env_map.items():
-                if isinstance(key, str) and isinstance(value, (str, int, float, bool)):
-                    os.environ.setdefault(key, str(value).lower() if isinstance(value, bool) else str(value))
-            return
+logger = logging.getLogger(__name__)
+
+
+class CLIInputError(ValueError):
+    """A locally validated argument failed before the account workflow."""
 
 
 def _parse_bool(value: str) -> bool:
@@ -65,9 +43,9 @@ def _parse_bool(value: str) -> bool:
 
 def _parse_json_object(value: str) -> dict[str, Any]:
     try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise argparse.ArgumentTypeError(f"Invalid JSON object: {exc}") from exc
+        parsed = strict_json_loads(value)
+    except (ValueError, RecursionError):
+        raise argparse.ArgumentTypeError("Expected an unambiguous, finite JSON object.") from None
     if not isinstance(parsed, dict):
         raise argparse.ArgumentTypeError("Expected a JSON object.")
     return parsed
@@ -108,9 +86,9 @@ def _apply_restored_cookie_manager(restored: dict[str, Any] | None) -> None:
         pass
 
 
-def _save_cli_browser_session() -> None:
+def _save_cli_browser_session() -> bool | None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1":
-        return
+        return None
     try:
         from gemini_web_core.client_manager import (
             _load_verified_browser_session_cache,
@@ -121,12 +99,12 @@ def _save_cli_browser_session() -> None:
         manager = get_cookie_manager()
         cookie_data = manager.get_cookie()
     except Exception:
-        return
+        return None
     if not cookie_data or not getattr(cookie_data, "psid", None):
-        return
+        return None
     source = str(getattr(cookie_data, "source", "") or "")
     if not source.startswith("browser_"):
-        return
+        return None
     cookies: dict[str, str] = {
         k: v
         for k, v in dict(getattr(cookie_data, "extra_cookies", None) or {}).items()
@@ -144,83 +122,72 @@ def _save_cli_browser_session() -> None:
         cache_psid = current_cache[0].get("__Secure-1PSID", "") if current_cache else ""
         return all(not value or value == bound_psid for value in (environment_psid, current_psid, cache_psid))
 
-    _save_verified_browser_session_cache(cookies, source, guard=owner_current)
+    return _save_verified_browser_session_cache(cookies, source, guard=owner_current)
 
 
-def _extract_domain_payload(result: CallToolResult) -> tuple[bool, Any, list[str], Any]:
-    texts = [
-        text
-        for item in result.content
-        if getattr(item, "type", None) == "text" and isinstance(text := getattr(item, "text", None), str)
-    ]
-    structured: dict[str, Any] | None = None
-    try:
-        parsed = domain_result_from_call(result)
-        if isinstance(parsed, dict):
-            structured = parsed
-    except Exception:
-        structured = None
-    raw_sc = getattr(result, "structured_content", None)
-    if structured is None and isinstance(raw_sc, dict):
-        structured = raw_sc.get("domain_result") if isinstance(raw_sc.get("domain_result"), dict) else raw_sc
-    if structured is None:
-        for text in reversed(texts):
-            try:
-                candidate = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(candidate, dict) and ("ok" in candidate or "items" in candidate or "error" in candidate):
-                structured = candidate
-                break
-    is_err = bool(getattr(result, "is_error", False))
-    combined = "\n\n".join(texts).strip()
-    if structured is not None:
-        if "ok" not in structured and (is_err or combined.lstrip().startswith("❌")):
-            return False, None, texts, {"code": "TOOL_ERROR", "message": combined or "Tool call failed."}
-        ok = bool(structured.get("ok", not is_err))
-        if is_err:
-            ok = False
-        error = structured.get("error")
-        if set(structured) == {"result"} and isinstance(structured.get("result"), list):
-            if texts:
-                try:
-                    parsed_inner = json.loads(texts[-1])
-                except json.JSONDecodeError:
-                    parsed_inner = None
-                data: Any = parsed_inner if isinstance(parsed_inner, dict) else "\n\n".join(texts)
-            else:
-                data = None
-        else:
-            data = structured.get("data", structured if "ok" not in structured else None)
-        return ok, data, texts, error
-    if is_err or combined.lstrip().startswith("❌"):
-        return False, None, texts, {"code": "TOOL_ERROR", "message": combined or "Tool call failed."}
-    return True, None, texts, None
+def _extract_domain_payload(result: CallToolResult | InputRequiredResult) -> tuple[bool, Any, list[str], Any]:
+    """Compatibility accessor for the CLI's machine-readable projection."""
+    projected = project_cli_result(result, allow_implicit_catalog=True)
+    return projected.ok, projected.data, projected.texts, projected.error
 
 
 async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, command_label: str) -> dict[str, Any]:
-    restored = _restore_cli_browser_session()
-    init_startup_infrastructure()
-    _apply_restored_cookie_manager(restored)
-    server = build_server(full=True)
+    # Validate the exact registered contract before discovery, cache restore,
+    # or startup. Full account compatibility tools may otherwise coerce types
+    # or silently discard unknown keys.
+    server = build_server(full=True, cli=True)
     clean_args = {key: value for key, value in arguments.items() if value is not None}
+    tool = next((item for item in await server.list_tools() if item.name == tool_name), None)
+    if (tool is None or arguments.keys() - tool.input_schema.get("properties", {}).keys()
+            or not Draft202012Validator(tool.input_schema).is_valid(clean_args)):
+        raise CLIInputError("CLI arguments do not match the registered account tool schema.")
+
+    projected: CLIResult | None = None
+    dispatched = False
     try:
+        restored = _restore_cli_browser_session()
+        init_startup_infrastructure()
+        _apply_restored_cookie_manager(restored)
         async with Client(server, mode="auto", cache=None) as client:
+            dispatched = True
             result = await client.call_tool(tool_name, clean_args)
+            projected = project_cli_result(result, include_images=clean_args.get("include_image") is True)
+    except Exception as exc:
+        if projected is None:
+            if not dispatched:
+                raise
+            # Once dispatch began, a lost receipt does not prove the action
+            # failed. Return an explicit unknown outcome, never replay it.
+            logger.warning("Account CLI result delivery unverified error_type=%s", type(exc).__name__)
+            projected = CLIResult(False, error={
+                "code": "CLI_RESULT_UNVERIFIED",
+                "message": "Tool outcome could not be verified. Check the existing account or operation state before retrying.",
+            })
+        else:
+            # The tool already returned evidence. A transport teardown failure
+            # cannot undo or replay its verified remote operation.
+            logger.warning("Account CLI transport teardown unverified error_type=%s", type(exc).__name__)
+            projected.warn("CLI_CLEANUP_UNVERIFIED", "Account tool returned, but transport teardown could not be verified.")
+    else:
+        if projected.ok:
+            try:
+                if _save_cli_browser_session() is False:
+                    projected.warn("CLI_SESSION_CACHE_UNVERIFIED", "Verified browser session cache was not updated.")
+            except Exception as exc:
+                logger.warning("Account CLI session cache unverified error_type=%s", type(exc).__name__)
+                projected.warn("CLI_SESSION_CACHE_UNVERIFIED", "Verified browser session cache could not be updated.")
     finally:
-        ok, data, texts, error = _extract_domain_payload(result) if "result" in locals() else (False, None, [], None)
-        if ok:
-            _save_cli_browser_session()
-        with suppress(Exception):
-            await reset_client_async()
-    return {
-        "ok": ok,
-        "command": command_label,
-        "tool": tool_name,
-        "data": data,
-        "text": "\n\n".join(texts) if texts else None,
-        "error": error,
-    }
+        try:
+            cleanup = await reset_client_async()
+            if (projected is not None and cleanup is not None
+                    and (cleanup.ok is not True or cleanup.meta.operation_state != OperationState.COMPLETED)):
+                projected.warn("CLI_CLEANUP_UNVERIFIED", "Client cleanup remains incomplete or unverified.")
+        except Exception as exc:
+            logger.warning("Account CLI cleanup unverified error_type=%s", type(exc).__name__)
+            if projected is not None:
+                projected.warn("CLI_CLEANUP_UNVERIFIED", "Client cleanup could not be verified.")
+    assert projected is not None
+    return projected.envelope(command_label, tool_name)
 
 
 def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -234,6 +201,15 @@ def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             "surface": "usage", "usage_scope": args.scope, "locale": args.locale, "response_format": "json",
         }
     if cmd == "inventory":
+        if args.surface == "notebook_chats":
+            if not args.notebook_id.strip() and not args.notebook_title.strip():
+                raise CLIInputError("Notebook project ID or title is required for notebook_chats.")
+            return "gemini_account_inventory", {
+                "surface": "notebook_chats", "notebook_id": args.notebook_id, "notebook_title": args.notebook_title,
+                "limit": args.limit, "offset": args.offset, "locale": args.locale, "response_format": "json",
+            }
+        if args.notebook_id or args.notebook_title:
+            raise CLIInputError("Notebook project ID/title is only valid for notebook_chats.")
         return "gemini_account_inventory", {
             "surface": args.surface,
             "feature_surface": args.feature_surface,
@@ -256,7 +232,7 @@ def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             return "gemini_notebooks", {
                 "action": sub,
                 "source": args.source,
-                "query": args.query,
+                "query": getattr(args, "query", ""),
                 "notebook_id": getattr(args, "notebook_id", "") or "",
                 "notebook_title": getattr(args, "notebook_title", "") or "",
                 "limit": args.limit,
@@ -437,7 +413,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["capabilities", "status", "features", "links", "usage", "library", "notebooks", "notebook_chats", "scheduled", "modes", "models"],
         default="capabilities",
     )
-    p_inv.add_argument("--feature-surface", default="all")
+    p_inv.add_argument("--feature-surface", choices=[
+        "all", "history", "library", "notebooks", "remy", "sharing", "usage",
+        "personalization", "import", "scheduled", "tool_modes",
+    ], default="all")
+    p_inv.add_argument("--notebook-id", default="", help="Exact Gemini project ID for notebook_chats.")
+    p_inv.add_argument("--notebook-title", default="", help="Gemini project title for notebook_chats.")
     p_inv.add_argument("--limit", type=int, default=20)
     p_inv.add_argument("--offset", type=int, default=0)
     p_inv.add_argument("--locale", default="zh-CN")
@@ -463,7 +444,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_nb_chats = nb_sub.add_parser("chats")
     p_nb_chats.add_argument("--notebook-id", default="")
     p_nb_chats.add_argument("--notebook-title", default="")
-    p_nb_chats.add_argument("--source", choices=["notebooklm", "gemini"], default="notebooklm")
+    p_nb_chats.add_argument("--source", choices=["notebooklm", "gemini"], default="gemini")
     p_nb_chats.add_argument("--limit", type=int, default=20)
     p_nb_chats.add_argument("--offset", type=int, default=0)
     p_nb_chats.add_argument("--locale", default="zh-CN")
@@ -719,24 +700,41 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
             return asyncio.run(_run_refresh_cookies(cookie_values))
         if args.command == "doctor":
             payload = doctor_payload(browser=args.browser, validate_browser=args.validate_browser)
+            status = payload.get("overall_status")
+            valid = status in ("ok", "warn", "skip", "error")
+            ok = valid and status != "error"
             return {
-                "ok": payload.get("overall_status") != "error",
-                "command": label,
-                "tool": "gemini_doctor",
-                "data": payload,
-                "text": None,
-                "error": None,
+                "ok": ok, "command": label, "tool": "gemini_doctor",
+                "data": payload if valid else None, "text": None,
+                "error": None if ok else {
+                    "code": "DOCTOR_ERROR" if valid else "CLI_RESULT_UNVERIFIED",
+                    "message": "Doctor reported a failed or unverified diagnostic result.",
+                },
             }
         tool_name, tool_args = _dispatch_spec(args)
         return asyncio.run(_call_account_tool(tool_name, tool_args, command_label=label))
 
 
+def _command_label(args: argparse.Namespace) -> str:
+    return f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
+
+
+def _execute_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
+    # Config diagnostics and any incidental library output belong to stderr,
+    # and the function-only offline mode must never reach account dispatch.
+    with redirect_stdout(sys.stderr):
+        try:
+            reject_unsupported_verification()
+        except ValueError:
+            raise CLIInputError("Offline verification is supported only by the unified function entrypoint.") from None
+        if args.command != "serve":
+            load_mcp_env_defaults()
+        return _dispatch_args(args, label)
+
+
 def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    load_mcp_env_defaults()
-    label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
-    return _dispatch_args(args, label)
+    args = _build_parser().parse_args(argv)
+    return _execute_args(args, _command_label(args))
 
 
 async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
@@ -774,14 +772,14 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
 def _read_cookie_refresh_input() -> dict[str, str]:
     raw = sys.stdin.read(262145)
     if len(raw) > 262144:
-        raise ValueError("Cookie input exceeds the supported size.")
+        raise CLIInputError("Cookie input exceeds the supported size.")
     try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        raise ValueError("Cookie input must be a cookie-name/value JSON object.") from None
+        value = strict_json_loads(raw)
+    except (ValueError, RecursionError):
+        raise CLIInputError("Cookie input must be an unambiguous cookie-name/value JSON object.") from None
     if (not isinstance(value, dict) or not value.get("__Secure-1PSID")
             or not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())):
-        raise ValueError("Cookie input must contain string names and values, including __Secure-1PSID.")
+        raise CLIInputError("Cookie input must contain string names and values, including __Secure-1PSID.")
     return value
 
 
@@ -869,30 +867,39 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
     }
 
 
+def _exception_envelope(exc: Exception, label: str, *, refresh: bool) -> dict[str, Any]:
+    result = result_from_exception(exc, logger=logger, operation="account_cli")
+    payload = result.to_dict()
+    error = dict(payload["error"])
+    # Preserve the historical exception-class code used by CLI consumers,
+    # adding the typed category rather than exposing arbitrary exception text.
+    error["domain_code"] = error["code"]
+    error["code"] = type(exc).__name__
+    if isinstance(exc, (CLIInputError, CLIConfigurationError)):
+        error["message"] = str(exc)  # locally generated, fixed messages only
+    if refresh:
+        reason = result.meta.details.get("auth_reason")
+        if isinstance(reason, str):
+            error["auth_reason"] = reason
+    return {
+        "ok": False, "command": label, "tool": None, "data": None, "text": None,
+        "error": error, "meta": payload["meta"], "warnings": payload["warnings"],
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-    compact = bool(args.compact)
-    load_mcp_env_defaults()
-    label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
+    args = _build_parser().parse_args(argv)
+    label = _command_label(args)
+    indent = None if args.compact else 2
     try:
-        envelope = _dispatch_args(args, label)
+        envelope = _execute_args(args, label)
+        output = json.dumps(envelope, ensure_ascii=False, indent=indent, allow_nan=False)
     except Exception as exc:
-        envelope = {
-            "ok": False,
-            "command": label,
-            "tool": None,
-            "data": None,
-            "text": None,
-            "error": {"code": type(exc).__name__, "message": str(exc)},
-        }
-        auth_reason = getattr(exc, "auth_reason", None)
-        if args.command == "refresh-cookies" and isinstance(auth_reason, str):
-            envelope["error"]["auth_reason"] = auth_reason
-    indent = None if compact else 2
-    sys.stdout.write(json.dumps(envelope, ensure_ascii=False, indent=indent) + "\n")
+        envelope = _exception_envelope(exc, label, refresh=args.command == "refresh-cookies")
+        output = json.dumps(envelope, ensure_ascii=False, indent=indent, allow_nan=False)
+    sys.stdout.write(output + "\n")
     sys.stdout.flush()
-    raise SystemExit(0 if envelope.get("ok") else 1)
+    raise SystemExit(0 if envelope.get("ok") is True else 1)
 
 
 if __name__ == "__main__":

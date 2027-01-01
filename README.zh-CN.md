@@ -45,7 +45,7 @@ HTTP Chat 保留上游 1095 错误正文及所选模型。文本附件与 SDK �
 
 当前源码版本为 `0.25.37`。稳定版本发布在 `main` 分支，日常迭代在 `dev` 分支。历史 [0.3.0](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) 与较早的 [0.2.2 接口与存储历史](docs/version-history.md#022---2026-10-25) 继续保留。切换已有安装前请先阅读 [源码集成说明](docs/source-update-integration.md)。
 
-统一只暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI，以及本地 Anthropic/OpenAI 兼容 HTTP 网关 `gemini-web-cli serve`：默认原生临时对话隔离记忆、`Auto`、`Helium`（兼容旧 `hydrogen` 别名）、`Neon`、`Carbon` 均默认优先纯 Chat `/v1/processSession` 通道，原生失败返回原错，不自动切换通道或模型、10 分钟滑动粘性提示词缓存、CORS、可选 `GEMINI_GATEWAY_API_KEY` 鉴权与并发排队控制）。
+本项目统一暴露两个命令入口：`gemini-web-mcp`（8 个动宾结构 MCP 工具：`ask-gemini`、`generate-image`、`generate-video`、`generate-music`、`run-research`、`run-task`、`get-operation`、`check-quota`）与 `gemini-web-cli`（账号、历史、Notebook、Task 与清理管理 CLI）。本地 Anthropic/OpenAI 兼容 HTTP 网关已独立为 [`gemini-web-gateway`](https://github.com/Luckycat133/gemini-web-gateway)，保留原生临时对话、纯 Chat `/v1/processSession` 通道、不自动切换通道或模型、粘性提示词缓存和并发排队控制。
 
 `ask-gemini` 支持纯文本、多模态 `inputs`（图片/文件/URL/文本）及基于 Notebook 来源的聊天；`run-task` 启动后台 Task（默认自动批准交互式确认卡片）。长耗时工具均支持通过 MCP `notifications/progress` 上报等待进度，并在等待超时后返回可恢复的 `operation_id`，通过 `get-operation` 无重复重发地查询状态与完整产物。`check-quota` 直接调用 `GET_USAGE_INFO` 返回 5 小时与每周额度剩余/总量、百分比与重置时间。
 
@@ -116,14 +116,34 @@ ClawHub 上的运行 skill 包按 MIT-0 分发；MCP 服务器源码和仓库开
 
 ---
 
-## 🌐 本地 Anthropic / OpenAI HTTP 网关（`gemini-web-cli serve`）
+## 账号管理 CLI：本地诊断和结果证据
+
+`gemini-web-cli` 提供独立的账号及工作区管理，不增加 MCP 工具上下文。
+
+```bash
+gemini-web-cli --help
+gemini-web-cli --compact doctor --browser ""
+gemini-web-cli --compact inventory --surface capabilities
+# 已知 Gemini 项目 ID（不是 NotebookLM 来源）
+gemini-web-cli --compact notebooks chats --notebook-id "<project-id>"
+gemini-web-cli --compact inventory --surface notebook_chats --notebook-id "<project-id>"
+```
+
+执行命令后的 stdout 为一个 JSON 对象，诊断输出写入 stderr。`ok` 和退出码反映工具结果，不等于独立证明所有远端效果；`meta` 与 `warnings` 保留操作状态和核验依据，部分结果依然是部分结果。旧式 JSON 的读回状态保留在 `data` 中。结果未验证（`CLI_RESULT_UNVERIFIED`）或需要交互输入时，先核对已有目标，不盲目重试。显式请求的浏览器内联图片在 `images` 中返回，已保存产物信息仍位于 `data`。Doctor 的警告或跳过状态不代表在线认证通过。
+
+CLI 可依次读取 `~/.gemini/config/mcp_config.json`、`~/.gemini/antigravity/mcp_config.json` 中尚未设置的 `GEMINI_*` 默认值。只选取一个已知 Gemini 配置，不拼接不同账号的 Cookie 组件，账号选择存在冲突时拒绝自动使用。可显式设置所需环境变量，或通过 `GEMINI_WEB_CLI_NO_CONFIG=1` 禁用读取。显式浏览器验证和账号操作可能访问所选账号；普通 Doctor 不证明在线访问。
+
+## 🌐 本地 Anthropic / OpenAI HTTP 网关（`gemini-web-gateway`）
 
 一行命令把已登录的 Chrome Gemini Web 会话暴露成标准 Anthropic（`/v1/messages`）与 OpenAI（`/v1/chat/completions`、`/v1/models`、`/v1/images/generations`）本地接口，直接接入 Claude Code、Cherry Studio、OpenWebUI、LobeChat、ChatBox 或各类 SDK：
 
+按[独立网关仓库文档](https://github.com/Luckycat133/gemini-web-gateway)安装后执行：
+
 ```bash
-uvx --from 'gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-web-cli serve --host 127.0.0.1 --port 18090
+gemini-web-gateway --host 127.0.0.1 --port 18090
 ```
+
+旧命令 `gemini-web-cli serve` 仅输出迁移提示并以状态码 2 退出，不再启动网关。
 
 接入 **Claude Code**（Anthropic 协议）：
 

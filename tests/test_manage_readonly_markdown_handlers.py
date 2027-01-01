@@ -650,8 +650,8 @@ def test_get_scheduled_action_markdown_found_item(monkeypatch):
     assert "时区: Asia/Shanghai" in text
 
 
-def test_get_scheduled_action_top_level_exception(monkeypatch):
-    """_fetch_scheduled_task_by_id 抛异常 → 顶层 except '❌ 读取定时操作失败: {e}'。"""
+def test_get_scheduled_action_top_level_exception(monkeypatch, caplog):
+    """Read failure remains explicit without logging or returning raw upstream text."""
     client = _FakeBatchClient(responses=["r1"], status_code=200)
     _patch_seams(monkeypatch, client)
     monkeypatch.setattr(
@@ -662,4 +662,6 @@ def test_get_scheduled_action_top_level_exception(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_scheduled_action", action_id="task_1"))
     assert "❌ 读取定时操作失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "rpc down" not in result[0].text + caplog.text
+    domain = result[0].meta["domain_result"]
+    assert domain["ok"] is False and domain["error"]["code"]

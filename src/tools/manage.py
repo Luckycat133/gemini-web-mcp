@@ -59,6 +59,7 @@ from ..services.gems import (
     iter_gem_values as registered_iter_gems,
     update_gem as update_gem_service,
 )
+from gemini_web_core.services.deadlines import await_before_deadline
 from gemini_web_core.services.history import (
     account_read_scope, bind_account_read_client, check_account_read,
     clamp_int,
@@ -102,6 +103,8 @@ from ..services.notebooks import (
 from ..services.scheduled import (
     create_daily_action as create_daily_action_service,
     delete_action as delete_action_service,
+    fetch_scheduled_registry as fetch_scheduled_registry_service,
+    fetch_scheduled_task_by_id as fetch_scheduled_task_by_id_service,
     scheduled_daily_payload as registered_scheduled_daily_payload,
 )
 from .annotations import (
@@ -247,31 +250,8 @@ async def _execute_observed_rpc(client, probe: dict[str, str]):
 
 
 async def _fetch_scheduled_registry(client, max_chars: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    probe = _get_probe("scheduled", "scheduled_actions_registry")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    body = bodies[0] if bodies else []
-    raw_entries = body[0] if isinstance(body, list) and body and isinstance(body[0], list) else []
-    entries = [_parse_scheduled_action_task_entry(item, max_chars) for item in raw_entries]
-    diagnostic = {
-        "source_rpc": probe["rpcid"],
-        "observed": probe["observed"],
-        "status_code": getattr(response, "status_code", None),
-        "response_length": len(getattr(response, "text", "") or ""),
-        "body_present": bool(bodies),
-        "raw_entry_count": len(raw_entries),
-        "client_language": getattr(client, "language", None),
-        "client_build_label": getattr(client, "build_label", None),
-        "has_session_id": bool(getattr(client, "session_id", None)),
-        "account_status": str(getattr(client, "account_status", "")),
-    }
-    if not entries:
-        diagnostic["empty_hint"] = (
-            "The current Gemini cookie/session returned an empty scheduled-actions registry. "
-            "If the Gemini Web UI shows scheduled actions, refresh cookies from the same signed-in "
-            "Chrome profile or check Google multi-account context."
-        )
-    return entries, diagnostic
+    """Compatibility seam over the shared strict scheduled read-back parser."""
+    return await fetch_scheduled_registry_service(client, max_chars)
 
 
 def _get_scheduled_task_entry_from_body(body: Any) -> Any:
@@ -290,43 +270,8 @@ async def _fetch_scheduled_task_by_id(
     action_id: str,
     max_chars: int,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    contract = get_contract("scheduled.get")
-    response = await client._batch_execute(
-        [_RawRPCData(contract.rpc_id, contract.build_payload(action_id=action_id))],
-        source_path=contract.source_path,
-        close_on_error=False,
-    )
-    bodies = _extract_rpc_bodies(response.text, contract.rpc_id)
-    body = bodies[0] if bodies else []
-    raw_entry = _get_scheduled_task_entry_from_body(body)
-    entry = _parse_scheduled_action_task_entry(raw_entry, max_chars) if raw_entry is not None else None
-    matched_task = bool(entry and entry.get("id") == action_id)
-    diagnostic = {
-        "source_rpc": contract.rpc_id,
-        "contract_key": contract.key,
-        "observed": contract.observed,
-        "status_code": getattr(response, "status_code", None),
-        "response_length": len(getattr(response, "text", "") or ""),
-        "body_present": bool(bodies),
-        "raw_body_type": type(body).__name__,
-        "raw_top_level_count": len(body) if isinstance(body, list) else None,
-        "matched_task": matched_task,
-        "client_language": getattr(client, "language", None),
-        "client_build_label": getattr(client, "build_label", None),
-        "has_session_id": bool(getattr(client, "session_id", None)),
-        "account_status": str(getattr(client, "account_status", "")),
-    }
-    if entry and not matched_task:
-        diagnostic["returned_id"] = entry.get("id", "")
-    if not matched_task:
-        diagnostic["empty_hint"] = (
-            "The current Gemini cookie/session did not return this scheduled action by id. "
-            "Check that the id belongs to the same Gemini account/profile context."
-        )
-    return (entry if matched_task else None), diagnostic
-
-
-
+    """Compatibility seam over the shared exact-ID scheduled evidence reader."""
+    return await fetch_scheduled_task_by_id_service(client, action_id, max_chars)
 
 
 async def _fetch_native_notebooks(client, locale: str = "zh-CN") -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1170,9 +1115,10 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
         这是只读静态清单；实时 RPC 可达性请配合 gemini_probe_web_features 使用。
         """
         payload = _web_capabilities_payload()
-        if response_format == "json":
-            return _json_response(payload)
-        return [TextContent(type="text", text=_format_web_capabilities_markdown(payload))]
+        result = DomainResult.success(payload, verification_status="static_capability_catalog")
+        text = (json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                if response_format == "json" else _format_web_capabilities_markdown(payload))
+        return domain_text(result, text, use_result_data=True)
 
     @_tool("gemini_get_tool_manifest", READ_ONLY_LOCAL)
     async def gemini_get_tool_manifest(
@@ -1229,25 +1175,20 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 return await tool_functions["gemini_get_usage_limits"](scope=usage_scope, response_format=response_format)
             if surface == "library":
                 return await tool_functions["gemini_list_library_capabilities"](limit=limit, offset=offset, response_format=response_format)
-            if surface == "notebooks":
+            if surface in {"notebooks", "notebook_chats"}:
+                action = "chats" if surface == "notebook_chats" else notebook_action
+                # Source chats belong to the legacy Gemini project catalog,
+                # not NotebookLM. Keep this explicit across compatibility profiles.
+                source = {"source": "gemini"} if action == "chats" else {}
                 return await tool_functions["gemini_notebooks"](
-                    action=notebook_action,
+                    action=action,
                     notebook_id=notebook_id,
                     notebook_title=notebook_title,
                     limit=limit,
                     offset=offset,
                     locale=locale,
                     response_format=response_format,
-                )
-            if surface == "notebook_chats":
-                return await tool_functions["gemini_notebooks"](
-                    action="chats",
-                    notebook_id=notebook_id,
-                    notebook_title=notebook_title,
-                    limit=limit,
-                    offset=offset,
-                    locale=locale,
-                    response_format=response_format,
+                    **source,
                 )
             if surface == "scheduled":
                 return await tool_functions["gemini_list_scheduled_actions"](
@@ -1680,15 +1621,24 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
         if not clean_id:
             return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "action_id 不能为空。"), "❌ action_id 不能为空。")
 
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_scheduled_action")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
-
         safe_chars = min(max(max_chars_per_field, 40), 4000)
         try:
-            item, diagnostic = await _fetch_scheduled_task_by_id(client, clean_id, safe_chars)
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持定时操作 RPC。")
+            try:
+                item, diagnostic = await await_before_deadline(
+                    _fetch_scheduled_task_by_id(account.client, clean_id, safe_chars), timeout=30.0,
+                )
+            except ValueError:
+                raise AccountReadError(
+                    DomainErrorCode.VERIFICATION_FAILED, "Scheduled action read-back could not be verified.", "scheduled_read_unverified",
+                ) from None
+            account.check()
+            if item is not None and item.get("id") != clean_id:
+                raise AccountReadError(
+                    DomainErrorCode.VERIFICATION_FAILED, "Scheduled action response did not match the requested ID.", "scheduled_read_unverified",
+                )
             payload = {
                 "ok": item is not None,
                 "id": clean_id,
@@ -1697,31 +1647,32 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
                 "diagnostic": diagnostic,
                 "item": item,
             }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not item:
-                hint = f" {diagnostic['empty_hint']}" if diagnostic.get("empty_hint") else ""
-                return [TextContent(type="text", text=f"未读取到定时操作: {clean_id}.{hint}")]
-            enabled = item.get("enabled")
-            enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
-            label = f"\n计划: {item['schedule_label']}" if item.get("schedule_label") else ""
-            hour_text = f"\n小时: {item['hour']}" if item.get("hour") is not None else ""
-            timezone_text = f"\n时区: {item['timezone_name']}" if item.get("timezone_name") else ""
-            return [
-                TextContent(
-                    type="text",
-                    text=(
-                        f"## Gemini 定时操作\n"
-                        f"ID: {item.get('id', clean_id)}\n"
-                        f"标题: {item.get('title') or '(untitled)'}\n"
-                        f"状态: {enabled_text}{label}{hour_text}{timezone_text}"
-                    ),
+            if item is None:
+                result = DomainResult.failure(
+                    DomainErrorCode.VERIFICATION_FAILED, "Scheduled action was not observed by its exact ID.",
+                    data=payload, verification_status="scheduled_read_unverified",
                 )
-            ]
-        except Exception as e:
-            logger.error(f"定时操作按 ID 读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取定时操作失败: {str(e)}")]
+                hint = f" {diagnostic['empty_hint']}" if diagnostic.get("empty_hint") else ""
+                text = f"未读取到定时操作: {clean_id}.{hint}"
+            else:
+                result = DomainResult.success(payload, verification_status="scheduled_by_id_verified")
+                enabled = item.get("enabled")
+                enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
+                label = f"\n计划: {item['schedule_label']}" if item.get("schedule_label") else ""
+                hour_text = f"\n小时: {item['hour']}" if item.get("hour") is not None else ""
+                timezone_text = f"\n时区: {item['timezone_name']}" if item.get("timezone_name") else ""
+                text = (
+                    f"## Gemini 定时操作\n"
+                    f"ID: {item.get('id', clean_id)}\n"
+                    f"标题: {item.get('title') or '(untitled)'}\n"
+                    f"状态: {enabled_text}{label}{hour_text}{timezone_text}"
+                )
+            if response_format == "json":
+                text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            account.check()
+            return domain_text(result, text, use_result_data=True)
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取定时操作失败")
 
     @_tool("gemini_create_scheduled_action", MUTATES_REMOTE)
     async def gemini_create_scheduled_action(
@@ -1959,6 +1910,43 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
     tool_functions.update(
         gemini_list_models=gemini_list_models,
     )
+def _gem_invalid(text: str, message: str) -> list[TextContent]:
+    return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, message), text)
+
+
+def _gem_mutation_result(action: str, payload: dict[str, Any], expected_id: str | None = None) -> DomainResult[Any]:
+    identity = payload.get("id")
+    status = payload.get("verification_status")
+    changed = payload.get("changed")
+    allowed = {"verified"} if action == "create" else {"verified", "verified_noop"} if action == "update" else {"verified_deleted"}
+    if (payload.get("ok") is not True or not is_customization_id(identity)
+            or (expected_id is not None and identity != expected_id)
+            or not isinstance(status, str) or status not in allowed or type(changed) is not bool
+            or changed != (status != "verified_noop")):
+        return DomainResult.failure(
+            DomainErrorCode.VERIFICATION_FAILED, "Gem mutation receipt could not be verified.",
+            data={"id": expected_id, "verification_status": "mutation_receipt_unverified"},
+            verification_status="mutation_receipt_unverified",
+            suggested_action="Check the exact Gem catalog before retrying.",
+        )
+    # The service's read-back data can contain full instructions. Do not
+    # expand the compatibility list/write result to reveal those private fields.
+    return DomainResult.success({"id": identity, "changed": changed, "verification_status": status},
+                                verification_status=status)
+
+
+def _gem_mutation_unverified(error: GemMutationNotVerified) -> DomainResult[Any]:
+    return DomainResult.failure(
+        DomainErrorCode.VERIFICATION_FAILED, "Gem mutation outcome is unverified.",
+        data={"id": error.gem_id if is_customization_id(error.gem_id) else None,
+              "verification_status": error.verification_status,
+              "mismatched_fields": [field for field in error.mismatched_fields
+                                    if field in {"name", "description", "instructions"}]},
+        verification_status=error.verification_status,
+        suggested_action="Check the exact Gem catalog before retrying.",
+    )
+
+
 def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
@@ -1984,13 +1972,13 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
         # Reject missing/ambiguous targets before initializing or touching a
         # remote client. A successful initialization may replace the client.
         if action not in {"list", "create", "update", "delete"}:
-            return [TextContent(type="text", text="❌ 无效的 action。")]
+            return _gem_invalid("❌ 无效的 action。", "Invalid Gem action.")
         if action == "create" and not name:
-            return [TextContent(type="text", text="❌ 创建 Gem 需要提供名称。")]
+            return _gem_invalid("❌ 创建 Gem 需要提供名称。", "Gem name is required.")
         if action == "create" and name is not None and not name.strip():
-            return [TextContent(type="text", text="❌ 失败: Gem name must not be empty.")]
+            return _gem_invalid("❌ 失败: Gem name must not be empty.", "Gem name must not be empty.")
         if action in {"update", "delete"} and not gem_id:
-            return [TextContent(type="text", text=f"❌ {'更新' if action == 'update' else '删除'} Gem 需要提供 gem_id。")]
+            return _gem_invalid(f"❌ {'更新' if action == 'update' else '删除'} Gem 需要提供 gem_id。", "Exact Gem ID is required.")
         if action in {"update", "delete"} and not is_customization_id(gem_id):
             return domain_text(DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Exact Gem ID is required."),
                                "Exact Gem ID is required.")
@@ -2016,18 +2004,18 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                 gems = verify_gem_catalog(await account.invoke(read_custom_gems, client, timeout=35))
                 if current_account_key() != owner:
                     raise PermissionError
-                if not gems:
-                    return [TextContent(type="text", text="暂无保存的 Gems。")]
-
+                rows = []
                 gem_list = ["## 💎 Gems 列表"]
                 for i, gem in enumerate(_iter_gem_values(gems), 1):
-                    gem_name = getattr(gem, "name", "Untitled")
-                    gem_id_val = getattr(gem, "id", "")
+                    raw_name = getattr(gem, "name", "Untitled")
+                    gem_name = raw_name if isinstance(raw_name, str) else "Untitled"
+                    gem_id_val = registered_gem_field(gem, "id", "gem_id")[1]
                     raw_desc = getattr(gem, "description", "")
                     gem_desc = raw_desc[:30] if isinstance(raw_desc, str) else ""
+                    rows.append({"id": gem_id_val, "name": gem_name, "description": gem_desc})
                     gem_list.append(f"{i}. {gem_name} (ID: {gem_id_val})\n   {gem_desc}")
-                
-                return [TextContent(type="text", text="\n".join(gem_list))]
+                result = DomainResult.success({"items": rows}, verification_status="custom_gem_catalog_verified")
+                return domain_text(result, "\n".join(gem_list) if rows else "暂无保存的 Gems。", use_result_data=True)
 
             elif action == "create":
                 assert name is not None
@@ -2038,13 +2026,10 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     instructions=instructions or "",
                     expected_account=owner,
                 )
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"✅ Gem 创建成功！\nID: {payload['id']}\n名称: {name}\n"
-                        f"读回校验: {payload['verification_status']}"
-                    ),
-                )]
+                result = _gem_mutation_result("create", payload)
+                text = (f"✅ Gem 创建成功！\nID: {payload['id']}\n名称: {name}\n读回校验: {payload['verification_status']}"
+                        if result.ok else domain_failure_text(result))
+                return domain_text(result, text, use_result_data=True)
 
             elif action == "update":
                 assert gem_id is not None
@@ -2057,25 +2042,37 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                     expected_account=owner,
                 )
                 if payload.get("verification_status") == "target_not_found":
-                    return [
-                        TextContent(
-                            type="text",
-                            text="❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请先重新核对自建 Gem 列表。",
-                        )
-                    ]
-                if not payload.get("ok"):
-                    missing_fields = payload.get("missing_fields", [])
-                    return [TextContent(type="text", text=f"❌ 局部更新 Gem 缺少现有字段: {', '.join(missing_fields)}。请显式提供这些字段后重试。")]
-                if payload.get("changed") is False:
-                    return [TextContent(type="text", text=f"Gem {gem_id} 已处于所请求状态，无需更新。读回校验: {payload['verification_status']}")]
-                return [TextContent(type="text", text=f"✅ Gem {gem_id} 更新成功。读回校验: {payload['verification_status']}")]
+                    return domain_text(DomainResult.failure(
+                        DomainErrorCode.VERIFICATION_FAILED, "Exact Gem target was not observed.",
+                        data={"id": gem_id, "verification_status": "target_not_found"},
+                        verification_status="target_not_found",
+                    ), "❌ 局部更新 Gem 前需要读取现有 Gem，但未找到该 gem_id。请先重新核对自建 Gem 列表。", use_result_data=True)
+                if payload.get("ok") is False and payload.get("verification_status") == "existing_fields_unavailable":
+                    missing_fields = [field for field in payload.get("missing_fields", [])
+                                      if field in {"name", "description", "instructions"}]
+                    return domain_text(DomainResult.failure(
+                        DomainErrorCode.INVALID_ARGUMENT, "Partial Gem update requires unobserved fields.",
+                        data={"id": gem_id, "missing_fields": missing_fields},
+                        verification_status="existing_fields_unavailable",
+                    ), f"❌ 局部更新 Gem 缺少现有字段: {', '.join(missing_fields)}。请显式提供这些字段后重试。", use_result_data=True)
+                result = _gem_mutation_result("update", payload, gem_id)
+                if not result.ok:
+                    text = domain_failure_text(result)
+                elif payload["changed"] is False:
+                    text = f"Gem {gem_id} 已处于所请求状态，无需更新。读回校验: {payload['verification_status']}"
+                else:
+                    text = f"✅ Gem {gem_id} 更新成功。读回校验: {payload['verification_status']}"
+                return domain_text(result, text, use_result_data=True)
 
             elif action == "delete":
                 assert gem_id is not None
                 payload = await delete_gem_service(client, gem_id=gem_id, expected_account=owner)
-                return [TextContent(type="text", text=f"✅ Gem {gem_id} 删除成功。读回校验: {payload['verification_status']}")]
+                result = _gem_mutation_result("delete", payload, gem_id)
+                text = (f"✅ Gem {gem_id} 删除成功。读回校验: {payload['verification_status']}"
+                        if result.ok else domain_failure_text(result))
+                return domain_text(result, text, use_result_data=True)
 
-            return [TextContent(type="text", text="❌ 无效的 action。")]
+            return _gem_invalid("❌ 无效的 action。", "Invalid Gem action.")
 
         except ClientRateLimited as e:
             if current_account_key() != owner:
@@ -2096,12 +2093,18 @@ def _register_gem_tools(mcp: MCPServer, enabled_tool_names: set[str]) -> None:
                                          suggested_action="Check the exact Gem catalog before retrying. If your account uses Skills, manage the Skill explicitly."),
                     "❌ Gem 操作结果未验证；请先检查列表。若账号已迁移至 Skills，可明确选择 Skills 工具。",
                 )
-            if isinstance(e, GemMutationNotVerified) or (type(e) is ValueError and str(e) in {
+            if isinstance(e, GemMutationNotVerified):
+                return domain_text(_gem_mutation_unverified(e), f"❌ 失败: {str(e)}", use_result_data=True)
+            if type(e) is ValueError and str(e) in {
                 "Gem name must not be empty.", "Gem name must not be blank when provided.",
                 "Gem ID must be a canonical nonempty identity.",
-            }):
-                return [TextContent(type="text", text=f"❌ 失败: {str(e)}")]
-            return [TextContent(type="text", text="❌ Gem 操作结果未验证；请先检查列表，不要直接重试。")]
+            }:
+                return _gem_invalid(f"❌ 失败: {str(e)}", str(e))
+            return domain_text(DomainResult.failure(
+                DomainErrorCode.VERIFICATION_FAILED, "Gem operation outcome could not be verified.",
+                verification_status="gem_operation_unverified",
+                suggested_action="Check the exact Gem catalog before retrying.",
+            ), "❌ Gem 操作结果未验证；请先检查列表，不要直接重试。")
 
 
 def register_history_tools(mcp: MCPServer, enabled_tool_names: set[str] | None = None, *, compact: bool = False) -> None:

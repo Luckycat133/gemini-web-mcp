@@ -42,7 +42,7 @@ Gemini Web MCP exposes Gemini Web capabilities to MCP-compatible clients such as
 
 Current version is `0.25.37`. Stable verified releases live on `main` and active development on `dev`. The historical [0.3.0 release](https://github.com/Luckycat133/gemini-web-mcp/releases/tag/v0.3.0) and earlier [0.2.2 interface and storage history](docs/version-history.md#022---2026-10-25) remain documented. Read the [source integration notes](docs/source-update-integration.md) before switching an existing installation.
 
-Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli` (including the local Anthropic/OpenAI-compatible HTTP gateway `gemini-web-cli serve` with native Temporary Chat, `/v1/processSession` Chat transport for Auto, Helium, Neon and Carbon with strict Chat-only execution and no automatic transport/model fallback, 10-minute sticky prompt cache, CORS, optional `GEMINI_GATEWAY_API_KEY` auth, and bounded concurrency control). Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
+Configure the unified `gemini-web-mcp` entrypoint alongside companion `gemini-web-cli`. The local Anthropic/OpenAI-compatible HTTP gateway is the separate [`gemini-web-gateway`](https://github.com/Luckycat133/gemini-web-gateway) package, with native Temporary Chat, `/v1/processSession` Chat transport for Auto, Helium, Neon and Carbon, strict Chat-only execution, sticky prompt caching and bounded concurrency. Enable the 8 verb-object MCP tools (`ask-gemini`, `generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`, `get-operation`, `check-quota`) for Chat & multimodal input analysis (`inputs`), Image generation/editing, Video, Music, Deep Research, Task (with default-on auto-approval across confirmation cards), async handle recovery, and live 5h/weekly credit quota inspection. Account administration (chat history, Notebooks, Skills, cleanup) uses zero-context `gemini-web-cli`. Compatibility catalogs remain available via `--full` / `function-full` and `account-full`.
 
 `ask-gemini` handles ordinary questions, current-web questions, up to 16 mixed multimodal `inputs` (images, local files, URLs, text), multi-turn sessions (`start_session`/`session_id`), and Notebook Q&A (`notebook_ids`), defaulting to discovered `helium` (`4 Helium`, keeping legacy `hydrogen` aliases) with `medium` thinking (`low`/`medium`/`high`; selectable LLMs: `helium`, `neon`, `carbon`, `auto`). Long-running tools (`generate-image`, `generate-video`, `generate-music`, `run-research`, `run-task`) return an operation handle immediately and resume via `get-operation`. A positive `wait_seconds` can emit MCP progress while observing the same operation.
 
@@ -95,14 +95,34 @@ The two roles are intentionally separate: `gemini-web-mcp` is for tool use; `gem
 The runtime skill bundle is released on ClawHub under MIT-0. The MCP server source and the
 repository-development skill remain [AGPL-3.0-only](LICENSE).
 
-## Local Anthropic / OpenAI HTTP Gateway (`gemini-web-cli serve`)
+## Account CLI: local diagnostics and verified results
+
+`gemini-web-cli` provides explicit account and workspace management without adding MCP context.
+
+```bash
+gemini-web-cli --help
+gemini-web-cli --compact doctor --browser ""
+gemini-web-cli --compact inventory --surface capabilities
+# For a known Gemini project (not a NotebookLM source):
+gemini-web-cli --compact notebooks chats --notebook-id "<project-id>"
+gemini-web-cli --compact inventory --surface notebook_chats --notebook-id "<project-id>"
+```
+
+The CLI emits one JSON envelope on stdout after dispatch; diagnostics go to stderr. `ok` and the exit code describe the tool result, not independent proof of every upstream effect. Typed `meta` and `warnings` carry operation state and verification evidence; partial results remain partial. Legacy JSON read-back fields stay in `data`. An unknown outcome (`CLI_RESULT_UNVERIFIED`) or an interactive input request is not a successful receipt: check the existing target before retrying. An explicitly requested browser image is returned in `images`; local artifact identity remains in `data`. Doctor's warning/skip status is a diagnostic, not live authentication evidence.
+
+The CLI may load unset `GEMINI_*` defaults from `~/.gemini/config/mcp_config.json`, then `~/.gemini/antigravity/mcp_config.json`. It selects one recognized Gemini server stanza, never merges credential components from another account, and refuses conflicting account selections. Set the intended environment explicitly or use `GEMINI_WEB_CLI_NO_CONFIG=1` to disable automatic config reading. An explicit browser validation or account operation can access the selected account; ordinary doctor does not prove live access.
+
+## Local Anthropic / OpenAI HTTP Gateway (`gemini-web-gateway`)
 
 Expose your signed-in Gemini Web session as a local Anthropic (`/v1/messages`) and OpenAI (`/v1/chat/completions`, `/v1/models`, `/v1/images/generations`) API server for Claude Code, Cherry Studio, OpenWebUI, LobeChat, ChatBox, or any OpenAI/Anthropic SDK:
 
+Install the standalone gateway using its [repository instructions](https://github.com/Luckycat133/gemini-web-gateway), then run:
+
 ```bash
-uvx --from 'gemini-mcp-server[all] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-web-cli serve --host 127.0.0.1 --port 18090
+gemini-web-gateway --host 127.0.0.1 --port 18090
 ```
+
+The historical `gemini-web-cli serve` command now prints the migration notice and exits with status 2; it does not start a gateway.
 
 Connect **Claude Code** (Anthropic API):
 
