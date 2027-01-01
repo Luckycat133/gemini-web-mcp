@@ -16,7 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
-    "curl-cffi>=0.16.2,<0.18",
+    "curl-cffi>=0.16.2,<0.19",
     "gemini-web-core>=0.1.22,<0.2",
     "gemini-webapi>=2.1.1,<3",
     "jsonschema>=4.0.0,<5",
