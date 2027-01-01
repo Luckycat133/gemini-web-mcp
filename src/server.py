@@ -30,6 +30,7 @@ from .services.manifest import (
 )
 from .tools import groups_enable_manage, register_tools
 from .surfaces.profiles import entrypoint_profile, legacy_profile
+from .verification import reject_unsupported_verification
 from .tools.annotations import READ_ONLY_LOCAL
 
 ResponseFormat = Literal["markdown", "json"]
@@ -229,6 +230,7 @@ def main():
 
         function_main(full=profile == "function-full")
         return
+    reject_unsupported_verification()
     if profile == "account-full":
         from .surfaces.account import main as account_main
 

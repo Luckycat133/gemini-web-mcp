@@ -144,6 +144,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_account_surface.py",
         "tests/test_protocol_smoke.py",
         "tests/test_onboarding.py",
+        "tests/test_onboarding_lifecycle.py",
         "tests/test_onboarding_distribution.py",
         "tests/test_update_local_mcp.py",
         "tests/test_local_update_lifecycle.py",

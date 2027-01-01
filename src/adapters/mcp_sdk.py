@@ -102,11 +102,15 @@ class MCPServer(SDKMCPServer):
     """
 
     def __init__(
-        self, *args: Any, strict_arguments: bool = False, domain_failures_as_tool_errors: bool = False, **kwargs: Any,
+        self, *args: Any, strict_arguments: bool = False, domain_failures_as_tool_errors: bool = False,
+        verification_only: bool = False, **kwargs: Any,
     ) -> None:
+        if verification_only and (not strict_arguments or not domain_failures_as_tool_errors or kwargs.get("lifespan") is not None):
+            raise ValueError("Offline verification requires strict tools and no business lifecycle.")
         super().__init__(*args, **kwargs)
         self._strict_arguments = strict_arguments
         self._domain_failures_as_tool_errors = domain_failures_as_tool_errors
+        self._verification_only = verification_only
 
     async def list_tools(self) -> list[Tool]:
         tools = [_compact_content_output(tool) for tool in await super().list_tools()]
@@ -131,6 +135,8 @@ class MCPServer(SDKMCPServer):
                 raise ToolError("Unknown tool arguments. Use the advertised input schema.")
             if not Draft202012Validator(schema).is_valid(arguments):
                 raise ToolError("Invalid tool arguments. Use the advertised input schema.")
+        if self._verification_only and (name != "ask-gemini" or arguments != {"prompt": ""}):
+            raise ToolError("Verification-only server accepts only the auth-free blank text probe.")
         result = await super().call_tool(name, arguments, context)
         if self._domain_failures_as_tool_errors and isinstance(result, CallToolResult) and result.content:
             first = result.content[0]

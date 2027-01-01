@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from .. import __version__
+from ..verification import reject_unsupported_verification
 from ..adapters import MCPServer
 from gemini_web_core.client_wrapper import init_startup_infrastructure, server_lifespan
 from ..tools.chat_management import register_chat_management_tools
@@ -77,6 +78,7 @@ mcp = build_server()
 def main(*, full: bool = False) -> None:
     logging.basicConfig(level=logging.INFO)
     logger.info("Starting Gemini account (v%s)", __version__)
+    reject_unsupported_verification()
     init_startup_infrastructure()
     server = build_server(full=True) if full else mcp
     server.run()

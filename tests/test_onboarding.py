@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import sys
 from pathlib import Path
 
@@ -43,6 +44,8 @@ def test_preflight_calls_real_offline_text_tool_over_stdio(monkeypatch, tmp_path
     assert payload["status"] == "ok"
     assert payload["mode"] == "offline"
     assert payload["credentials_accessed"] is False
+    assert payload["verification_only"] is True
+    assert payload["server_name"] == "gemini-web-mcp-offline-verification"
     assert payload["text_tool"] == "ask-gemini"
     assert payload["profile"] == "function"
     assert payload["enabled_tools"] == 8
@@ -113,6 +116,7 @@ def test_image_example_requires_verified_file_mime_size_and_dimensions(tmp_path)
             "width": 2,
             "height": 1,
             "verification": "verified",
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
     ]
     assert domain["data"]["effective_backend"] == "Nano Banana 2"
@@ -155,11 +159,9 @@ def test_image_onboarding_polls_same_background_handle_and_verifies_file(monkeyp
     from src import onboarding
 
     image = tmp_path / "result.png"
-    image.write_bytes(base64.b64decode(
+    image_bytes = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQMAAADO7O3JAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURf8AAP///0EdNBEAAAABYktHRAH/Ai3eAAAAB3RJTUUH6ggDByA1n7aAbwAAAApJREFUCNdjYAAAAAIAAeIhvDMAAAAASUVORK5CYII="
-    ))
-    artifact = artifact_from_local_path(ArtifactKind.IMAGE, str(image), requested_backend="flash")
-    artifact_data = artifact_result(ArtifactResultData(state=ArtifactState.LOCAL, artifacts=(artifact,))).to_dict()["data"]
+    )
     calls = []
 
     async def fake_call(name, arguments, **_kwargs):
@@ -169,7 +171,11 @@ def test_image_onboarding_polls_same_background_handle_and_verifies_file(monkeyp
         elif len(calls) == 2:
             data = {"state": "running", "operation_id": arguments["operation_id"]}
         else:
-            data = {**artifact_data, "state": "completed", "operation_id": arguments["operation_id"]}
+            image.write_bytes(image_bytes)
+            artifact = artifact_from_local_path(ArtifactKind.IMAGE, str(image), requested_backend="helium")
+            artifact_data = artifact_result(ArtifactResultData(state=ArtifactState.LOCAL, artifacts=(artifact,))).to_dict()["data"]
+            data = {**artifact_data, "state": "completed", "operation_id": arguments["operation_id"], "artifact_state": "local"}
+        data.update(operation="gemini_generate_image", media_type="image")
         return CallToolResult(content=[TextContent(type="text", text="ok", _meta={"domain_result": {"ok": True, "data": data}})]), "v", "server"
 
     async def no_wait(_seconds):
@@ -203,7 +209,8 @@ def test_image_onboarding_never_resubmits_failed_background_operation(monkeypatc
 
     async def fake_call(name, arguments, **_kwargs):
         calls.append(name)
-        data = {"operation_id": operation_id, "state": "accepted" if len(calls) == 1 else "failed"}
+        data = {"operation_id": operation_id, "state": "accepted" if len(calls) == 1 else "failed",
+                "operation": "gemini_generate_image", "media_type": "image"}
         return CallToolResult(content=[TextContent(type="text", text="ok", _meta={"domain_result": {"ok": True, "data": data}})]), "v", "server"
 
     from contextlib import asynccontextmanager

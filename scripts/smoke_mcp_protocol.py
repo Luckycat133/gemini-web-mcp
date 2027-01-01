@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import shutil
 import sys
 import tempfile
@@ -13,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from mcp import Client, StdioServerParameters, stdio_client
+from src.onboarding import verify_function_catalog, verify_offline_text_result, verification_server_identity
+from src.verification import offline_environment
 
 if __package__:
     from .smoke_profiles import ACCOUNT_TOOLS, ASSIST_TOOLS, FUNCTION_TOOLS
@@ -45,22 +46,7 @@ def _resolve_executable(command: str) -> str:
 
 
 def _safe_environment(profile: str | None, state_directory: Path | None = None) -> dict[str, str]:
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
-        environment.pop(name, None)
-    environment["GEMINI_AUTO_REFRESH"] = "false"
-    environment["GEMINI_TASK_AUTO_APPROVE"] = "false"
-    environment["GEMINI_TASK_WEB_APPROVALS"] = "false"
-    environment["GEMINI_BROWSER_AUTO_LOAD"] = "false"
-    if profile is None:
-        environment.pop("GEMINI_TOOLS", None)
-    else:
-        environment["GEMINI_TOOLS"] = profile
-    if state_directory is not None:
-        environment["GEMINI_OPERATION_DB_PATH"] = str(state_directory / "operations.sqlite3")
-        environment["GEMINI_CLEANUP_DB_PATH"] = str(state_directory / "cleanup.sqlite3")
-    return environment
+    return offline_environment(profile=profile, state_directory=state_directory)
 
 
 def _require_exact_tool_contract(
@@ -108,6 +94,12 @@ async def _handshake(
         async with Client(stdio_client(parameters), mode=mode, cache=None) as client:
             listed = await client.list_tools()
             actual_tools = frozenset(tool.name for tool in listed.tools)
+            _require_exact_tool_contract(command, expected_tools, actual_tools)
+            if len(listed.tools) != len(actual_tools):
+                raise RuntimeError(f"{command} returned duplicate tool names")
+            if expected_tools == FUNCTION_TOOLS:
+                verification_server_identity(client)
+                verify_function_catalog(listed.tools)
             if "gemini_get_tool_manifest" in actual_tools:
                 representative_name = "gemini_get_tool_manifest"
                 representative_arguments = {"response_format": "json"}
@@ -156,8 +148,7 @@ async def _handshake(
             f"is_error={representative.is_error}, result_type={representative.result_type}"
         )
     if representative_name == "ask-gemini":
-        if representative.structured_content is not None or len(representative.content) != 1:
-            raise RuntimeError(f"{command} did not return exactly one ask-gemini text block in {mode} mode")
+        verify_offline_text_result(representative)
         domain = (representative.content[0].meta or {}).get("domain_result")
     else:
         if not isinstance(representative.structured_content, dict):
@@ -177,6 +168,7 @@ async def _handshake(
         "representative_tool": representative_name,
         "result_type": representative.result_type,
         "tools": len(actual_tools),
+        "verification_only": expected_tools == FUNCTION_TOOLS,
     }
 
 
@@ -204,6 +196,9 @@ async def _assist_handshake(
         async with Client(stdio_client(parameters), mode=mode, cache=None) as client:
             listed = await client.list_tools()
             actual_tools = frozenset(tool.name for tool in listed.tools)
+            _require_exact_tool_contract(command, ASSIST_TOOLS, actual_tools)
+            if len(listed.tools) != len(actual_tools) or client.server_info is None or client.server_info.name != ASSIST_SERVER_NAME:
+                raise RuntimeError(f"{command} did not identify its assist catalog")
             representative = await client.call_tool("gemini_search", {"query": ""})
             protocol_version = client.protocol_version
             server_name = client.server_info.name if client.server_info is not None else None
@@ -241,20 +236,14 @@ async def _assist_handshake(
 async def _run(
     function_command: str = "gemini-web-mcp",
 ) -> list[dict[str, object]]:
-    with tempfile.TemporaryDirectory(prefix="gemini-protocol-smoke-") as directory:
-        cwd = Path(directory)
-        results = []
-        for mode in ("auto", "legacy"):
-            results.append(
-                await _handshake(
-                    function_command,
-                    profile=None,
-                    expected_tools=FUNCTION_TOOLS,
-                    cwd=cwd,
-                    mode=mode,
-                )
-            )
-        return results
+    results = []
+    for mode in ("auto", "legacy"):
+        with tempfile.TemporaryDirectory(prefix="gemini-protocol-smoke-") as directory:
+            results.append(await _handshake(
+                function_command, profile=None, expected_tools=FUNCTION_TOOLS,
+                cwd=Path(directory), mode=mode,
+            ))
+    return results
 
 
 def main() -> None:

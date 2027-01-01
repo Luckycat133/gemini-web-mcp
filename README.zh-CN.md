@@ -174,10 +174,10 @@ uv pip install -e ../gemini-auto-approver -e ../gemini-web-core -e '.[all,dev]'
 安装 [uv](https://docs.astral.sh/uv/) 后运行：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 ```
 
-这条命令会在隔离环境中安装源码，启动 `gemini-web-mcp`，核对 8 个动宾结构 MCP 工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。预检不读取 Gemini Cookie，也不向 Gemini 发请求。需要固定版本时，把 `@main` 换成已审核的 commit SHA（或已存在的历史发布 Tag）。
+这条命令隔离安装源码，启动实际 `gemini-web-mcp` 的显式 verification-only 模式，核对同一套 8 个真实注册工具，并用空 `ask-gemini` 的结构化 `INVALID_ARGUMENT` 响应验证连接。该模式不用真实 HOME/账号维护，仅允许空提示校验；所有其他调用拒绝，不代表正常生产启停或真实账号工作流已验证。需要固定版本时，把 `@main` 换成已审核的 commit SHA（或已存在的历史发布 Tag）。
 
 ### 1. 使用已有 Chrome 会话
 

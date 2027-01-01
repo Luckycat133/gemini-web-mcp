@@ -27,6 +27,7 @@ from ..services.media_generation import (
     music_option_arguments, music_options_error, video_options_error,
 )
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
+from ..verification import VERIFICATION_SERVER_NAME, verification_requested
 from ..services.media_inputs import image_workflow_options_error
 from ..services.media_storage import _valid_media_filename
 from gemini_web_core.services.quota import format_quota_markdown
@@ -414,10 +415,13 @@ async def gemini_generate_music(
     )
 
 
-def build_server(*, full: bool = False) -> MCPServer:
-    server = MCPServer(name="gemini-web-mcp", version=__version__, lifespan=server_lifespan,
+def build_server(*, full: bool = False, verification_only: bool = False) -> MCPServer:
+    if verification_only and full:
+        raise ValueError("Offline verification uses the unified function catalog only.")
+    server = MCPServer(name=VERIFICATION_SERVER_NAME if verification_only else "gemini-web-mcp",
+                       version=__version__, lifespan=None if verification_only else server_lifespan,
                        instructions=_INSTRUCTIONS, strict_arguments=not full,
-                       domain_failures_as_tool_errors=not full)
+                       domain_failures_as_tool_errors=not full, verification_only=verification_only)
     if full:
         from ..tools.chat import register_chat_tools
         from ..tools.research import register_research_tools
@@ -455,6 +459,12 @@ mcp = build_server()
 
 def main(*, full: bool = False) -> None:
     logging.basicConfig(level=logging.INFO)
+    if verification_requested():
+        if full:
+            raise ValueError("Offline verification uses the unified function catalog only.")
+        logger.info("Starting verification-only Gemini Web MCP (blank-input probe only)")
+        build_server(verification_only=True).run()
+        return
     logger.info("Starting gemini-web-mcp (v%s)", __version__)
     init_startup_infrastructure()
     (build_server(full=True) if full else mcp).run()

@@ -4,13 +4,13 @@ These examples install the stable `main` branch through `uvx`, which creates an 
 
 ## One-command offline proof
 
-With uv installed, run this command to start `gemini-mcp-function` from the development source, check its six-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. [uv installation](https://docs.astral.sh/uv/)
+With uv installed, run this command to start the actual installed `gemini-web-mcp` entrypoint in verification-only mode, check its eight-tool catalog and verify the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. [uv installation](https://docs.astral.sh/uv/)
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 ```
 
-The command removes Gemini Cookie variables from the child process and makes no Gemini request. Check for `mode=offline`, `credentials_accessed=false`, `profile=function`, `enabled_tools=6`, and `text_tool=gemini_ask`.
+The child has a private home, config/cache and operation/cleanup ledgers; the explicitly named verification-only server does not start account maintenance and refuses every tool call except the blank text probe. Check for `mode=offline`, `verification_only=true`, `credentials_accessed=false`, `profile=function`, `enabled_tools=8`, and `text_tool=ask-gemini`. This is not evidence of normal production startup or live Gemini behavior; those are separate checks.
 
 ## Authentication
 
@@ -76,8 +76,8 @@ The older `gemini-mcp-assist` and `gemini-mcp-skill-server` entrypoints remain c
 Live examples require the flag as well as Cookie configuration. Text uses the function assistance tool:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
-  gemini-mcp-onboarding chat \
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  python -m src.onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
 ```
@@ -85,16 +85,16 @@ uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
 The image example installs the image-verification extra, starts the function surface background task, retrieves the same operation handle, and independently rejects response prose, a remote-only URI, a missing/empty file, MIME mismatch, missing dimensions, or an unverified artifact:
 
 ```bash
-uvx \
-  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-mcp-onboarding image \
+uv run --no-project \
+  --with 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  python -m src.onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \
   --output-dir ./gemini-artifacts \
   --filename onboarding-cat
 ```
 
-Successful JSON contains `local_path`, non-zero `size_bytes`, an `image/*` MIME type, positive `width`/`height`, and `verification=verified`.
+Successful JSON contains a distinct artifact ID, `local_path`, non-zero `size_bytes`, an independently decoded `image/*` MIME type, positive `width`/`height`, locally computed `sha256` and `verification=verified`. The image operation must complete under the original exact handle and image operation identity with a new ordinary output file; aliases, preexisting files and ambiguous evidence are refused. The unified image tool uses its default Helium route and does not accept model overrides (historical default aliases are compatibility labels, not forwarded model selections).
 
 ## Expected routing versus observation
 

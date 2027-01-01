@@ -60,6 +60,7 @@ class FakeInstall:
         self.preflight = preflight or {
             "status": "ok", "profile": "function", "mode": "offline",
             "enabled_tools": 8, "text_tool": "ask-gemini", "credentials_accessed": False,
+            "verification_only": True, "server_name": "gemini-web-mcp-offline-verification",
         }
         self.mutate = mutate
         monkeypatch.setattr(updater, "run", self.run)
@@ -132,13 +133,14 @@ def test_marker_alias_is_never_accepted_or_deleted(tmp_path, monkeypatch, alias)
     assert marker.exists() and foreign.read_text() == digest + "\n"
 
 
-@pytest.mark.parametrize("defect", ["mode", "credentials", "profile"])
+@pytest.mark.parametrize("defect", ["mode", "credentials", "profile", "verification_only", "server_name"])
 def test_preflight_must_prove_offline_installed_contract(tmp_path, monkeypatch, defect):
     wheel = fixture_wheel(tmp_path / "gemini_mcp_server-1.0-py3-none-any.whl")
     releases = tmp_path / "releases"
     releases.mkdir()
     receipt = {"status": "ok", "enabled_tools": 8, "text_tool": "ask-gemini", "profile": "function",
-               "mode": "offline", "credentials_accessed": False}
+               "mode": "offline", "credentials_accessed": False, "verification_only": True,
+               "server_name": "gemini-web-mcp-offline-verification"}
     receipt[defect if defect != "credentials" else "credentials_accessed"] = (
         True if defect == "credentials" else "wrong"
     )

@@ -149,10 +149,10 @@ Set `GEMINI_TASK_PREFER_CONVERSATION_ALLOW=true` on the watcher to prefer “All
 One-command, credential-free proof (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 ```
 
-This installs into an isolated environment, starts `gemini-mcp-function`, verifies its six-tool catalog and checks the typed `INVALID_ARGUMENT` response to an empty `gemini_ask` prompt. It forwards no Gemini Cookies and makes no Gemini request. Replace `@main` with a reviewed commit SHA (or an existing published release tag) for an immutable install.
+This installs into an isolated environment, starts the actual `gemini-web-mcp` entrypoint in its explicitly identified verification-only mode, checks the same eight registered tools and tests the typed `INVALID_ARGUMENT` response to an empty `ask-gemini` prompt. It uses a private home/config/cache/ledger and refuses all other tool calls. This proves installation and the offline protocol, not normal startup or live account behavior. Replace `@main` with a reviewed commit SHA (or an existing published release tag) for an immutable install.
 
 Desktop MCP client configuration for automatic Cookie discovery from an authorized, signed-in Chrome profile. The `all` extra includes browser access, image verification, and Task browser dependencies:
 

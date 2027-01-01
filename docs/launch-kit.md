@@ -14,13 +14,13 @@ Use this evergreen kit when announcing or redistributing Gemini Web MCP. Do not 
 
 ## Verified install snippets
 
-Install in an isolated environment, start the real MCP stdio server, and call an auth-free text tool:
+Install in an isolated environment, start the actual installed MCP stdio entrypoint in its explicitly identified verification-only mode, and call the actual auth-free blank text validation handler. This does not certify the normal production startup or live workflow:
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 ```
 
-Replace the branch after `@` with a reviewed commit SHA for an immutable install. The command checks `profile=function`, `enabled_tools=6` and `text_tool=gemini_ask` without forwarding Gemini Cookies or calling Gemini. Use a separate `gemini-mcp-account` entry for conversation and account management. [Source integration notes](source-update-integration.md)
+Replace the branch after `@` with a reviewed commit SHA for an immutable install. The command checks `profile=function`, `enabled_tools=8`, `text_tool=ask-gemini` and `verification_only=true` without forwarding Gemini Cookies or calling Gemini. Use a separate `gemini-mcp-account` entry for conversation and account management. [Source integration notes](source-update-integration.md)
 
 Install the runtime skill for agents that operate the server:
 
@@ -87,7 +87,7 @@ I built Gemini Web MCP, an agent-first MCP Python SDK v2 gateway plus separate r
 The development source separates Chat, Task, media and research from explicit account administration. Structured media results distinguish expected routing from observed backend evidence and verify local artifacts independently from response prose.
 
 Credential-free MCP preflight:
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 
 The project uses reverse-engineered Gemini Web behavior and carries explicit account/Terms-of-Service risk. PR checks stay offline; live behavior is only claimed when separately observed with an opted-in dedicated account.
 

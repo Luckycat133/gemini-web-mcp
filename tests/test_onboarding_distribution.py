@@ -148,5 +148,7 @@ def test_client_document_explains_optional_account_and_offline_function_prefligh
     text = (PROJECT_ROOT / "docs" / "client-examples.md").read_text(encoding="utf-8")
     assert "gemini-mcp-function" in text and "gemini-mcp-account" in text
     assert "not enabled by the supplied default files" in text
-    assert "INVALID_ARGUMENT" in text and "gemini_ask" in text
+    assert "INVALID_ARGUMENT" in text and "ask-gemini" in text
+    assert "python -m src.onboarding" in text and "enabled_tools=8" in text
+    assert "verification_only=true" in text and "gemini-mcp-onboarding" not in text
     assert "MCP-owned ledger" in text and "never title matches" in text

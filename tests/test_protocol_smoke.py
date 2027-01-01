@@ -175,3 +175,34 @@ def test_default_protocol_smoke_unsets_legacy_profile_and_credentials(monkeypatc
     assert "GEMINI_TOOLS" not in environment and "GEMINI_PSID" not in environment
     assert environment["GEMINI_BROWSER_AUTO_LOAD"] == "false"
     assert environment["GEMINI_CLEANUP_DB_PATH"] == str(tmp_path / "cleanup.sqlite3")
+
+
+def test_protocol_smoke_rejects_unmarked_function_before_call(monkeypatch, tmp_path):
+    from scripts.smoke_profiles import FUNCTION_TOOLS
+
+    class FakeClient:
+        protocol_version = "test-protocol"
+        server_info = SimpleNamespace(name="gemini-web-mcp", version="0.25.37")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def list_tools(self):
+            return SimpleNamespace(tools=[
+                SimpleNamespace(name=name, input_schema={"additionalProperties": False}, output_schema=None)
+                for name in FUNCTION_TOOLS
+            ])
+
+        async def call_tool(self, *_args):
+            pytest.fail("must not dispatch to a non-verification server")
+
+    monkeypatch.setattr(protocol_smoke, "_resolve_executable", lambda _: "/synthetic/entrypoint")
+    monkeypatch.setattr(protocol_smoke, "stdio_client", lambda _: object())
+    monkeypatch.setattr(protocol_smoke, "Client", lambda *_a, **_kw: FakeClient())
+    with pytest.raises(RuntimeError, match="verification-only"):
+        asyncio.run(protocol_smoke._handshake(
+            "fixture", profile=None, expected_tools=FUNCTION_TOOLS, cwd=tmp_path, mode="auto",
+        ))

@@ -18,6 +18,7 @@ except ImportError:
     exit(1)
 
 from . import __version__
+from .verification import reject_unsupported_verification
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
 from .adapters.artifacts import omit_saved_preview
 from gemini_web_core.client_wrapper import (
@@ -1924,6 +1925,7 @@ def _format_response(
 
 def main() -> None:
     """Run the server."""
+    reject_unsupported_verification()
     _init_default_prompts()
 
     # ── 基础设施自动化（AI 不可见）──────────────────────────────

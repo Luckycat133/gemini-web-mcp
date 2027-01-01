@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import Field
 
 from .. import __version__
+from ..verification import reject_unsupported_verification
 from ..adapters import (
     Context,
     MCPServer,
@@ -958,6 +959,7 @@ def main() -> None:
     """Run the gemini_assist_mcp stdio server."""
     logging.basicConfig(level=logging.INFO)
     logger.info("Starting %s (v%s)", SERVER_NAME, __version__)
+    reject_unsupported_verification()
     init_startup_infrastructure()
     mcp.run()
 

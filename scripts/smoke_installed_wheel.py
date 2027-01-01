@@ -9,10 +9,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from importlib.metadata import entry_points, version
+from importlib.metadata import distribution, entry_points, version
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, cast
+
+from src.verification import VERIFICATION_SERVER_NAME, offline_environment
+if __package__:
+    from .smoke_profiles import PRIMARY_PROFILE_TOOLS, COMPACT_TOOLS, ASSIST_TOOLS
+else:
+    from smoke_profiles import PRIMARY_PROFILE_TOOLS, COMPACT_TOOLS, ASSIST_TOOLS  # type: ignore[import-not-found,no-redef]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_ENTRY_POINTS = {
@@ -50,17 +56,16 @@ def _check_package_data() -> dict[str, Any]:
 
 
 def _check_entry_point_metadata() -> None:
-    installed = {item.name: item for item in entry_points(group="console_scripts")}
-    for name, expected_value in EXPECTED_ENTRY_POINTS.items():
-        entry_point = installed.get(name)
-        if entry_point is None:
-            raise RuntimeError(f"Installed wheel is missing console entrypoint {name!r}")
-        if entry_point.value != expected_value:
-            raise RuntimeError(
-                f"Console entrypoint {name!r} targets {entry_point.value!r}, expected {expected_value!r}"
-            )
+    owned = [item for item in distribution("gemini-mcp-server").entry_points if item.group == "console_scripts"]
+    if len(owned) != len(EXPECTED_ENTRY_POINTS) or {item.name: item.value for item in owned} != EXPECTED_ENTRY_POINTS:
+        raise RuntimeError("Installed distribution console entrypoint metadata drifted")
+    discovered = list(entry_points(group="console_scripts"))
+    for entry_point in owned:
+        matching = [item for item in discovered if item.name == entry_point.name]
+        if len(matching) != 1 or matching[0].value != entry_point.value:
+            raise RuntimeError(f"Console entrypoint {entry_point.name!r} is unavailable or ambiguous")
         if not callable(entry_point.load()):
-            raise TypeError(f"Console entrypoint {name!r} does not resolve to a callable")
+            raise TypeError(f"Console entrypoint {entry_point.name!r} does not resolve to a callable")
 
 
 async def _check_tool_surfaces() -> tuple[int, int, int]:
@@ -79,11 +84,11 @@ async def _check_tool_surfaces() -> tuple[int, int, int]:
         raise RuntimeError("Installed function catalog drifted")
     if {tool.name for tool in await account_mcp.list_tools()} != ACCOUNT_TOOLS:
         raise RuntimeError("Installed account catalog drifted")
-    if not {"gemini_chat", "gemini_doctor", "gemini_get_tool_manifest"} <= primary_tools:
+    if primary_tools != PRIMARY_PROFILE_TOOLS["model"]:
         raise RuntimeError(f"Primary installed surface is incomplete: {sorted(primary_tools)}")
-    if compact_tools != {"chat", "create", "edit", "session"}:
+    if compact_tools != COMPACT_TOOLS:
         raise RuntimeError(f"Compact installed surface is incomplete: {sorted(compact_tools)}")
-    if not {"gemini_ask", "gemini_search", "gemini_understand", "gemini_understand_image"} <= assist_tools:
+    if assist_tools != ASSIST_TOOLS:
         raise RuntimeError(f"Assist installed surface is incomplete: {sorted(assist_tools)}")
     from src.adapters.mcp_sdk import MCPServer
     from src.tools import register_tools
@@ -102,20 +107,12 @@ async def _check_tool_surfaces() -> tuple[int, int, int]:
 
 
 def _start_console_entrypoints() -> None:
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
-        environment.pop(name, None)
-    environment["GEMINI_AUTO_REFRESH"] = "false"
-    environment["GEMINI_TASK_AUTO_APPROVE"] = "false"
-    environment["GEMINI_TASK_WEB_APPROVALS"] = "false"
-    environment["GEMINI_BROWSER_AUTO_LOAD"] = "false"
-    environment["GEMINI_TOOLS"] = "model"
-
+    # This is deliberately the NORMAL product startup/EOF smoke, separate
+    # from the auth-free verification-only protocol. Preserve the real
+    # lifecycle here, but give it no user credentials or state files.
     with tempfile.TemporaryDirectory(prefix="gemini-wheel-smoke-") as directory:
         smoke_cwd = Path(directory)
-        environment["GEMINI_OPERATION_DB_PATH"] = str(smoke_cwd / "operations.sqlite3")
-        environment["GEMINI_CLEANUP_DB_PATH"] = str(smoke_cwd / "cleanup.sqlite3")
+        environment = offline_environment(profile="model", state_directory=smoke_cwd, verification_only=False)
         for name in SERVER_ENTRY_POINTS:
             executable = shutil.which(name, path=str(Path(sys.executable).parent))
             if executable is None:
@@ -141,15 +138,8 @@ def _start_console_entrypoints() -> None:
 
 
 def _call_offline_text_tool() -> dict[str, Any]:
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC"):
-        environment.pop(name, None)
-    environment["GEMINI_AUTO_REFRESH"] = "false"
-    environment["GEMINI_TASK_AUTO_APPROVE"] = "false"
-    environment["GEMINI_TASK_WEB_APPROVALS"] = "false"
-
     with tempfile.TemporaryDirectory(prefix="gemini-onboarding-smoke-") as directory:
+        environment = offline_environment(profile=None, state_directory=Path(directory), verification_only=False)
         completed = subprocess.run(
             [sys.executable, "-m", "src.onboarding"],
             cwd=directory,
@@ -171,12 +161,13 @@ def _call_offline_text_tool() -> dict[str, Any]:
     if (payload.get("status") != "ok" or payload.get("text_tool") != "ask-gemini"
             or payload.get("profile") != "function" or payload.get("enabled_tools") != 8):
         raise RuntimeError(f"Onboarding preflight did not call the expected text tool: {payload!r}")
-    if payload.get("credentials_accessed") is not False or payload.get("mode") != "offline":
+    if (payload.get("credentials_accessed") is not False or payload.get("mode") != "offline"
+            or payload.get("verification_only") is not True or payload.get("server_name") != VERIFICATION_SERVER_NAME):
         raise RuntimeError(f"Onboarding preflight did not preserve its offline boundary: {payload!r}")
     return cast(dict[str, Any], payload)
 
 
-def main() -> None:
+def _main() -> None:
     os.environ["GEMINI_TOOLS"] = "model"
     package_path = _assert_installed_import()
     from src.surfaces.catalogs import FUNCTION_TOOLS, ACCOUNT_TOOLS
@@ -197,7 +188,10 @@ def main() -> None:
                 "assist_tools": assist_count,
                 "function_tools": len(FUNCTION_TOOLS),
                 "account_tools": len(ACCOUNT_TOOLS),
-                "entrypoints_started": sorted(EXPECTED_ENTRY_POINTS),
+                "entrypoints_verified": sorted(EXPECTED_ENTRY_POINTS),
+                "entrypoints_started": sorted(SERVER_ENTRY_POINTS),
+                "normal_startup_smoke": "passed",
+                "onboarding_verification_only": onboarding["verification_only"],
                 "onboarding_text_tool": onboarding["text_tool"],
                 "onboarding_mode": onboarding["mode"],
                 "status": "ok",
@@ -205,6 +199,21 @@ def main() -> None:
             sort_keys=True,
         )
     )
+
+
+
+def main() -> None:
+    original = dict(os.environ)
+    with tempfile.TemporaryDirectory(prefix="gemini-installed-discovery-") as directory:
+        try:
+            os.environ.clear()
+            os.environ.update(offline_environment(
+                profile="model", state_directory=Path(directory), verification_only=False, inherited=original,
+            ))
+            _main()
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
 
 
 if __name__ == "__main__":

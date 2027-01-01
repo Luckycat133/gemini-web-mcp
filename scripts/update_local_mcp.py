@@ -526,9 +526,11 @@ def _verify_preflight(uv: str, runtime: Path, *, offline: bool) -> None:
             result = json.loads(run(str(bins / "python"), "-m", "src.onboarding", "--server-command", str(bins / "gemini-web-mcp"),
                                     "preflight", env=env, cwd=scratch))
             expected = {"status": "ok", "profile": "function", "mode": "offline", "enabled_tools": 8,
-                        "text_tool": "ask-gemini", "credentials_accessed": False}
+                        "text_tool": "ask-gemini", "credentials_accessed": False, "verification_only": True,
+                        "server_name": "gemini-web-mcp-offline-verification"}
             if (not isinstance(result, dict) or any(result.get(key) != value for key, value in expected.items())
-                    or result.get("credentials_accessed") is not False or type(result.get("enabled_tools")) is not int):
+                    or result.get("credentials_accessed") is not False or result.get("verification_only") is not True
+                    or type(result.get("enabled_tools")) is not int):
                 raise UpdateError("Installed server did not prove its offline MCP preflight.")
             run(str(bins / "python"), str(ROOT / "scripts/smoke_mcp_protocol.py"), env=env, cwd=scratch)
     except UpdateError:

@@ -11,15 +11,14 @@
 ## 1. 无账号预检
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main gemini-mcp-onboarding
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' python -m src.onboarding
 ```
 
-`uvx` 会创建隔离环境并运行 `gemini-mcp-onboarding`。该客户端启动真实
-`gemini-mcp-function`，核对 6 个工具并验证空提示的 `gemini_ask` 返回
-`INVALID_ARGUMENT`。预检会移除 `GEMINI_PSID`、`GEMINI_PSIDTS` 和
-`GEMINI_PSIDCC`，并输出 `mode=offline`、`credentials_accessed=false`；它不会访问 Gemini。
+`uv run` 创建隔离安装环境并运行 onboarding 模块。客户端启动实际安装的
+`gemini-web-mcp` 的显式 verification-only 模式，核对 8 个真实注册工具，并验证空提示的
+`ask-gemini` 返回 `INVALID_ARGUMENT`。子进程使用私有 HOME、配置、缓存、账本，不启动账号维护，仅允许这一项空提示校验，其余调用拒绝。
 
-预检应输出 `profile=function`、`enabled_tools=6` 和 `text_tool=gemini_ask`。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.10`）或已审核的 commit SHA。
+预检应输出 `profile=function`、`enabled_tools=8`、`text_tool=ask-gemini`、`verification_only=true`、`mode=offline` 及 `credentials_accessed=false`。这证明安装与离线协议，不代表正常生产启停或真实账户调用已验证。需要固定版本时，把 `@main` 换成对应发布 Tag（如 `@v0.25.10`）或已审核的 commit SHA。
 
 ## 2. 配置实时账号
 
@@ -81,19 +80,19 @@ export GEMINI_PSIDTS='your __Secure-1PSIDTS value'
 文本验证使用普通 Chat，并启用默认自动清理。命令必须显式允许账号访问：
 
 ```bash
-uvx --from git+https://github.com/Luckycat133/gemini-web-mcp@main \
-  gemini-mcp-onboarding chat \
+uv run --no-project --with 'gemini-mcp-server @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  python -m src.onboarding chat \
   --allow-live-account \
   --prompt 'Reply with exactly: Gemini MCP is connected'
 ```
 
 图像验证安装 `image` extra，通过同一后台句柄取回结果，并要求返回位于指定目录内的真实文件、非零大小、
-`image/*` MIME、正数尺寸和 `verification=verified`：
+`image/*` MIME、正数尺寸、独立解码、SHA-256 和 `verification=verified`。必须是原始图片句柄的完成结果及新生成的普通文件，拒绝别名、旧文件和身份歧义。统一 generate-image 使用默认 Helium 路线，不支持模型覆盖：
 
 ```bash
-uvx \
-  --from 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
-  gemini-mcp-onboarding image \
+uv run --no-project \
+  --with 'gemini-mcp-server[image] @ git+https://github.com/Luckycat133/gemini-web-mcp@main' \
+  python -m src.onboarding image \
   --allow-live-account \
   --prompt 'A two-color geometric cat icon on a plain background' \
   --output-dir ./gemini-artifacts \
