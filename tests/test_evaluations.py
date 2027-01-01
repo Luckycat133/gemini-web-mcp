@@ -14,7 +14,7 @@ def _qa_pairs():
 def test_gemini_web_mcp_contract_evaluation_shape():
     pairs = _qa_pairs()
 
-    assert len(pairs) == 98
+    assert len(pairs) == 100
     for pair in pairs:
         question = pair.findtext("question")
         answer = pair.findtext("answer")
@@ -205,3 +205,11 @@ def test_task_schedule_and_browser_evaluation_safety_boundaries():
     assert 'separate from Chat scheduled actions' in schedule and 'independent read-back' in schedule
     assert 'frame hash' in browser and 'unique action ID' in browser and 'never replay' in browser.lower()
     assert 'do not prove an exclusive pause or website effects' in evidence
+
+
+def test_prompt_catalog_evaluation_requires_exact_identity_and_uncertain_commit_readback():
+    answers = {pair.findtext("question"): pair.findtext("answer") for pair in _qa_pairs()}
+    identity = answers["Do the primary and compact prompt libraries automatically merge their default files, and what identifies an imported prompt exactly?"]
+    commit = answers["What should an agent do when a local prompt catalog write reports an unverified publication?"]
+    assert "JSON mapping key" in identity and "No." in identity
+    assert "Read the current catalog" in commit and "never automatically replay or roll back" in commit

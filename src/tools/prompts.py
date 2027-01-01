@@ -3,158 +3,27 @@
 支持提示词的 CRUD 操作和分类管理
 """
 
-import json
 import logging
-import os
-import tempfile
+import re
 import threading
-import uuid
-from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Dict, List, Literal, Optional
+from typing import Literal, Optional
 
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from .annotations import DESTRUCTIVE_LOCAL
+from ..services.prompt_catalog import PrimaryPromptManager, prompt_error_message
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_PROMPTS_FILE = "prompts.json"
 
 
-class PromptManager:
+class PromptManager(PrimaryPromptManager):
+    """Keep the primary catalog's existing default path and UUID interface."""
+
     def __init__(self, file_path: str = DEFAULT_PROMPTS_FILE):
-        self.file_path = file_path
-        self.prompts: Dict[str, dict] = {}
-        self._lock = threading.RLock()
-        self._load_prompts()
-
-    def _load_prompts(self):
-        try:
-            with open(self.file_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if not isinstance(data, dict) or not isinstance(data.get('prompts'), dict):
-                raise ValueError("提示词库格式无效")
-            self.prompts = data['prompts']
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as e:
-            logger.error(f"加载提示词失败: {e}")
-            raise ValueError("无法加载提示词库；原文件已保留，请先修复后重试。") from e
-
-    def _save_prompts(self):
-        temp_path = ""
-        try:
-            with self._lock:
-                directory = os.path.dirname(os.path.abspath(self.file_path))
-                prefix = f".{os.path.basename(self.file_path)}."
-                with tempfile.NamedTemporaryFile(
-                    mode='w', encoding='utf-8', dir=directory, prefix=prefix, suffix='.tmp', delete=False,
-                ) as f:
-                    temp_path = f.name
-                    json.dump({
-                        'version': '1.0',
-                        'updated_at': datetime.now().isoformat(),
-                        'prompts': self.prompts
-                    }, f, ensure_ascii=False, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(temp_path, self.file_path)
-        except Exception as e:
-            logger.error(f"保存提示词失败: {e}")
-            raise
-        finally:
-            if temp_path:
-                with suppress(OSError):
-                    os.unlink(temp_path)
-
-    def create_prompt(
-        self,
-        name: str,
-        content: str,
-        category: str = "通用",
-        description: str = ""
-    ) -> str:
-        with self._lock:
-            prompt_id = str(uuid.uuid4())
-            original = self.prompts
-            self.prompts = {
-                **original,
-                prompt_id: {
-                    'id': prompt_id,
-                    'name': name,
-                    'content': content,
-                    'category': category,
-                    'description': description,
-                    'created_at': datetime.now().isoformat(),
-                    'updated_at': datetime.now().isoformat()
-                },
-            }
-            try:
-                self._save_prompts()
-            except Exception:
-                self.prompts = original
-                raise
-            return prompt_id
-
-    def get_prompt(self, prompt_id: str) -> Optional[dict]:
-        return self.prompts.get(prompt_id)
-
-    def list_prompts(self, category: Optional[str] = None) -> List[dict]:
-        prompts = list(self.prompts.values())
-        if category:
-            prompts = [p for p in prompts if p['category'] == category]
-        return sorted(prompts, key=lambda x: x['created_at'], reverse=True)
-
-    def list_categories(self) -> List[str]:
-        categories = set(p['category'] for p in self.prompts.values())
-        return sorted(categories)
-
-    def update_prompt(
-        self,
-        prompt_id: str,
-        name: Optional[str] = None,
-        content: Optional[str] = None,
-        category: Optional[str] = None,
-        description: Optional[str] = None
-    ) -> bool:
-        with self._lock:
-            if prompt_id not in self.prompts:
-                return False
-
-            original = self.prompts
-            prompt = dict(original[prompt_id])
-            # 使用 `is not None` 检查，允许显式设置空字符串等 falsy 值
-            if name is not None:
-                prompt['name'] = name
-            if content is not None:
-                prompt['content'] = content
-            if category is not None:
-                prompt['category'] = category
-            if description is not None:
-                prompt['description'] = description
-            prompt['updated_at'] = datetime.now().isoformat()
-            self.prompts = {**original, prompt_id: prompt}
-            try:
-                self._save_prompts()
-            except Exception:
-                self.prompts = original
-                raise
-            return True
-
-    def delete_prompt(self, prompt_id: str) -> bool:
-        with self._lock:
-            if prompt_id not in self.prompts:
-                return False
-            original = self.prompts
-            self.prompts = {key: value for key, value in original.items() if key != prompt_id}
-            try:
-                self._save_prompts()
-            except Exception:
-                self.prompts = original
-                raise
-            return True
+        super().__init__(file_path)
 
 
 _prompt_manager: Optional[PromptManager] = None
@@ -193,7 +62,7 @@ def _prompt_list_text(manager: PromptManager, category: Optional[str]) -> list[T
     
     for i, item in enumerate(prompts, 1):
         prompt_list.append(f"{i}. {item['name']} (ID: {item['id']})")
-        prompt_list.append(f"   分类: {item['category']}")
+        prompt_list.append(f"   分类: {item.get('category') or '未分类'}")
         if item.get('description'):
             prompt_list.append(f"   描述: {item['description']}")
         prompt_list.append("")
@@ -202,14 +71,13 @@ def _prompt_list_text(manager: PromptManager, category: Optional[str]) -> list[T
 
 
 def _prompt_categories_text(manager: PromptManager) -> list[TextContent]:
-    categories = manager.list_categories()
-    if not categories:
+    counts = manager.category_counts()
+    if not counts:
         return [TextContent(type="text", text="暂无分类。")]
     
     category_list = ["## 🏷️ 提示词分类"]
-    for i, cat in enumerate(categories, 1):
-        count = len([p for p in manager.prompts.values() if p['category'] == cat])
-        category_list.append(f"{i}. {cat} ({count} 个提示词)")
+    for i, (cat, count) in enumerate(counts.items(), 1):
+        category_list.append(f"{i}. {cat or '未分类'} ({count} 个提示词)")
     
     return [TextContent(type="text", text="\n".join(category_list))]
 
@@ -222,19 +90,20 @@ def _prompt_get_text(manager: PromptManager, prompt_id: Optional[str]) -> list[T
     if not prompt:
         return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_id} 的提示词。")]
     
+    fence = "`" * max(3, max((len(match.group()) for match in re.finditer(r"`+", prompt["content"])), default=0) + 1)
     prompt_detail = f"""## {prompt['name']}
 **ID**: {prompt['id']}
-**分类**: {prompt['category']}
-**创建时间**: {prompt['created_at']}
-**更新时间**: {prompt['updated_at']}
+**分类**: {prompt.get('category') or '未分类'}
+**创建时间**: {prompt.get('created_at') or '未知'}
+**更新时间**: {prompt.get('updated_at') or '未知'}
 
 ### 描述
 {prompt.get('description', '无描述')}
 
 ### 提示词内容
-```
+{fence}
 {prompt['content']}
-```
+{fence}
 """
     return [TextContent(type="text", text=prompt_detail)]
 
@@ -323,5 +192,5 @@ def register_prompts_tools(mcp: MCPServer):
             return [TextContent(type="text", text="❌ 无效的 action。")]
 
         except Exception as e:
-            logger.error(f"提示词操作失败: {e}")
-            return [TextContent(type="text", text=f"❌ 失败: {str(e)}")]
+            logger.error("提示词操作失败 error_type=%s", type(e).__name__)
+            return [TextContent(type="text", text=f"❌ 失败: {prompt_error_message(e)}")]

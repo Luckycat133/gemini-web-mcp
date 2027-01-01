@@ -188,6 +188,14 @@
     <answer>prompts</answer>
   </qa_pair>
   <qa_pair>
+    <question>Do the primary and compact prompt libraries automatically merge their default files, and what identifies an imported prompt exactly?</question>
+    <answer>No. They retain their configured paths and share a transactional storage engine only when those paths identify the same actual catalog. The JSON mapping key is the exact prompt ID; a mismatched embedded ID or ambiguous display name cannot identify a different record.</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What should an agent do when a local prompt catalog write reports an unverified publication?</question>
+    <answer>Read the current catalog again before deciding whether to retry. A post-replacement durability or read-back failure may already have committed; never automatically replay or roll back that mutation. Invalid or changed pre-publication data is preserved and cooperating writers serialize through a persistent empty sidecar lock.</answer>
+  </qa_pair>
+  <qa_pair>
     <question>Which model should an agent normally use for search and multimodal tasks, and when is Argon appropriate?</question>
     <answer>Default to Flash as a Chat compatibility alias preferring discovered Helium (keeping legacy hydrogen alias compatibility); omitted media model selects discovered Helium. Current Neon and Carbon selections must match the account registry and verified plan. Neon is allowed for Pro/Ultra Chat and Task; a stale Argon whitelist must not block it. An unavailable explicit Argon is refused rather than mapped to Neon. The historical Argon writing and creative-work preference and community reports are task-specific anecdotes, not a universal ranking, and music does not always require Pro or Argon.</answer>
   </qa_pair>

@@ -5,10 +5,8 @@ Low-token, production-ready.
 """
 
 import asyncio
-import json
 import logging
 import os
-import tempfile
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -74,6 +72,7 @@ from .services import (
     merge_artifacts,
 )
 from .services.browser_profiles import normalize_browser_profiles, selection_label
+from .services.prompt_catalog import CompactPromptManager as PromptManager, PromptCatalog, prompt_error_message
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
     ImageResolution, MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
@@ -236,123 +235,16 @@ def _normalize_media_type(media_type: str) -> str:
 
 def _ensure_config_dir() -> None:
     """Ensure config directory exists."""
-    CONFIG_DIR.mkdir(exist_ok=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
 def _init_default_prompts() -> None:
     """Initialize with default prompts if none exist."""
     _ensure_config_dir()
     if not PROMPTS_FILE.exists() and DEFAULT_PROMPTS_FILE.is_file():
-        PROMPTS_FILE.write_text(DEFAULT_PROMPTS_FILE.read_text(encoding="utf-8"), encoding="utf-8")
-        logger.info("Initialized default prompts")
-
-
-class PromptManager:
-    """Simple prompt storage manager."""
-
-    def __init__(self, file_path: Path):
-        self.file_path = file_path
-        self._write_lock = threading.Lock()
-        self._data: dict[str, dict] = {}
-        self._load()
-
-    def _load(self) -> None:
-        """Load prompts from file."""
-        try:
-            with self.file_path.open(encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict) or not isinstance(data.get("prompts"), dict):
-                raise ValueError("Invalid prompt catalog structure")
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as e:
-            # Do not cache an empty manager: a later create would replace the original.
-            raise ValueError("Cannot read the prompt catalog; restore or repair it and retry.") from e
-        self._data = data["prompts"]
-
-    def _save(self, data: dict[str, dict]) -> None:
-        """Publish a complete catalog before making the mutation visible in memory."""
-        _ensure_config_dir()
-        # Preserve a user-selected catalog path and its ordinary access permissions.
-        target = self.file_path.resolve()
-        try:
-            mode = target.stat().st_mode & 0o777
-        except FileNotFoundError:
-            mode = None
-        temp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=target.parent,
-                prefix=f".{target.name}.", suffix=".tmp", delete=False,
-            ) as f:
-                temp_path = Path(f.name)
-                json.dump({"version": "1.0", "prompts": data}, f, ensure_ascii=False, indent=2)
-                f.flush()
-                if mode is not None:
-                    os.chmod(temp_path, mode)
-                os.fsync(f.fileno())
-            os.replace(temp_path, target)
-            temp_path = None
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
-        self._data = data
-
-    def list_all(self) -> list[dict]:
-        """List all prompts."""
-        return sorted(self._data.values(), key=lambda x: x.get("name", "").lower())
-
-    def get_by_name(self, name: str) -> Optional[dict]:
-        """Get prompt by name."""
-        for p in self._data.values():
-            if p.get("name", "").lower() == name.lower():
-                return p
-        return None
-
-    def _mutation_key(self, name_key: str) -> Optional[str]:
-        """Resolve a single actual storage key; never guess between imported records."""
-        keys = (key for key, entry in self._data.items()
-                if entry.get("name", "").lower() == name_key)
-        first = next(keys, None)
-        if next(keys, None) is not None:
-            raise ValueError("Ambiguous prompt name; use a catalog with distinct names before changing it.")
-        return first
-
-    def create(self, name: str, content: str, category: str = "general") -> str:
-        """Create new prompt."""
-        name_key = name.lower()
-        with self._write_lock:
-            data = self._data.copy()
-            # Display names are case-insensitive, but spaces and underscores are distinct.
-            # Reuse an imported prompt's actual key, not a slug guessed from its name.
-            prompt_id = self._mutation_key(name_key)
-            if prompt_id is None:
-                base = name_key.replace(" ", "_")
-                prompt_id = base
-                suffix = 2
-                while prompt_id in data:
-                    prompt_id = f"{base}_{suffix}"
-                    suffix += 1
-            data[prompt_id] = {
-                **data.get(prompt_id, {}),
-                "id": prompt_id,
-                "name": name,
-                "content": content,
-                "category": category,
-            }
-            self._save(data)
-        return prompt_id
-
-    def delete(self, name: str) -> bool:
-        """Delete prompt by name."""
-        with self._write_lock:
-            key = self._mutation_key(name.lower())
-            if key is not None:
-                data = self._data.copy()
-                del data[key]
-                self._save(data)
-                return True
-        return False
+        raw = DEFAULT_PROMPTS_FILE.read_text(encoding="utf-8").encode("utf-8")
+        if PromptCatalog(PROMPTS_FILE, create_parent=True).seed(raw):
+            logger.info("Initialized default prompts")
 
 
 _prompt_manager: Optional[PromptManager] = None
@@ -1885,7 +1777,8 @@ async def prompts(
         return [TextContent(type="text", text="Invalid action")]
 
     except Exception as e:
-        return _error_text(e, "Prompts")
+        logger.error("Prompts error_type=%s", type(e).__name__)
+        return [TextContent(type="text", text=f"Error: {prompt_error_message(e)}")]
 
 
 # cookie 工具下沉到服务器后台自动化，不在技能服务器暴露

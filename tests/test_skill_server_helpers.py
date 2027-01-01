@@ -362,7 +362,7 @@ def test_compact_prompts_create_preserves_unreadable_catalog_and_retries_after_r
 
 
 def test_prompt_manager_save_persists_to_file(tmp_path, monkeypatch):
-    # _save 调 _ensure_config_dir 使用模块级 CONFIG_DIR，monkeypatch 到 tmp_path
+    # The compact manager persists to its selected path, not another global directory.
     monkeypatch.setattr(skill_server, "CONFIG_DIR", tmp_path)
     f = tmp_path / "prompts.json"
     mgr = PromptManager(f)
@@ -389,7 +389,7 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
         stream.write('{"version":')
         raise OSError("simulated storage failure")
 
-    def failed_replace(*args):
+    def failed_replace(*args, **kwargs):
         raise OSError("simulated replace failure")
 
     def change():
@@ -404,7 +404,9 @@ def test_prompt_manager_failed_mutation_keeps_disk_and_cache(tmp_path, monkeypat
 
     assert target.read_bytes() == original
     assert target.stat().st_mode & 0o777 == 0o640
-    assert list(tmp_path.iterdir()) == [target]
+    lock = tmp_path / ".prompts.json.lock"
+    assert set(tmp_path.iterdir()) == {target, lock}
+    assert lock.read_bytes() == b"" and lock.stat().st_mode & 0o777 == 0o600
     assert get_prompts().list_all() == [first]
     assert PromptManager(target).list_all() == [first]
     assert change() == ("Created: Second" if action == "create" else "Deleted: First")
@@ -1644,11 +1646,11 @@ def test_cleanup_top_level_exception(monkeypatch):
 
 
 def test_prompts_top_level_exception(monkeypatch):
-    """get_prompts 抛异常 → _error_text(e, 'Prompts')。"""
+    """Prompt errors are redacted rather than returning raw storage details."""
     monkeypatch.setattr(skill_server, "get_prompts",
                         lambda: (_ for _ in ()).throw(RuntimeError("mgr err")))
     result = _run(skill_server.prompts(action="list"))
-    assert result[0].text == "Error: mgr err"
+    assert result[0].text.startswith("Error:") and "mgr err" not in result[0].text
 
 
 def test_cookie_top_level_exception(monkeypatch):

@@ -5,7 +5,7 @@ test_tool_workflows.py::test_prompt_list_exposes_full_id_for_cleanup 间接覆�
 了 create + list 的 happy path，关键行为契约零断言：
 
 - PromptManager._load_prompts：文件不存在 / JSON 解析异常 / 正常加载既有数据
-- PromptManager._save_prompts：写入异常（目录不存在）吞咽不崩溃
+- PromptManager 持久化：写入异常（目录不存在）必定失败，原数据不变
 - PromptManager.create_prompt：返回 uuid、持久化、字段齐全
 - PromptManager.get_prompt：命中 / 未命中
 - PromptManager.list_prompts：空 / 无分类过滤 / 按分类过滤 / 按 created_at 降序
@@ -22,6 +22,7 @@ _prompt_manager = None，防止跨测试污染。
 
 import asyncio
 import json
+import os
 import threading
 
 from src.adapters.mcp_sdk import MCPServer
@@ -111,7 +112,7 @@ def test_load_prompts_reads_existing_prompts(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# PromptManager._save_prompts
+# PromptManager transactional persistence
 # ---------------------------------------------------------------------------
 
 
@@ -120,7 +121,7 @@ def test_save_prompts_propagates_write_exception(tmp_path):
     target = tmp_path / "no_such_dir" / "prompts.json"
     mgr = prompts_tools.PromptManager(str(target))
     try:
-        mgr._save_prompts()
+        mgr.create_prompt(name="Not written", content="No")
     except OSError:
         pass
     else:
@@ -133,10 +134,10 @@ def test_prompt_mutations_roll_back_memory_when_persistence_fails(tmp_path, monk
     prompt_id = mgr.create_prompt(name="Original", content="Keep")
     saved = target.read_text(encoding="utf-8")
 
-    def failed_save():
+    def failed_save(*_args, **_kwargs):
         raise OSError("disk unavailable")
 
-    monkeypatch.setattr(mgr, "_save_prompts", failed_save)
+    monkeypatch.setattr(os, "replace", failed_save)
     for mutation in (
         lambda: mgr.create_prompt(name="New", content="Discard"),
         lambda: mgr.update_prompt(prompt_id, name="Changed"),
@@ -163,7 +164,7 @@ def test_failed_serialization_preserves_existing_prompt_file(tmp_path, monkeypat
         file.write("partial")
         raise OSError("serialization interrupted")
 
-    monkeypatch.setattr(prompts_tools.json, "dump", partial_dump)
+    monkeypatch.setattr(json, "dump", partial_dump)
     try:
         mgr.create_prompt(name="New", content="Discard")
     except OSError:
@@ -172,7 +173,9 @@ def test_failed_serialization_preserves_existing_prompt_file(tmp_path, monkeypat
         raise AssertionError("A partial serialization must fail")
 
     assert target.read_text(encoding="utf-8") == saved
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["p.json"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".p.json.lock", "p.json"]
+    lock = tmp_path / ".p.json.lock"
+    assert lock.read_bytes() == b"" and lock.stat().st_mode & 0o777 == 0o600
 
 
 def test_tool_create_reports_storage_failure_and_keeps_memory_empty(tmp_path):
@@ -252,9 +255,8 @@ def test_list_prompts_empty_returns_empty_list(tmp_path):
 
 def test_list_prompts_without_category_returns_all_sorted_desc(tmp_path):
     """无 category → 返回全部，按 created_at 降序。"""
-    mgr = prompts_tools.PromptManager(str(tmp_path / "p.json"))
-    # 手动注入不同 created_at 以验证排序
-    mgr.prompts = {
+    path = tmp_path / "p.json"
+    entries = {
         "a": {"id": "a", "name": "A", "category": "x",
               "created_at": "2026-01-01T00:00:00"},
         "b": {"id": "b", "name": "B", "category": "y",
@@ -262,14 +264,19 @@ def test_list_prompts_without_category_returns_all_sorted_desc(tmp_path):
         "c": {"id": "c", "name": "C", "category": "x",
               "created_at": "2026-03-01T00:00:00"},
     }
+    for key, entry in entries.items():
+        entry.setdefault("name", key)
+        entry.setdefault("content", "")
+    path.write_text(json.dumps({"prompts": entries}), encoding="utf-8")
+    mgr = prompts_tools.PromptManager(str(path))
     result = mgr.list_prompts()
     assert [p["id"] for p in result] == ["c", "b", "a"]
 
 
 def test_list_prompts_with_category_filters_and_sorts(tmp_path):
     """有 category → 仅返回该分类，仍按 created_at 降序。"""
-    mgr = prompts_tools.PromptManager(str(tmp_path / "p.json"))
-    mgr.prompts = {
+    path = tmp_path / "p.json"
+    entries = {
         "a": {"id": "a", "name": "A", "category": "x",
               "created_at": "2026-01-01T00:00:00"},
         "b": {"id": "b", "name": "B", "category": "y",
@@ -277,6 +284,11 @@ def test_list_prompts_with_category_filters_and_sorts(tmp_path):
         "c": {"id": "c", "name": "C", "category": "x",
               "created_at": "2026-03-01T00:00:00"},
     }
+    for key, entry in entries.items():
+        entry.setdefault("name", key)
+        entry.setdefault("content", "")
+    path.write_text(json.dumps({"prompts": entries}), encoding="utf-8")
+    mgr = prompts_tools.PromptManager(str(path))
     result = mgr.list_prompts(category="x")
     assert [p["id"] for p in result] == ["c", "a"]
 
@@ -292,12 +304,17 @@ def test_list_categories_empty_returns_empty_list(tmp_path):
 
 
 def test_list_categories_returns_sorted_unique(tmp_path):
-    mgr = prompts_tools.PromptManager(str(tmp_path / "p.json"))
-    mgr.prompts = {
+    path = tmp_path / "p.json"
+    entries = {
         "a": {"id": "a", "category": "zeta"},
         "b": {"id": "b", "category": "alpha"},
         "c": {"id": "c", "category": "zeta"},  # 重复
     }
+    for key, entry in entries.items():
+        entry.setdefault("name", key)
+        entry.setdefault("content", "")
+    path.write_text(json.dumps({"prompts": entries}), encoding="utf-8")
+    mgr = prompts_tools.PromptManager(str(path))
     assert mgr.list_categories() == ["alpha", "zeta"]
 
 
@@ -624,15 +641,17 @@ def test_tool_get_renders_no_description_placeholder_when_absent(tmp_path):
     """prompt 缺 description 键 → .get('description', '无描述') 返回默认值 '无描述'。
 
     注意：create_prompt 总会写入 description（空串也算），所以此分支只能通过
-    手动注入一个缺 description 键的 prompt 字典来触发（模拟旧版数据文件）。
+    写入一个缺 description 键的旧版目录文件。
     """
-    mgr = prompts_tools.PromptManager(str(tmp_path / "p.json"))
+    path = tmp_path / "p.json"
     pid = "manual-no-desc"
-    mgr.prompts[pid] = {
+    entry = {
         "id": pid, "name": "N", "content": "C", "category": "g",
         "created_at": "2026-01-01T00:00:00", "updated_at": "2026-01-01T00:00:00",
         # 故意不设 description 键
     }
+    path.write_text(json.dumps({"prompts": {pid: entry}}), encoding="utf-8")
+    mgr = prompts_tools.PromptManager(str(path))
     _set_singleton(mgr)
     try:
         mcp = _make_mcp()
@@ -894,7 +913,7 @@ def test_tool_invalid_action_fallback_via_direct_fn_call(tmp_path):
 
 
 def test_tool_exception_fallback_returns_failure_message(tmp_path, caplog):
-    """manager 方法抛异常 → 被 except Exception 捕获，返回 '❌ 失败: {e}'。"""
+    """异常仍返回失败，但不把私密库内容或原始路径放入日志/响应。"""
 
     class _ExplodingManager(prompts_tools.PromptManager):
         def list_prompts(self, category=None):
@@ -910,7 +929,8 @@ def test_tool_exception_fallback_returns_failure_message(tmp_path, caplog):
 
         with caplog.at_level("ERROR", logger="src.tools.prompts"):
             text = asyncio.run(run())[0].text
-        assert "❌ 失败: boom" in text
+        assert text.startswith("❌ 失败:")
+        assert "boom" not in text and "boom" not in caplog.text
         assert any("提示词操作失败" in rec.message for rec in caplog.records)
     finally:
         _reset_singleton()

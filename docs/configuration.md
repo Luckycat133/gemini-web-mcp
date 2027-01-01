@@ -34,6 +34,8 @@
 | GEMINI_CONFIG_DIR | ❌ | skill_server 读取的本地 prompt 库目录（`prompts.json` 所在） | `.gemini` |
 | GEMINI_COOKIE_PATH | ❌ | 主进程的 gemini_webapi cache 目录；独立 worker 使用自己的 0700 临时目录，保留父进程／用户缓存 | 主进程默认系统临时目录下的 `gemini_web_mcp_webapi_cookie_cache` |
 
+本地提示词库保留两个历史默认路径：主入口 `GEMINI_TOOLS=prompts` 使用启动工作目录下的 `prompts.json`，compact 使用 `GEMINI_CONFIG_DIR/prompts.json`。不会自动迁移、合并或覆盖两个独立库。若两个入口明确指向同一个实际文件，则使用同一持久化锁和最新文件快照。`.prompts.json.lock` 是无内容的本地事务协调文件；运行期间不要手工删除，也不要将它或提示词内容提交到 Git。写入后如果提示“publication is unverified”，请先重新读取实际库确认是否已提交，再决定是否重试。
+
 操作和清理记录通过原账号的不可逆标识分区。请求中切换账号时，迟到的对话 ID 仍登记到原账号；不会用新账号继续会话、读回旧任务或删除旧对话。旧版操作库迁移后无法确认归属的记录不会被当前登录账号自动接管；新建任务只允许持有该任务租约的 worker 在首次鉴权后绑定一次。Cookie 和对话正文不写入这两个数据库。
 
 当前凭据的 SHA-256 标识与早期本地安装使用的 PBKDF2 标识，仅在由同一个当前 PSID 派生时视为同一 scope。新记录继续使用 SHA-256；旧操作、清理租约、浏览器动作和 schedule guard 保留原绑定读取，不重建账本或接管空、未知及其他账号的绑定。两个 scope 存在相同动作的冲突记录时拒绝再次派发。
