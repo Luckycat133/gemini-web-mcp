@@ -1138,16 +1138,18 @@ def test_update_local_mcp_prune_old_releases_preserves_current_active_and_recent
 
     releases = tmp_path / "releases"
     releases.mkdir()
-    names = ["old_1", "old_active", "recent_1", "recent_2", "current_rel"]
-    for idx, name in enumerate(names):
-        d = releases / name
-        d.mkdir()
+    # A pruning candidate must now be a real-shaped owned historical
+    # release, rather than an arbitrary directory with an invented name.
+    from tests.test_local_update_lifecycle import make_runtime
+    names = [character * 16 for character in "12345"]
+    for idx, character in enumerate("12345"):
+        d = make_runtime(releases, character * 64, commands=mod.COMMANDS)
         os.utime(d, (1000 + idx * 10, 1000 + idx * 10))
 
-    monkeypatch.setattr(mod, "_active_release_names", lambda _r: {"old_active"})
-    removed = mod.prune_old_releases(releases, current=releases / "current_rel", keep=3)
-    assert removed == ["old_1"]
-    assert sorted(p.name for p in releases.iterdir()) == ["current_rel", "old_active", "recent_1", "recent_2"]
+    monkeypatch.setattr(mod, "_active_release_names", lambda _r: {names[1]})
+    removed = mod.prune_old_releases(releases, current=releases / names[4], keep=3)
+    assert removed == [names[0]]
+    assert sorted(p.name for p in releases.iterdir()) == names[1:]
 
 
 def test_server_lifespan_terminates_when_parent_process_exits(monkeypatch):
