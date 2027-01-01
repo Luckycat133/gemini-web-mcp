@@ -5,7 +5,7 @@
 import json
 import inspect
 from functools import wraps
-from ..adapters import attach_domain_result, domain_text, exception_text
+from ..adapters import attach_domain_result, domain_failure_text, domain_text, exception_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
 from collections.abc import Coroutine
 from typing import Any, Callable, Literal, Optional, TypeVar, cast
@@ -38,14 +38,16 @@ from gemini_web_core.infrastructure.rpc_parsers import (
     parse_usage_entry as parse_registered_usage,
     summarize_rpc_response as summarize_registered_rpc_response,
 )
-from ..services.account import inspect_account_status_compat
+from ..services.account import (
+    AccountReadError, account_failure, inspect_account_status_compat, inventory_success,
+    observe_features, open_account_read, read_inventory_page, read_models, read_scheduled_page, read_usage_inventory,
+)
 from ..services.cleanup import (
     cleanup_test_artifacts_payload as cleanup_test_artifacts_payload_service,
     format_cleanup_markdown,
     marker_hits,
     split_cleanup_markers,
 )
-from ..services.compatibility import sanitized_error_code, sanitized_error_type
 from ..services.gems import (
     GemMutationNotVerified,
     _find_gem_by_id as registered_find_gem_by_id,
@@ -1076,135 +1078,80 @@ def _register_history_facade_tools(
             )
 
 
+def _account_inventory_failure(error: BaseException, prefix: str) -> list[TextContent]:
+    result = account_failure(error)
+    if isinstance(error, AccountReadError) and error.code == DomainErrorCode.CAPABILITY_UNAVAILABLE and str(error).startswith("当前"):
+        return domain_text(result, f"❌ {error}")
+    return domain_text(result, f"{prefix}: {domain_failure_text(result)}")
+
+
+def _account_inventory_response(payload: dict[str, Any], text: str, response_format: ResponseFormat,
+                                verification: str, *, partial: bool = False) -> list[TextContent]:
+    result = inventory_success(payload, verification, partial=partial)
+    if response_format == "json":
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return domain_text(result, text, use_result_data=True)
+
+
 def _register_account_probe_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_functions: dict[str, Callable[..., Coroutine[Any, Any, list["TextContent"]]]]) -> None:
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_inspect_account", READS_PRIVATE_REMOTE)
-    async def gemini_inspect_account(
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
+    async def gemini_inspect_account(response_format: ResponseFormat = "markdown") -> list[TextContent]:
         """检查当前 Gemini 账号可用能力和 Web RPC 状态。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_inspect_account")) is not None:
-            return init_err
-
         try:
-            sanitized = await inspect_account_status_compat(client)
+            account = await open_account_read(initialize_client, get_gemini_client)
+            sanitized = await inspect_account_status_compat(account.client, scope=account)
             if sanitized is None:
-                return [TextContent(type="text", text="❌ 当前 gemini-webapi 不支持 inspect_account_status。")]
-            if response_format == "json":
-                return _json_response(sanitized)
-
-            summary = sanitized.get("summary", {})
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前 gemini-webapi 不支持 inspect_account_status 或没有可核验状态。")
             lines = ["## Gemini 账号能力状态"]
-            if summary:
-                for key, value in summary.items():
-                    lines.append(f"- {key}: {value}")
-            rpc = sanitized.get("rpc", {})
-            if rpc:
+            for key, value in sanitized["summary"].items():
+                lines.append(f"- {key}: {value}")
+            if sanitized["rpc"]:
                 lines.extend(["", "## Web RPC 探测"])
-                for name, payload in rpc.items():
-                    ok = "可用" if payload.get("ok") else "不可用"
-                    status_code = payload.get("status_code")
-                    reject_code = payload.get("reject_code")
-                    suffix = f" HTTP {status_code}" if status_code else ""
-                    if reject_code:
+                for name, payload in sanitized["rpc"].items():
+                    ok = "可用" if payload["ok"] is True else "不可用"
+                    status_code, reject_code = payload["status_code"], payload["reject_code"]
+                    suffix = f" HTTP {status_code}" if status_code is not None else ""
+                    if reject_code is not None:
                         suffix += f" reject={reject_code}"
                     lines.append(f"- {name}: {ok}{suffix}")
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"账号状态检查失败: {e}")
-            return [TextContent(type="text", text=f"❌ 检查失败: {str(e)}")]
+            account.check()
+            return _account_inventory_response(sanitized, "\n".join(lines), response_format,
+                                               sanitized["summary"]["status_evidence"])
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 检查失败")
 
     @_tool("gemini_probe_web_features", READ_ONLY_REMOTE)
-    async def gemini_probe_web_features(
-        surface: FeatureSurface = "all",
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
-        """
-        探测新版 Gemini Web Pro 页面入口背后的只读 RPC 是否可达。
-
-        这个工具只返回 HTTP/RPC 状态和 reject code，不返回响应正文或账号内容。
-        """
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_probe_web_features")) is not None:
-            return init_err
-
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持底层 batch RPC 探测。")]
-
-        selected = [
-            probe
-            for probe in WEB_FEATURE_PROBES
-            if surface == "all" or probe["surface"] == surface
-        ]
-        results = []
-        for probe in selected:
-            try:
-                response = await client._batch_execute(
-                    [_RawRPCData(probe["rpcid"], probe["payload"])],
-                    source_path=probe["source_path"],
-                    close_on_error=False,
-                )
-                summary = _summarize_probe_response(response.text, probe["rpcid"])
-                reject_code = summary.get("reject_code")
-                ok = response.status_code == 200 and reject_code is None
-                results.append(
-                    {
-                        "surface": probe["surface"],
-                        "name": probe["name"],
-                        "rpcid": probe["rpcid"],
-                        "source_path": probe["source_path"],
-                        "observed": probe["observed"],
-                        "ok": ok,
-                        "status_code": response.status_code,
-                        **summary,
-                    }
-                )
-            except Exception as e:
-                results.append(
-                    {
-                        "surface": probe["surface"],
-                        "name": probe["name"],
-                        "rpcid": probe["rpcid"],
-                        "source_path": probe["source_path"],
-                        "observed": probe["observed"],
-                        "ok": False,
-                        "error_code": sanitized_error_code(e),
-                        "error_type": sanitized_error_type(e),
-                    }
-                )
-
-        payload = {
-            "surface": surface,
-            "count": len(results),
-            "ok_count": sum(1 for item in results if item.get("ok")),
-            "results": results,
-            "note": "Probe output intentionally omits raw response bodies and account content.",
-        }
-
-        if response_format == "json":
-            return _json_response(payload)
-
-        lines = [
-            "## Gemini Web 功能探测",
-            f"范围: {surface}",
-            f"可用: {payload['ok_count']}/{payload['count']}",
-        ]
-        grouped: dict[str, list[dict]] = {}
-        for item in results:
-            grouped.setdefault(item["surface"], []).append(item)
-        for group_name, items in grouped.items():
-            lines.extend(["", f"### {group_name}"])
-            for item in items:
-                status = "可达" if item.get("ok") else "不可达"
-                reject = item.get("reject_code")
-                suffix = f", reject={reject}" if reject is not None else ""
-                if item.get("error_code"):
-                    suffix += f", error={item['error_code']} ({item.get('error_type', 'Exception')})"
-                lines.append(f"- {item['name']} ({item['rpcid']}): {status}{suffix}")
-        lines.append("\n说明: 输出已省略原始响应正文和账号内容。")
-        return [TextContent(type="text", text="\n".join(lines))]
+    async def gemini_probe_web_features(surface: FeatureSurface = "all",
+                                        response_format: ResponseFormat = "markdown") -> list[TextContent]:
+        """探测已注册的只读 RPC，只返回结构诊断，不暴露响应正文。"""
+        try:
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持底层 batch RPC 探测。")
+            payload = await observe_features(account, surface)
+            lines = ["## Gemini Web 功能探测", f"范围: {surface}", f"可用: {payload['ok_count']}/{payload['count']}"]
+            if not payload["complete"]:
+                lines.append(f"仅探测 {payload['count']}/{payload['requested_count']} 个入口；其余未观察。")
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for item in payload["results"]:
+                grouped.setdefault(item["surface"], []).append(item)
+            for group_name, items in grouped.items():
+                lines.extend(["", f"### {group_name}"])
+                for item in items:
+                    status = "可达" if item["ok"] else "不可达"
+                    reject = item.get("reject_code")
+                    suffix = f", reject={reject}" if reject is not None else ""
+                    if item.get("error_code"):
+                        suffix += f", error={item['error_code']} ({item.get('error_type', 'Exception')})"
+                    lines.append(f"- {item['name']} ({item['rpcid']}): {status}{suffix}")
+            lines.append("\n说明: 输出已省略原始响应正文和账号内容。")
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format,
+                                               "account_feature_observation", partial=not payload["complete"])
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 功能探测失败")
     tool_functions.update(
         gemini_inspect_account=gemini_inspect_account,
         gemini_probe_web_features=gemini_probe_web_features,
@@ -1310,189 +1257,86 @@ def _register_account_inventory_tools(mcp: MCPServer, enabled_tool_names: set[st
                 return await tool_functions["gemini_get_tool_mode_status"](limit=limit, offset=offset, response_format=response_format)
             if surface == "models":
                 return await tool_functions["gemini_list_models"]()
-            return [TextContent(type="text", text=f"❌ 不支持的 account inventory surface: {surface}")]
+            return _account_inventory_failure(AccountReadError(DomainErrorCode.INVALID_ARGUMENT, "Unknown account inventory surface."), "❌ 不支持的 account inventory surface")
         except Exception as e:
             return exception_text(e, logger=logger, operation="gemini_account_inventory")
 
     @_tool("gemini_list_public_links", READS_PRIVATE_REMOTE)
-    async def gemini_list_public_links(
-        limit: int = 20,
-        offset: int = 0,
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
+    async def gemini_list_public_links(limit: int = 20, offset: int = 0,
+                                       response_format: ResponseFormat = "markdown") -> list[TextContent]:
         """列出 Gemini Web “你的公开链接”页面返回的公开链接条目。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_public_links")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持公开链接 RPC。")]
-
         try:
-            probe = _get_probe("sharing", "public_links_index")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            entries = bodies[0] if bodies and isinstance(bodies[0], list) else []
-            parsed_links = [_parse_public_link_entry(item) for item in entries]
-            links, page_info = paginate_items(parsed_links, limit, offset)
-            payload = {
-                **page_info,
-                "items": links,
-                "source_rpc": probe["rpcid"],
-                "observed": probe["observed"],
-            }
-            if response_format == "json":
-                return _json_response(payload)
-
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持公开链接 RPC。")
+            payload = await read_inventory_page(account, "links", limit=limit, offset=offset)
+            links = payload["items"]
+            lines = ["## Gemini 公开链接", f"本次返回共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}"]
             if not links:
-                return [TextContent(type="text", text="暂无公开链接。")]
-            lines = [
-                "## Gemini 公开链接",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}",
-            ]
+                lines.append("暂无公开链接条目（仅本次返回）。")
             for idx, link in enumerate(links, payload["offset"] + 1):
-                title = link.get("title") or "(untitled)"
-                disabled = "禁用" if link.get("disabled") else "启用"
-                url = link.get("url") or "(no url)"
-                lines.append(f"{idx}. {title} [{disabled}]\n   ID: {link.get('id', '')}\n   URL: {url}")
+                title = link["title"] or "(untitled)"
+                disabled = "禁用" if link["disabled"] is True else "启用" if link["disabled"] is False else "未知"
+                url = link["url"] or "(no url)"
+                lines.append(f"{idx}. {title} [{disabled}]\n   ID: {link['id']}\n   URL: {url}")
             if payload["has_more"]:
                 lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"公开链接列表读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取公开链接失败: {str(e)}")]
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format, "account_page_observed")
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取公开链接失败")
 
     @_tool("gemini_get_usage_limits", READS_PRIVATE_REMOTE)
-    async def gemini_get_usage_limits(
-        scope: UsageScope = "all",
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
+    async def gemini_get_usage_limits(scope: UsageScope = "all",
+                                      response_format: ResponseFormat = "markdown") -> list[TextContent]:
         """读取 Gemini Web 用量限额页面返回的限额/模型状态结构。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_usage_limits")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持用量限额 RPC。")]
-
-        probe_names = []
-        if scope in {"quota", "all"}:
-            probe_names.append("usage_quota")
-        if scope in {"model_state", "all"}:
-            probe_names.append("usage_model_state")
-
-        results: list[dict[str, Any]] = []
         try:
-            for name in probe_names:
-                probe = _get_probe("usage", name)
-                response = await _execute_observed_rpc(client, probe)
-                bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-                entries: list[dict[str, Any]] = []
-                if bodies and isinstance(bodies[0], list) and bodies[0]:
-                    first = bodies[0][0]
-                    if isinstance(first, list):
-                        entries = [_parse_usage_entry(item) for item in first]
-                results.append(
-                    {
-                        "name": name,
-                        "source_rpc": probe["rpcid"],
-                        "observed": probe["observed"],
-                        "entries": entries,
-                    }
-                )
-
-            usage_info: dict[str, Any] | None = None
-            try:
-                from gemini_web_core.services.quota import format_quota_markdown, parse_usage_info_bodies
-                from gemini_webapi.constants import GRPC
-                from gemini_webapi.types import RPCData
-
-                usage_resp = await client._batch_execute(
-                    [RPCData(rpcid=GRPC.GET_USAGE_INFO, payload="[]")],
-                    source_path="/usage",
-                )
-                usage_bodies = list(client._parse_rpc_results(usage_resp.text, GRPC.GET_USAGE_INFO))
-                usage_info = parse_usage_info_bodies(usage_bodies)
-            except Exception:
-                usage_info = None
-
-            payload: dict[str, Any] = {"scope": scope, "count": len(results), "results": results}
-            if usage_info is not None:
-                payload["usage_info"] = usage_info
-            if response_format == "json":
-                return _json_response(payload)
-
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持用量限额 RPC。")
+            payload = await read_usage_inventory(account, scope)
+            usage_info = payload.get("usage_info")
             lines = ["## Gemini 用量限额", f"范围: {scope}"]
             if usage_info is not None:
-                lines.extend(["", format_quota_markdown(usage_info)])
-            for result in results:
+                from gemini_web_core.services.quota import format_quota_markdown
+                lines.extend(["", f"计算额度证据: {payload['usage_info_status']}", format_quota_markdown(usage_info)])
+            elif scope != "model_state":
+                lines.append("计算额度未验证。")
+            for result in payload["results"]:
                 lines.extend(["", f"### {result['name']}"])
                 if not result["entries"]:
-                    lines.append("- 暂无条目")
-                    continue
+                    lines.append("- 暂无条目（仅本次返回）")
                 for item in result["entries"]:
-                    reset = f", reset={item['reset_time']}" if item.get("reset_time") else ""
-                    lines.append(
-                        "- key={key}, status={status}, tier={tier}, limit={limit}, remaining={remaining}{reset}".format(
-                            key=item.get("key"),
-                            status=item.get("status"),
-                            tier=item.get("tier"),
-                            limit=item.get("limit_value"),
-                            remaining=item.get("remaining_value"),
-                            reset=reset,
-                        )
-                    )
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"用量限额读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取用量限额失败: {str(e)}")]
+                    reset = f", reset={item['reset_time']}" if item["reset_time"] else ""
+                    lines.append(f"- key={item['key']}, status={item['status']}, tier={item['tier']}, "
+                                 f"limit={item['limit_value']}, remaining={item['remaining_value']}{reset}")
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format, "account_usage_observed")
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取用量限额失败")
 
     @_tool("gemini_list_library_capabilities", READ_ONLY_REMOTE)
-    async def gemini_list_library_capabilities(
-        limit: int = 20,
-        offset: int = 0,
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
+    async def gemini_list_library_capabilities(limit: int = 20, offset: int = 0,
+                                               response_format: ResponseFormat = "markdown") -> list[TextContent]:
         """列出 Gemini Web Library 页面暴露的本地化能力/模板条目。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_library_capabilities")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持 Library RPC。")]
-
         try:
-            probe = _get_probe("library", "library_locale_capabilities")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            entries = []
-            if bodies and isinstance(bodies[0], list) and bodies[0]:
-                first = bodies[0][0]
-                if isinstance(first, list):
-                    entries = [_parse_library_capability(item) for item in first]
-            page, page_info = paginate_items(entries, limit, offset)
-            payload = {
-                **page_info,
-                "items": page,
-                "source_rpc": probe["rpcid"],
-                "observed": probe["observed"],
-            }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not page:
-                return [TextContent(type="text", text="暂无 Library 能力条目。")]
-            lines = [
-                "## Gemini Library 能力",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}",
-            ]
-            for idx, item in enumerate(page, payload["offset"] + 1):
-                aliases = ", ".join(item.get("aliases", []))
-                details = f"\n   {item['details']}" if item.get("details") else ""
-                lines.append(f"{idx}. {item.get('name') or aliases}\n   {item.get('description', '')}{details}")
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持 Library RPC。")
+            payload = await read_inventory_page(account, "library", limit=limit, offset=offset)
+            lines = ["## Gemini Library 能力", f"本次返回共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}"]
+            if not payload["items"]:
+                lines.append("暂无 Library 能力条目（仅本次返回）。")
+            for idx, item in enumerate(payload["items"], payload["offset"] + 1):
+                aliases = ", ".join(item["aliases"])
+                details = f"\n   {item['details']}" if item["details"] else ""
+                lines.append(f"{idx}. {item['name'] or aliases}\n   {item['description']}{details}")
             if payload["has_more"]:
                 lines.append(f"\n下一页: offset={payload['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"Library 能力读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取 Library 能力失败: {str(e)}")]
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format, "account_page_observed")
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取 Library 能力失败")
     tool_functions.update(
         gemini_list_public_links=gemini_list_public_links,
         gemini_get_usage_limits=gemini_get_usage_limits,
@@ -1792,61 +1636,35 @@ def _register_scheduled_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
 
     @_tool("gemini_list_scheduled_actions", READS_PRIVATE_REMOTE)
     async def gemini_list_scheduled_actions(
-        scope: ScheduledScope = "all",
-        limit: int = 20,
-        offset: int = 0,
-        response_format: ResponseFormat = "markdown",
-        max_chars_per_field: int = 500,
+        scope: ScheduledScope = "all", limit: int = 20, offset: int = 0,
+        response_format: ResponseFormat = "markdown", max_chars_per_field: int = 500,
     ) -> list[TextContent]:
         """列出 Gemini Web 定时操作页面返回的定时任务条目。只读，不创建/修改/删除任务。"""
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_list_scheduled_actions")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持定时操作 RPC。")]
-
-        safe_chars = min(max(max_chars_per_field, 40), 4000)
         try:
-            entries, diagnostic = await _fetch_scheduled_registry(client, safe_chars)
-            if scope == "active":
-                entries = [item for item in entries if item.get("enabled") is True]
-            elif scope == "inactive":
-                entries = [item for item in entries if item.get("enabled") is False]
-
-            page, page_info = paginate_items(entries, limit, offset)
-            result = {
-                "name": "scheduled_actions_registry",
-                "source_rpc": diagnostic["source_rpc"],
-                "observed": diagnostic["observed"],
-                **page_info,
-                "diagnostic": diagnostic,
-                "items": page,
-            }
-            payload = {"scope": scope, "count": 1, "results": [result]}
-            if response_format == "json":
-                return _json_response(payload)
-
-            lines = ["## Gemini 定时操作", f"范围: {scope}"]
-            lines.extend(["", f"### {result['name']}"])
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持定时操作 RPC。")
+            payload = await read_scheduled_page(account, scope, limit=limit, offset=offset, max_chars=max_chars_per_field)
+            result = payload["results"][0]
+            diagnostic = result["diagnostic"]
+            lines = ["## Gemini 定时操作", f"范围: {scope}", "", f"### {result['name']}"]
             if not result["items"]:
-                lines.append("- 暂无条目")
+                lines.append("- 暂无条目（仅本次返回）")
                 if diagnostic.get("empty_hint"):
                     lines.append(f"- 诊断: {diagnostic['empty_hint']}")
             for item in result["items"]:
-                enabled = item.get("enabled")
+                enabled = item["enabled"]
                 enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
-                label = f", label={item['schedule_label']}" if item.get("schedule_label") else ""
-                hour_text = f", hour={item['hour']}" if item.get("hour") is not None else ""
-                timezone_text = f", timezone={item['timezone_name']}" if item.get("timezone_name") else ""
-                lines.append(
-                    f"- {item.get('title') or '(untitled)'} ({item.get('id', '')}) [{enabled_text}]{label}{hour_text}{timezone_text}"
-                )
-            if result["has_more"] and result.get("next_offset") is not None:
+                label = f", label={item['schedule_label']}" if item["schedule_label"] else ""
+                hour_text = f", hour={item['hour']}" if item["hour"] is not None else ""
+                timezone_text = f", timezone={item['timezone_name']}" if item["timezone_name"] else ""
+                lines.append(f"- {item['title'] or '(untitled)'} ({item['id']}) [{enabled_text}]{label}{hour_text}{timezone_text}")
+            if result["has_more"] and result["next_offset"] is not None:
                 lines.append(f"- 下一页: offset={result['next_offset']}")
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"定时操作读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取定时操作失败: {str(e)}")]
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format, "account_page_observed")
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取定时操作失败")
 
     @_tool("gemini_get_scheduled_action", READS_PRIVATE_REMOTE)
     async def gemini_get_scheduled_action(
@@ -2065,70 +1883,28 @@ def _register_tool_mode_tools(mcp: MCPServer, enabled_tool_names: set[str], tool
     _tool = _conditional_tool_decorator(mcp, enabled_tool_names)
 
     @_tool("gemini_get_tool_mode_status", READ_ONLY_REMOTE)
-    async def gemini_get_tool_mode_status(
-        limit: int = 50,
-        offset: int = 0,
-        response_format: ResponseFormat = "markdown",
-    ) -> list[TextContent]:
-        """
-        读取 Gemini Web 工具/模式状态枚举。
-
-        返回 mode_id、available、quota/state 等结构化字段；这些数字枚举来自 Web RPC，
-        部分语义尚未稳定命名，因此不会伪装成完整模式 CRUD。
-        """
-        client = get_gemini_client()
-        if (init_err := await _ensure_manage_client("gemini_get_tool_mode_status")) is not None:
-            return init_err
-        if not hasattr(client, "_batch_execute"):
-            return [TextContent(type="text", text="❌ 当前客户端不支持工具模式状态 RPC。")]
-
+    async def gemini_get_tool_mode_status(limit: int = 50, offset: int = 0,
+                                         response_format: ResponseFormat = "markdown") -> list[TextContent]:
+        """读取 Gemini Web 工具/模式状态枚举，mode_id 为 Web 内部语义。"""
         try:
-            probe = _get_probe("tool_modes", "tool_mode_status")
-            response = await _execute_observed_rpc(client, probe)
-            bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-            body = bodies[0] if bodies else []
-            entries = []
-            leading_enabled = None
-            if isinstance(body, list):
-                leading_enabled = body[0] if body and isinstance(body[0], bool) else None
-                if len(body) > 1 and isinstance(body[1], list):
-                    entries = [_parse_tool_mode_entry(item) for item in body[1]]
-            page, page_info = paginate_items(entries, limit, offset, max_limit=100)
-
-            payload = {
-                **page_info,
-                "leading_enabled": leading_enabled,
-                "items": page,
-                "source_rpc": probe["rpcid"],
-                "observed": probe["observed"],
-                "note": "mode_id semantics are Web-internal and may drift; use this as a read-only availability/status surface.",
-            }
-            if response_format == "json":
-                return _json_response(payload)
-
-            if not page:
-                return [TextContent(type="text", text="暂无工具模式状态条目。")]
-            lines = [
-                "## Gemini 工具/模式状态",
-                f"共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}；leading_enabled={leading_enabled}",
-            ]
-            for item in page:
-                lines.append(
-                    "- mode_id={mode_id}, available={available}, quota={quota}, used={used}, state={state}".format(
-                        mode_id=item.get("mode_id"),
-                        available=item.get("available"),
-                        quota=item.get("quota_value"),
-                        used=item.get("used_value"),
-                        state=item.get("state"),
-                    )
-                )
+            account = await open_account_read(initialize_client, get_gemini_client)
+            if not callable(getattr(account.client, "_batch_execute", None)):
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "当前客户端不支持工具模式状态 RPC。")
+            payload = await read_inventory_page(account, "modes", limit=limit, offset=offset)
+            lines = ["## Gemini 工具/模式状态",
+                     f"本次返回共 {payload['total_count']} 条；当前 offset={payload['offset']} count={payload['count']}；leading_enabled={payload['leading_enabled']}"]
+            if not payload["items"]:
+                lines.append("暂无工具模式状态条目（仅本次返回）。")
+            for item in payload["items"]:
+                lines.append(f"- mode_id={item['mode_id']}, available={item['available']}, quota={item['quota_value']}, "
+                             f"used={item['used_value']}, state={item['state']}")
             if payload["has_more"]:
                 lines.append(f"\n下一页: offset={payload['next_offset']}")
             lines.append("\n说明: mode_id 是 Gemini Web 内部枚举，语义可能漂移。")
-            return [TextContent(type="text", text="\n".join(lines))]
-        except Exception as e:
-            logger.error(f"工具模式状态读取失败: {e}")
-            return [TextContent(type="text", text=f"❌ 读取工具模式状态失败: {str(e)}")]
+            account.check()
+            return _account_inventory_response(payload, "\n".join(lines), response_format, "account_page_observed")
+        except Exception as error:
+            return _account_inventory_failure(error, "❌ 读取工具模式状态失败")
     tool_functions.update(
         gemini_get_tool_mode_status=gemini_get_tool_mode_status,
     )
@@ -2162,29 +1938,21 @@ def _register_model_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_fun
 运行时模型:
 """
         try:
-            client = get_gemini_client()
-            await initialize_client()
-            models = client.list_models() if hasattr(client, "list_models") else None
-        except Exception as e:
-            logger.warning(f"运行时模型发现失败: {e}")
-            models = None
-
-        if not models:
-            return [
-                TextContent(
-                    type="text",
-                    text=aliases + "- 暂无运行时模型注册表；请确认 Cookie 和账户状态后重试。",
-                )
-            ]
-
-        model_lines = [aliases]
-        for model in models:
-            display_name = getattr(model, "display_name", "") or "Unnamed"
-            model_name = getattr(model, "model_name", "") or "unknown"
-            available = "可用" if getattr(model, "is_available", True) else "不可用"
-            description = getattr(model, "description", "") or "无描述"
-            model_lines.append(f"- {display_name}: {model_name} ({available})\n  {description}")
-        return [TextContent(type="text", text="\n".join(model_lines))]
+            account = await open_account_read(initialize_client, get_gemini_client)
+            models = await read_models(account)
+            if not models:
+                raise AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "暂无运行时模型注册表；请确认 Cookie 和账户状态后重试。")
+            model_lines = [aliases, "SDK 运行时注册表（缓存；并非独立实时可用性验证）:"]
+            for model in models:
+                availability = model["is_available"]
+                available = "可用" if availability is True else "不可用" if availability is False else "未知"
+                model_lines.append(f"- {model['display_name']}: {model['model_name']} ({available})\n  {model['description'] or '无描述'}")
+            account.check()
+            return domain_text(inventory_success({"items": models}, "sdk_model_registry_unverified"),
+                               "\n".join(model_lines), use_result_data=True)
+        except Exception as error:
+            result = account_failure(error)
+            return domain_text(result, aliases + "- 暂无运行时模型注册表（未验证）。\n" + domain_failure_text(result))
     tool_functions.update(
         gemini_list_models=gemini_list_models,
     )

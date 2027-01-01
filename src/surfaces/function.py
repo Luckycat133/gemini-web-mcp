@@ -29,7 +29,10 @@ from ..services.media_generation import (
 from ..services.operations import MAX_RESULT_WAIT_SECONDS
 from ..services.media_inputs import image_workflow_options_error
 from ..services.media_storage import _valid_media_filename
-from gemini_web_core.services.quota import fetch_initialized_quota_summary, format_quota_markdown
+from gemini_web_core.services.quota import format_quota_markdown
+from gemini_web_core.infrastructure.account_identity import current_account_key
+from ..services.account import account_failure, account_scope_error
+from ..services.quota_evidence import fetch_initialized_quota_summary
 from ..tools.annotations import MUTATES_REMOTE, READS_PRIVATE_REMOTE
 from ..tools.task_generation import register_lean_task_tool, register_task_generation_tools
 from ..tools.operations import register_lean_operation_tool, register_operation_tools
@@ -256,9 +259,15 @@ async def generate_music(
 @domain_error_boundary("check-quota", logger)
 async def check_quota(ctx: Context | None = None) -> list[TextContent]:
     """Check Gemini Web 5-hour and weekly quota limits, remaining credits, and reset times."""
+    previous_owner = current_account_key()
     await report_tool_progress(ctx, 0.0, 1.0, "Fetching Gemini Web quota...")
+    if previous_owner is not None and current_account_key() != previous_owner:
+        return domain_text(account_failure(account_scope_error()), "Gemini account changed or is unavailable.")
     result = await fetch_initialized_quota_summary(get_gemini_client, initialize_client)
+    observed_owner = current_account_key()
     await report_tool_progress(ctx, 1.0, 1.0, "Completed")
+    if (previous_owner is not None and observed_owner != previous_owner) or current_account_key() != observed_owner:
+        result = account_failure(account_scope_error())
     text = format_quota_markdown(result.data, compact=True) if result.ok and result.data is not None else domain_failure_text(result)
     if result.meta.verification_status == "quota_cached":
         text = "Quota is cached.\n" + text

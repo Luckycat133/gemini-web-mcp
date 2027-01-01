@@ -129,6 +129,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_gem_mutation_retry_scope.py",
         "tests/test_history_mutation_fencing.py",
         "tests/test_account_read_fencing.py",
+        "tests/test_account_inventory_evidence.py",
         "tests/test_notebook_move_fencing.py",
         "tests/test_scheduled_mutation_evidence.py",
         "tests/test_rpc_contracts.py",

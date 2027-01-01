@@ -40,6 +40,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests._account_inventory_fixtures import account_wire, scheduled_rows
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from src.services import account as account_service
 import src.skill_server as skill_server
 from gemini_web_core.session_manager import SessionService
 from src.skill_server import (
@@ -974,15 +977,18 @@ def test_account_features_returns_unavailable_when_no_batch_execute(monkeypatch)
     assert result[0].text == "feature probes unavailable"
 
 
-def test_account_features_probes_concurrently(monkeypatch):
-    """WEB_FEATURE_PROBES 各 probe 并发执行，正常返回 ok 状态。"""
-    fake_response = SimpleNamespace(text="resp", status_code=200)
-    client = SimpleNamespace(
-        _batch_execute=AsyncMock(return_value=fake_response),
-    )
-    monkeypatch.setattr(skill_server, "_summarize_probe_response", lambda _t, _r: {"reject_code": None})
+def test_account_features_probes_sequentially_using_registered_wire(monkeypatch):
+    contracts = [get_contract("history.recent"), get_contract("tool_modes.status")]
+    monkeypatch.setattr(account_service, "_READ_CONTRACTS", {c.key: c for c in contracts})
+    client = SimpleNamespace(_batch_execute=AsyncMock(side_effect=[
+        account_wire(contracts[0].key, [None, None, []]),
+        account_wire(contracts[1].key, [True, []]),
+    ]))
     result = _run(_account_features(client))
     assert "ok" in result[0].text
+    assert client._batch_execute.await_count == 2
+    for call in client._batch_execute.await_args_list:
+        assert call.kwargs["current_retry"] == 0
 
 
 def test_account_features_probe_exception_returns_type_name(monkeypatch):
@@ -995,51 +1001,37 @@ def test_account_features_probe_exception_returns_type_name(monkeypatch):
 
 
 def test_account_features_probe_reject_code(monkeypatch):
-    """summary 有 reject_code 时返回 reject=... 状态。"""
-    fake_response = SimpleNamespace(text="resp", status_code=200)
-    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=fake_response))
-    monkeypatch.setattr(skill_server, "_summarize_probe_response",
-                        lambda _t, _r: {"reject_code": 42})
+    contract = get_contract("tool_modes.status")
+    monkeypatch.setattr(account_service, "_READ_CONTRACTS", {contract.key: contract})
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire(contract.key, [], reject=42)))
     result = _run(_account_features(client))
     assert "reject=42" in result[0].text
 
 
 def test_account_links_returns_no_links_when_empty(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies", lambda _t, _r: [[]])
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire("sharing.public_links", [])))
     result = _run(_account_links(client))
     assert result[0].text == "No public links"
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_account_links_renders_links(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies",
-                        lambda _t, _r: [[{"title": "Link 1", "id": "l1", "url": "http://l1"}]])
-    monkeypatch.setattr(skill_server, "_parse_public_link_entry", lambda item: item)
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire(
+        "sharing.public_links", [["l1", "Link 1", False, None, "http://l1"]])))
     result = _run(_account_links(client))
     assert "Link 1 (l1) http://l1" in result[0].text
 
 
 def test_account_library_returns_no_capabilities_when_empty(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies", lambda _t, _r: [[]])
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire("library.locale_capabilities", [[]])))
     result = _run(_account_library(client))
     assert result[0].text == "No library capabilities"
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_account_library_renders_capabilities(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[{"name": "Cap1", "description": "desc"}]]])
-    monkeypatch.setattr(skill_server, "_parse_library_capability", lambda item: item)
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire(
+        "library.locale_capabilities", [[[["alias"], "Cap1", "desc", ""]]])))
     result = _run(_account_library(client))
     assert "Cap1: desc" in result[0].text
 
@@ -1061,23 +1053,15 @@ def test_account_notebooks_renders_list(monkeypatch):
 
 
 def test_account_modes_returns_empty_message(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies", lambda _t, _r: [[]])
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire("tool_modes.status", [False, []])))
     result = _run(_account_modes(client))
     assert result[0].text == "No mode status entries"
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_account_modes_renders_entries(monkeypatch):
-    """body 需为 len>1 的 list 且 body[1] 是 list → entries 来自 body[1]。"""
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    # bodies[0] = [[], [{...}]] → len 2, body[1] = [{...}]
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[], [{"mode_id": "m1", "available": True, "quota_value": 5, "state": "ok"}]]])
-    monkeypatch.setattr(skill_server, "_parse_tool_mode_entry", lambda item: item)
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire(
+        "tool_modes.status", [True, [["m1", True, 5, None, None, "ok"]]])))
     result = _run(_account_modes(client))
     assert "mode_id=m1 available=True quota=5 state=ok" in result[0].text
 
@@ -1101,7 +1085,8 @@ def test_account_status_shows_limited_unverified_sdk_status(monkeypatch):
 def test_account_status_returns_loaded_when_summary_empty(monkeypatch):
     client = SimpleNamespace(inspect_account_status=AsyncMock(return_value={"summary": {}}))
     result = _run(_account_status(client))
-    assert result[0].text == "Account status loaded"
+    assert result[0].text == "account inspection unavailable"
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 def test_account_status_renders_summary(monkeypatch):
@@ -1116,7 +1101,8 @@ def test_account_status_handles_non_dict_status(monkeypatch):
     """status 非 dict 时 isinstance 检查跳过，summary 为空。"""
     client = SimpleNamespace(inspect_account_status=AsyncMock(return_value="not a dict"))
     result = _run(_account_status(client))
-    assert result[0].text == "Account status loaded"
+    assert result[0].text == "account inspection unavailable"
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 def test_account_top_level_exception_returns_error_text(monkeypatch):
@@ -1128,7 +1114,8 @@ def test_account_top_level_exception_returns_error_text(monkeypatch):
     monkeypatch.setattr(skill_server, "_web_capabilities_payload",
                         lambda: (_ for _ in ()).throw(RuntimeError("cap err")))
     result = _run(skill_server.account(action="capabilities"))
-    assert result[0].text == "Error: cap err"
+    assert "cap err" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ---------------------------------------------------------------------------
@@ -1668,53 +1655,36 @@ def test_cookie_top_level_exception(monkeypatch):
 
 
 def test_account_usage_renders_entries(monkeypatch):
-    """_account_usage 并发 probe usage_quota + usage_model_state。
-
-    结构：bodies[0] = [[{...}]] → bodies[0][0]=first=[{...}] 是 list，
-    entries 从 first 的每个 item 解析。
-    """
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[{"key": "k1", "limit_value": 100, "remaining_value": 50}]]])
-    monkeypatch.setattr(skill_server, "_parse_usage_entry", lambda item: item)
+    body = [[["k1", "ok", "free", None, 100, 50]]]
+    client = SimpleNamespace(_batch_execute=AsyncMock(side_effect=[
+        account_wire("usage.quota", body), account_wire("usage.model_state", body),
+    ]))
     result = _run(_account_usage(client))
-    assert "usage_quota" in result[0].text
-    assert "key=k1 limit=100 remaining=50" in result[0].text
+    assert "usage_quota" in result[0].text and "key=k1 limit=100 remaining=50" in result[0].text
+    assert client._batch_execute.await_count == 2
 
 
 def test_account_usage_no_entries(monkeypatch):
-    """bodies 空或结构不匹配 → 'No usage entries'。"""
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies", lambda _t, _r: [])
+    client = SimpleNamespace(_batch_execute=AsyncMock(side_effect=[
+        account_wire("usage.quota", [[]]), account_wire("usage.model_state", [[]]),
+    ]))
     result = _run(_account_usage(client))
     assert result[0].text == "No usage entries"
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_account_scheduled_renders_entries(monkeypatch):
-    """_account_scheduled 从 scheduled_actions_registry probe 解析条目。"""
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    # bodies[0] = [[{...}]] → raw_entries from body[0]
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[{"title": "Daily", "id": "s1"}]]])
-    monkeypatch.setattr(skill_server, "_parse_scheduled_action_task_entry",
-                        lambda item, max_chars: {"title": "Daily", "id": "s1", "schedule_label": "9:00"})
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire(
+        "scheduled.registry", scheduled_rows([{"title": "Daily", "id": "s1", "schedule_label": "9:00"}]))))
     result = _run(_account_scheduled(client))
     assert "Daily (s1) 9:00" in result[0].text
 
 
 def test_account_scheduled_empty(monkeypatch):
-    client = SimpleNamespace()
-    monkeypatch.setattr(skill_server, "_get_probe", lambda s, n: {"rpcid": "x", "payload": "[]", "source_path": "/"})
-    monkeypatch.setattr(skill_server, "_execute_observed_rpc", AsyncMock(return_value=_ns(text="t")))
-    monkeypatch.setattr(skill_server, "_extract_rpc_bodies", lambda _t, _r: [])
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=account_wire("scheduled.registry", [[]])))
     result = _run(_account_scheduled(client))
     assert result[0].text == "No scheduled actions"
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_account_manifest_renders(monkeypatch):
@@ -1734,13 +1704,13 @@ def test_account_client_action_dispatch(monkeypatch):
     assert "Flash: gemini-3-flash (available)" in result[0].text
 
 
-def test_account_unknown_action_falls_back_to_status(monkeypatch):
-    """未知 action 走 _account_status 兜底（_ACCOUNT_CLIENT_ACTIONS.get(action, _account_status)）。"""
+def test_account_unknown_action_does_not_read_private_status(monkeypatch):
     client = SimpleNamespace(inspect_account_status=AsyncMock(return_value={"summary": {"tier": "free"}}))
     _patch_client_seams(monkeypatch, client)
-    # 直接调用绕过 Literal 校验
     result = _run(skill_server.account(action="unknown"))
-    assert "tier: free" in result[0].text
+    assert result[0].meta["domain_result"]["error"]["code"] == "INVALID_ARGUMENT"
+    client.inspect_account_status.assert_not_awaited()
+    skill_server.initialize_client.assert_not_awaited()
 
 
 def test_create_image_happy_path(monkeypatch):

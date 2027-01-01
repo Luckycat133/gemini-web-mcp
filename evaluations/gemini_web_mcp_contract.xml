@@ -205,7 +205,7 @@
   </qa_pair>
   <qa_pair>
     <question>How should an agent recover after RATE_LIMITED when check-quota still reports credits?</question>
-    <answer>Report the failed or unverified request and the observed account balance separately. Honor explicit retry timing; with unknown timing wait about 10 minutes or try off-peak. Recover pending or unverified work with its original handle or chat session. A confirmed failure can be retried once after waiting.</answer>
+    <answer>Report the failed or unverified request and the observed account balance separately. Treat quota_cached as cached, not freshly observed, and discard a switched-account or invalid quota result. Honor explicit retry timing; with unknown timing wait about 10 minutes or try off-peak. Recover pending or unverified work with its original handle or chat session. A confirmed failure can be retried once after waiting.</answer>
   </qa_pair>
   <qa_pair>
     <question>Where should an agent read unified tool results and typed evidence?</question>

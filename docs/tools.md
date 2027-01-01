@@ -829,7 +829,7 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 
 ### gemini_inspect_account
 
-检查当前账号可用能力和 Web RPC 状态，并隐藏原始 RPC 预览。
+检查当前账号可用能力和 Web RPC 状态，并隐藏原始 RPC 预览。旧 SDK 状态和注册表标为未独立验证；只返回已知字段，不把默认 AVAILABLE 当作实时认证证明。
 
 **参数：**
 - `response_format`: "markdown" | "json"
@@ -847,7 +847,7 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 ### gemini_probe_web_features
 
 探测 2026-06-18 Pro 网页面观察到的新版 Gemini Web 入口背后的只读 RPC 是否可达。
-该工具只返回 HTTP/RPC 状态、`reject_code` 和入口元数据，不返回原始响应正文或账号内容。
+该工具只返回 HTTP/RPC 状态、`reject_code`、入口元数据和解析证据，不返回原始响应正文或账号内容。HTTP 200 但缺失/重复 body、拒绝或结构异常不算可达；未完成的探测明确列出已观察和请求数量。
 
 **支持范围：**
 - `library`: Library 页面相关 RPC
@@ -855,15 +855,16 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 - `usage`: 用量限额相关 RPC
 - `personalization`: 个性化设置相关 RPC
 - `import`: 记忆导入入口相关 RPC
-- `all`: 以上全部
+- `history` / `remy` / `notebooks` / `scheduled` / `tool_modes`: 已注册的历史、笔记本、定时和工具模式只读探测
+- `all`: 全部已注册的只读入口
 
 **参数：**
-- `surface`: "all" | "library" | "sharing" | "usage" | "personalization" | "import"
+- `surface`: "all" | "history" | "library" | "notebooks" | "remy" | "sharing" | "usage" | "personalization" | "import" | "scheduled" | "tool_modes"
 - `response_format`: "markdown" | "json"
 
 ### gemini_list_public_links
 
-列出 Gemini Web “你的公开链接”页面返回的公开链接条目。
+列出 Gemini Web “你的公开链接”页面返回的公开链接条目。按已观察响应分页；身份重复、坏 URL 或 RPC 拒绝不伪装为空，未知启用状态保留未知。
 
 **参数：**
 - `limit`: int - 最大返回数量
@@ -872,7 +873,7 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 
 ### gemini_get_usage_limits
 
-读取 Gemini Web “用量限额”页面返回的限额和模型状态结构。字段名仍按观测结构保守命名。
+读取 Gemini Web “用量限额”页面返回的限额和模型状态结构。字段名仍按观测结构保守命名；仅 quota/all 追加计算额度检查。计算额度明确区分 `quota_observed`、`quota_cached` 与 unavailable。
 
 **参数：**
 - `scope`: "quota" | "model_state" | "all"
@@ -889,7 +890,7 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 
 ### gemini_list_models
 
-列出 MCP 模型别名和认证账户运行时模型注册表。
+列出 MCP 模型别名和认证账户运行时模型注册表。SDK 缓存不是独立实时可用性证明；缺失的 availability 不自动视为可用。
 
 ### gemini_manage_gems
 

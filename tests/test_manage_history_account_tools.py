@@ -39,6 +39,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from src.adapters.mcp_sdk import MCPServer
+from tests._account_inventory_fixtures import account_wire_text
 import pytest
 
 from src.services import notebooks as notebooks_service
@@ -478,33 +479,26 @@ def test_get_tool_mode_status_no_batch_execute_short_circuits(monkeypatch):
     assert "❌ 当前客户端不支持工具模式状态 RPC" in result[0].text
 
 
-def test_get_tool_mode_status_empty_bodies_renders_empty_hint(monkeypatch):
-    """bodies 为空 → body=[]，entries=[]，page 空 → '暂无工具模式状态条目。'"""
-    client = _FakeBatchClient(responses=["resp"])
+def test_get_tool_mode_status_empty_bodies_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=["not JSON"])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_tool_mode_status"))
-    assert "暂无工具模式状态条目" in result[0].text
+    result = _run(_call(_make_mcp(), "gemini_get_tool_mode_status"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无工具模式状态条目" not in result[0].text
 
 
-def test_get_tool_mode_status_body_non_list_renders_empty(monkeypatch):
-    """body 非 list → entries=[]，page 空。"""
-    client = _FakeBatchClient(responses=["resp"])
+def test_get_tool_mode_status_body_non_list_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", "not a list")])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: ["not a list"])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_tool_mode_status"))
-    assert "暂无工具模式状态条目" in result[0].text
+    result = _run(_call(_make_mcp(), "gemini_get_tool_mode_status"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无工具模式状态条目" not in result[0].text
 
 
 def test_get_tool_mode_status_leading_enabled_true(monkeypatch):
     """body[0]=True → leading_enabled=True，body[1] 为 entries 列表。"""
-    client = _FakeBatchClient(responses=["resp"])
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", [True, [[1, True, 100, 30, None, "active"]]])])
     _patch_seams(monkeypatch, client)
-    entries = [[1, True, 100, 30, None, "active"]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[True, entries]])
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_tool_mode_status", response_format="json"))
     payload = json.loads(result[0].text)
@@ -516,10 +510,8 @@ def test_get_tool_mode_status_leading_enabled_true(monkeypatch):
 
 def test_get_tool_mode_status_leading_enabled_false(monkeypatch):
     """body[0]=False → leading_enabled=False。"""
-    client = _FakeBatchClient(responses=["resp"])
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", [False, []])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[False, []]])
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_tool_mode_status", response_format="json"))
     payload = json.loads(result[0].text)
@@ -529,10 +521,8 @@ def test_get_tool_mode_status_leading_enabled_false(monkeypatch):
 
 def test_get_tool_mode_status_leading_enabled_none_when_not_bool(monkeypatch):
     """body[0] 非 bool → leading_enabled=None。"""
-    client = _FakeBatchClient(responses=["resp"])
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", ["not_bool", [[1, True]]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [["not_bool", [[1, True]]]])
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_tool_mode_status", response_format="json"))
     payload = json.loads(result[0].text)
@@ -540,26 +530,19 @@ def test_get_tool_mode_status_leading_enabled_none_when_not_bool(monkeypatch):
     assert payload["items"][0]["mode_id"] == 1
 
 
-def test_get_tool_mode_status_body1_not_list_entries_empty(monkeypatch):
-    """body[1] 非 list → entries=[]，但仍渲染 leading_enabled。"""
-    client = _FakeBatchClient(responses=["resp"])
+def test_get_tool_mode_status_body1_not_list_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", [True, "not_a_list"])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[True, "not_a_list"]])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_tool_mode_status", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["leading_enabled"] is True
-    assert payload["items"] == []
+    result = _run(_call(_make_mcp(), "gemini_get_tool_mode_status", response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无工具模式状态条目" not in result[0].text
 
 
 def test_get_tool_mode_status_markdown_renders_entries_and_has_more(monkeypatch):
     """markdown 输出含 mode_id 行与 has_more 下一页提示。"""
-    client = _FakeBatchClient(responses=["resp"])
-    _patch_seams(monkeypatch, client)
     entries = [[1, True, 100, 30, None, "active"], [2, False, 50, 10, None, "idle"]]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[True, entries]])
+    client = _FakeBatchClient(responses=[account_wire_text("tool_modes.status", [True, entries])])
+    _patch_seams(monkeypatch, client)
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_tool_mode_status", limit=1))
     text = result[0].text
@@ -572,15 +555,12 @@ def test_get_tool_mode_status_markdown_renders_entries_and_has_more(monkeypatch)
 
 
 def test_get_tool_mode_status_top_level_exception(monkeypatch):
-    """_execute_observed_rpc 抛异常 → 顶层 except 返回错误。"""
-    client = _FakeBatchClient(responses=["resp"])
+    client = _FakeBatchClient(raise_exc=RuntimeError("synthetic-private-parse-fail"))
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: (_ for _ in ()).throw(RuntimeError("parse fail")))
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_tool_mode_status"))
+    result = _run(_call(_make_mcp(), "gemini_get_tool_mode_status"))
     assert "❌ 读取工具模式状态失败" in result[0].text
-    assert "parse fail" in result[0].text
+    assert "synthetic-private-parse-fail" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================
@@ -649,101 +629,73 @@ def test_get_usage_limits_no_batch_execute_short_circuits(monkeypatch):
 
 
 def test_get_usage_limits_scope_all_calls_two_probes(monkeypatch):
-    """scope=all → probe_names=[usage_quota, usage_model_state] + GET_USAGE_INFO。"""
-    client = _FakeBatchClient(responses=["r1", "r2", "r3"])
+    body = [[["key1", "ok", "free", None, 100, 80]]]
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", body),
+                                         account_wire_text("usage.model_state", body)])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[["key1", "ok", "free", None, 100, 80]]]])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="all", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["scope"] == "all"
-    assert payload["count"] == 2
+    payload = json.loads(_run(_call(_make_mcp(), "gemini_get_usage_limits", scope="all", response_format="json"))[0].text)
+    assert payload["scope"] == "all" and payload["count"] == 2
     assert payload["results"][0]["name"] == "usage_quota"
     assert payload["results"][1]["name"] == "usage_model_state"
-    assert client.call_count == 3
+    assert payload["results"][0]["entries"][0]["remaining_value"] == 80
+    assert payload["usage_info_status"] == "unavailable"
+    assert client.call_count == 2  # no speculative compute RPC without a supported client path
 
 
 def test_get_usage_limits_scope_quota_calls_one_probe(monkeypatch):
-    """scope=quota → 仅 usage_quota，1 次 _batch_execute。"""
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", [[]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["count"] == 1
-    assert payload["results"][0]["name"] == "usage_quota"
-    assert payload["results"][0]["entries"] == []  # bodies 空
+    payload = json.loads(_run(_call(_make_mcp(), "gemini_get_usage_limits", scope="quota", response_format="json"))[0].text)
+    assert payload["count"] == 1 and payload["results"][0]["name"] == "usage_quota"
+    assert payload["results"][0]["entries"] == []
+    assert client.call_count == 1
 
 
 def test_get_usage_limits_scope_model_state_calls_one_probe(monkeypatch):
-    """scope=model_state → 仅 usage_model_state。"""
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(responses=[account_wire_text("usage.model_state", [[]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits",
-                        scope="model_state", response_format="json"))
-    payload = json.loads(result[0].text)
+    payload = json.loads(_run(_call(_make_mcp(), "gemini_get_usage_limits", scope="model_state", response_format="json"))[0].text)
     assert payload["results"][0]["name"] == "usage_model_state"
+    assert "usage_info" not in payload and client.call_count == 1
 
 
-def test_get_usage_limits_bodies0_not_list_entries_empty(monkeypatch):
-    """bodies[0] 非 list → entries=[]。"""
-    client = _FakeBatchClient(responses=["r1"])
+def test_get_usage_limits_bodies0_not_list_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", "not_a_list")])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: ["not_a_list"])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["results"][0]["entries"] == []
+    result = _run(_call(_make_mcp(), "gemini_get_usage_limits", scope="quota", response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无条目" not in result[0].text
 
 
-def test_get_usage_limits_bodies0_empty_list_entries_empty(monkeypatch):
-    """bodies[0]=[] → 空列表短路，entries=[]。"""
-    client = _FakeBatchClient(responses=["r1"])
+def test_get_usage_limits_bodies0_empty_list_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", [])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [[]])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["results"][0]["entries"] == []
+    result = _run(_call(_make_mcp(), "gemini_get_usage_limits", scope="quota", response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无条目" not in result[0].text
 
 
-def test_get_usage_limits_first_not_list_entries_empty(monkeypatch):
-    """bodies[0][0] 非 list → entries=[]（first 不是 entries 列表）。"""
-    client = _FakeBatchClient(responses=["r1"])
+def test_get_usage_limits_first_not_list_is_unverified(monkeypatch):
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", ["not_a_list_of_entries"])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [["not_a_list_of_entries"]])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota", response_format="json"))
-    payload = json.loads(result[0].text)
-    assert payload["results"][0]["entries"] == []
+    result = _run(_call(_make_mcp(), "gemini_get_usage_limits", scope="quota", response_format="json"))
+    assert not result[0].meta["domain_result"]["ok"]
+    assert "暂无条目" not in result[0].text
 
 
 def test_get_usage_limits_markdown_renders_no_entries_hint(monkeypatch):
-    """markdown：entries 为空 → '- 暂无条目'。"""
-    client = _FakeBatchClient(responses=["r1", "r2"])
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", [[]]), account_wire_text("usage.model_state", [[]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [])
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="all"))
-    text = result[0].text
+    text = _run(_call(_make_mcp(), "gemini_get_usage_limits", scope="all"))[0].text
     assert "## Gemini 用量限额" in text
-    assert "范围: all" in text
-    assert "### usage_quota" in text
-    assert "- 暂无条目" in text
+    assert "范围: all" in text and "### usage_quota" in text and "- 暂无条目" in text
 
 
 def test_get_usage_limits_markdown_renders_entries_with_reset(monkeypatch):
     """markdown：entries 含 reset_time → 渲染 reset=... 字段。"""
-    client = _FakeBatchClient(responses=["r1"])
-    _patch_seams(monkeypatch, client)
     entry = ["key1", "ok", "free", [1000, 0], 100, 80]
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[entry]]])
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", [[entry]])])
+    _patch_seams(monkeypatch, client)
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota"))
     text = result[0].text
@@ -757,11 +709,9 @@ def test_get_usage_limits_markdown_renders_entries_with_reset(monkeypatch):
 
 def test_get_usage_limits_markdown_omits_reset_when_absent(monkeypatch):
     """markdown：entry 无 reset_time → 不渲染 reset= 字段。"""
-    client = _FakeBatchClient(responses=["r1"])
+    entry = ["key1", "ok", "free", None, 100, 80]
+    client = _FakeBatchClient(responses=[account_wire_text("usage.quota", [[entry]])])
     _patch_seams(monkeypatch, client)
-    entry = ["key1", "ok", "free", None, 100, 80]  # reset=None
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: [[[entry]]])
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota"))
     text = result[0].text
@@ -770,15 +720,12 @@ def test_get_usage_limits_markdown_omits_reset_when_absent(monkeypatch):
 
 
 def test_get_usage_limits_top_level_exception(monkeypatch):
-    """_extract_rpc_bodies 抛异常 → 顶层 except 返回错误。"""
-    client = _FakeBatchClient(responses=["r1"])
+    client = _FakeBatchClient(raise_exc=RuntimeError("synthetic-private-parse-fail"))
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies",
-                        lambda _t, _r: (_ for _ in ()).throw(RuntimeError("parse fail")))
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_get_usage_limits", scope="quota"))
+    result = _run(_call(_make_mcp(), "gemini_get_usage_limits", scope="quota"))
     assert "❌ 读取用量限额失败" in result[0].text
-    assert "parse fail" in result[0].text
+    assert "synthetic-private-parse-fail" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================

@@ -35,6 +35,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from tests._fastmcp_shim import FastMCP
+from tests._account_inventory_fixtures import account_wire_text, scheduled_rows
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
+from src.services import account as account_service
 
 import src.tools.manage as manage_tools
 
@@ -58,7 +61,7 @@ class _FakeBatchClient:
         self.call_count = 0
         self.captured_payloads = []
 
-    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False):
+    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False, current_retry=None):
         self.call_count += 1
         self.captured_payloads.append(raw_rpc_list)
         if self._raise_exc is not None:
@@ -92,6 +95,7 @@ class _InspectClient:
 
 def _patch_seams(monkeypatch, client):
     """统一 patch manage 模块的 client_wrapper 接缝。"""
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-inventory-test")
     monkeypatch.setattr(manage_tools, "get_gemini_client", lambda: client)
 
     async def fake_init():
@@ -198,8 +202,8 @@ def test_inspect_account_markdown_empty_summary_and_rpc(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_inspect_account"))
     text = result[0].text
-    assert text == "## Gemini 账号能力状态"
     assert "## Web RPC 探测" not in text
+    assert result[0].meta["domain_result"]["error"]["code"] == "CAPABILITY_UNAVAILABLE"
 
 
 def test_inspect_account_json_response(monkeypatch):
@@ -219,7 +223,7 @@ def test_inspect_account_json_response(monkeypatch):
     payload = json.loads(result[0].text)
     assert payload["source_path"] == "/app"
     assert payload["account_path"] == "/account"
-    assert payload["summary"] == {"tier": "free"}
+    assert payload["summary"] == {"tier": "free", "status_evidence": "legacy_inspection_unverified"}
     assert payload["rpc"]["activity"] == {
         "ok": True, "status_code": 200, "reject_code": None,
     }
@@ -234,7 +238,8 @@ def test_inspect_account_top_level_exception(monkeypatch):
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_inspect_account"))
     assert "❌ 检查失败" in result[0].text
-    assert "auth expired" in result[0].text
+    assert "auth expired" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================
@@ -252,86 +257,46 @@ def test_probe_web_features_no_batch_execute_short_circuits(monkeypatch):
 
 
 def test_probe_web_features_markdown_grouped_reachable_unreachable_reject(monkeypatch):
-    """markdown 渲染 surface 分组 + 可达/不可达 + reject 后缀。
-
-    - probe A (surface=history, rpcid=rpcA)：可达（ok=True, reject_code=None）
-    - probe B (surface=sharing, rpcid=rpcB)：不可达（ok=False, reject_code=7）
-    """
-    probes = [
-        _probe("history", "fake_history_probe", "rpcA", source_path="/app"),
-        _probe("sharing", "fake_sharing_probe", "rpcB", source_path="/app/sharing"),
-    ]
-    monkeypatch.setattr(manage_tools, "WEB_FEATURE_PROBES", probes)
-    client = _FakeBatchClient(responses=["r1", "r2"], status_code=200)
+    history, sharing = get_contract("history.recent"), get_contract("sharing.public_links")
+    monkeypatch.setattr(account_service, "_READ_CONTRACTS", {c.key: c for c in (history, sharing)})
+    client = _FakeBatchClient(responses=[account_wire_text(history.key, [None, None, []]),
+                                         account_wire_text(sharing.key, [], reject=7)])
     _patch_seams(monkeypatch, client)
-
-    summaries = [
-        {"parsed": True, "response_parts": 1, "body_count": 1, "reject_code": None},
-        {"parsed": True, "response_parts": 1, "body_count": 0, "reject_code": 7},
-    ]
-
-    def fake_summarize(_text, _rpcid):
-        return summaries.pop(0)
-
-    monkeypatch.setattr(manage_tools, "_summarize_probe_response", fake_summarize)
-
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_probe_web_features", surface="all"))
+    result = _run(_call(_make_mcp(), "gemini_probe_web_features", surface="all"))
     text = result[0].text
     assert "## Gemini Web 功能探测" in text
-    assert "范围: all" in text
-    assert "可用: 1/2" in text
-    assert "### history" in text
-    assert "### sharing" in text
-    assert "- fake_history_probe (rpcA): 可达" in text
-    assert "- fake_sharing_probe (rpcB): 不可达, reject=7" in text
+    assert "范围: all" in text and "可用: 1/2" in text
+    assert f"### {history.surface}" in text and f"### {sharing.surface}" in text
+    assert f"- {history.name} ({history.rpc_id}): 可达" in text
+    assert f"- {sharing.name} ({sharing.rpc_id}): 不可达, reject=7" in text
     assert "说明: 输出已省略原始响应正文和账号内容" in text
 
 
 def test_probe_web_features_markdown_error_suffix(monkeypatch):
-    """_batch_execute 抛异常 → markdown 含 ', error=...' 后缀。"""
-    probes = [
-        _probe("history", "fake_history_probe", "rpcA", source_path="/app"),
-    ]
-    monkeypatch.setattr(manage_tools, "WEB_FEATURE_PROBES", probes)
-    client = _FakeBatchClient(raise_exc=ValueError("boom"))
+    contract = get_contract("history.recent")
+    monkeypatch.setattr(account_service, "_READ_CONTRACTS", {contract.key: contract})
+    client = _FakeBatchClient(raise_exc=ValueError("synthetic-private-boom"))
     _patch_seams(monkeypatch, client)
-
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_probe_web_features"))
-    text = result[0].text
-    assert "## Gemini Web 功能探测" in text
-    assert "可用: 0/1" in text
-    assert "- fake_history_probe (rpcA): 不可达, error=CONFIGURATION_ERROR (ValueError)" in text
+    text = _run(_call(_make_mcp(), "gemini_probe_web_features"))[0].text
+    assert "## Gemini Web 功能探测" in text and "可用: 0/1" in text
+    assert f"- {contract.name} ({contract.rpc_id}): 不可达, error=CONFIGURATION_ERROR (ValueError)" in text
+    assert "synthetic-private-boom" not in text
 
 
 def test_probe_web_features_json_response(monkeypatch):
-    """response_format=json → 返回 payload 含 surface/count/ok_count/results/note。"""
-    probes = [
-        _probe("history", "fake_history_probe", "rpcA", source_path="/app"),
-    ]
-    monkeypatch.setattr(manage_tools, "WEB_FEATURE_PROBES", probes)
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    contract = get_contract("history.recent")
+    monkeypatch.setattr(account_service, "_READ_CONTRACTS", {contract.key: contract})
+    client = _FakeBatchClient(responses=[account_wire_text(contract.key, [None, None, []])])
     _patch_seams(monkeypatch, client)
-
-    monkeypatch.setattr(
-        manage_tools, "_summarize_probe_response",
-        lambda _t, _r: {"parsed": True, "response_parts": 1, "body_count": 1, "reject_code": None},
-    )
-
-    mcp = _make_mcp()
-    result = _run(_call(mcp, "gemini_probe_web_features", response_format="json"))
-    payload = json.loads(result[0].text)
+    payload = json.loads(_run(_call(_make_mcp(), "gemini_probe_web_features", response_format="json"))[0].text)
     assert payload["surface"] == "all"
-    assert payload["count"] == 1
-    assert payload["ok_count"] == 1
-    assert payload["results"][0]["name"] == "fake_history_probe"
-    assert payload["results"][0]["rpcid"] == "rpcA"
+    assert payload["count"] == payload["requested_count"] == payload["ok_count"] == 1
+    assert payload["complete"] is True
+    assert payload["results"][0]["name"] == contract.name
+    assert payload["results"][0]["rpcid"] == contract.rpc_id
     assert payload["results"][0]["ok"] is True
     assert payload["results"][0]["reject_code"] is None
-    # note 字段说明 probe 输出已省略原始响应正文和账号内容
-    assert "omits" in payload["note"]
-    assert "response bodies" in payload["note"]
+    assert "omits" in payload["note"] and "response bodies" in payload["note"]
 
 
 # ===========================================================================
@@ -357,9 +322,8 @@ def test_list_public_links_markdown_with_links_and_has_more(monkeypatch):
         ["id_1", "Link One", False, "", "https://example.com/1"],
         ["id_2", "Link Two", True, "", "https://example.com/2"],
     ]
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("sharing.public_links", entries)])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [entries])
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_public_links", limit=1, offset=0))
@@ -376,28 +340,25 @@ def test_list_public_links_markdown_with_links_and_has_more(monkeypatch):
 
 def test_list_public_links_empty_placeholder(monkeypatch):
     """空 entries → '暂无公开链接。'"""
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("sharing.public_links", [])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [[]])
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_public_links"))
-    assert result[0].text == "暂无公开链接。"
+    assert "暂无公开链接条目" in result[0].text
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_list_public_links_top_level_exception(monkeypatch):
     """_extract_rpc_bodies 抛异常 → 顶层 except '❌ 读取公开链接失败: {e}'。"""
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(raise_exc=RuntimeError("synthetic-private-parse-fail"))
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_extract_rpc_bodies",
-        lambda _t, _r: (_ for _ in ()).throw(RuntimeError("parse fail")),
-    )
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_public_links"))
     assert "❌ 读取公开链接失败" in result[0].text
-    assert "parse fail" in result[0].text
+    assert "synthetic-private-parse-fail" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================
@@ -424,9 +385,8 @@ def test_list_library_capabilities_markdown_with_entries_and_has_more(monkeypatc
         [["alias_a", "alias_b"], "Capability One", "描述一", "更多细节"],
         [[], "Capability Two", "描述二", ""],
     ]
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("library.locale_capabilities", [entries])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [[entries]])
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_library_capabilities", limit=1, offset=0))
@@ -444,28 +404,25 @@ def test_list_library_capabilities_markdown_with_entries_and_has_more(monkeypatc
 
 def test_list_library_capabilities_empty_placeholder(monkeypatch):
     """空 entries → '暂无 Library 能力条目。'"""
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("library.locale_capabilities", [[]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [[]])
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_library_capabilities"))
-    assert result[0].text == "暂无 Library 能力条目。"
+    assert "暂无 Library 能力条目" in result[0].text
+    assert result[0].meta["domain_result"]["ok"]
 
 
 def test_list_library_capabilities_top_level_exception(monkeypatch):
     """_extract_rpc_bodies 抛异常 → 顶层 except '❌ 读取 Library 能力失败: {e}'。"""
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(raise_exc=RuntimeError("synthetic-private-parse-fail"))
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_extract_rpc_bodies",
-        lambda _t, _r: (_ for _ in ()).throw(RuntimeError("parse fail")),
-    )
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_library_capabilities"))
     assert "❌ 读取 Library 能力失败" in result[0].text
-    assert "parse fail" in result[0].text
+    assert "synthetic-private-parse-fail" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================
@@ -588,16 +545,8 @@ def test_list_scheduled_actions_markdown_enabled_three_states_with_label_hour_ti
             "schedule_label": "Weekly", "hour": 8, "timezone_name": "UTC",
         },
     ]
-    diagnostic = {
-        "source_rpc": "CNgdBe",  # 实际 probe rpcid
-        "observed": "2026-06-20 Pro UI / Scheduled action registry",
-    }
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("scheduled.registry", scheduled_rows(entries))])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_scheduled_registry",
-        AsyncMock(return_value=(entries, diagnostic)),
-    )
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_scheduled_actions", scope="all"))
@@ -618,39 +567,27 @@ def test_list_scheduled_actions_markdown_enabled_three_states_with_label_hour_ti
 
 def test_list_scheduled_actions_empty_placeholder_with_empty_hint(monkeypatch):
     """空 entries + diagnostic.empty_hint → 渲染 '- 暂无条目' + '- 诊断: {empty_hint}'。"""
-    diagnostic = {
-        "source_rpc": "CNgdBe",
-        "observed": "observed",
-        "empty_hint": "The current Gemini cookie/session returned an empty scheduled-actions registry.",
-    }
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("scheduled.registry", [[]])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_scheduled_registry",
-        AsyncMock(return_value=([], diagnostic)),
-    )
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_scheduled_actions"))
     text = result[0].text
     assert "- 暂无条目" in text
     assert "- 诊断:" in text
-    assert "empty scheduled-actions registry" in text
+    assert "scheduled-action registry is empty" in text
 
 
 def test_list_scheduled_actions_top_level_exception(monkeypatch):
     """_fetch_scheduled_registry 抛异常 → 顶层 except '❌ 读取定时操作失败: {e}'。"""
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(raise_exc=RuntimeError("synthetic-private-rpc-down"))
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_scheduled_registry",
-        AsyncMock(side_effect=RuntimeError("rpc down")),
-    )
 
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_scheduled_actions"))
     assert "❌ 读取定时操作失败" in result[0].text
-    assert "rpc down" in result[0].text
+    assert "synthetic-private-rpc-down" not in result[0].text
+    assert not result[0].meta["domain_result"]["ok"]
 
 
 # ===========================================================================

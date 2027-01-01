@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock
 
 from tests._fastmcp_shim import FastMCP
 
+from tests._account_inventory_fixtures import account_wire_text, scheduled_rows
 import src.tools.manage as manage_tools
 
 
@@ -108,7 +109,7 @@ class _BatchReadChatClient:
         self._turns_by_id = turns_by_id or {}
         self.batch_call_count = 0
 
-    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False):
+    async def _batch_execute(self, raw_rpc_list, *, source_path=None, close_on_error=False, current_retry=None):
         self.batch_call_count += 1
         return SimpleNamespace(text="", status_code=200)
 
@@ -159,10 +160,8 @@ def test_list_public_links_has_more_footer(monkeypatch):
         ["id_1", "Link One", False, "", "https://example.com/1"],
         ["id_2", "Link Two", True, "", "https://example.com/2"],
     ]
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("sharing.public_links", entries)])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [entries])
-
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_public_links", limit=1, offset=0))
     text = result[0].text
@@ -177,10 +176,8 @@ def test_list_library_capabilities_has_more_footer(monkeypatch):
         [["alias_a"], "Cap One", "desc 一", "details 一"],
         [[], "Cap Two", "desc 二", ""],
     ]
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("library.locale_capabilities", [entries])])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(manage_tools, "_extract_rpc_bodies", lambda _t, _r: [[entries]])
-
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_library_capabilities", limit=1, offset=0))
     text = result[0].text
@@ -246,14 +243,8 @@ def test_list_scheduled_actions_has_more_footer(monkeypatch):
             "schedule_label": "", "hour": None, "timezone_name": "",
         },
     ]
-    diagnostic = {"source_rpc": "CNgdBe", "observed": "observed"}
-    client = _FakeBatchClient(responses=["r1"], status_code=200)
+    client = _FakeBatchClient(responses=[account_wire_text("scheduled.registry", scheduled_rows(entries))])
     _patch_seams(monkeypatch, client)
-    monkeypatch.setattr(
-        manage_tools, "_fetch_scheduled_registry",
-        AsyncMock(return_value=(entries, diagnostic)),
-    )
-
     mcp = _make_mcp()
     result = _run(_call(mcp, "gemini_list_scheduled_actions", limit=1, offset=0))
     text = result[0].text

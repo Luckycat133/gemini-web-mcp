@@ -4,7 +4,6 @@ Gemini Skill - Optimized MCP Server
 Low-token, production-ready.
 """
 
-import asyncio
 import logging
 import os
 import threading
@@ -92,17 +91,19 @@ from .tools.annotations import (
     MUTATES_REMOTE,
     READS_PRIVATE_REMOTE,
 )
-from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData
+from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData  # noqa: F401 (legacy helper exports)
 from gemini_web_core.infrastructure.rpc_parsers import extract_rpc_bodies as _extract_rpc_bodies
 from .resources import default_prompts_resource
 from .services.account import (
-    execute_observed_rpc as _execute_observed_rpc,
-    get_probe as _get_probe,
-    parse_library_capability as _parse_library_capability,
-    parse_public_link_entry as _parse_public_link_entry,
-    parse_tool_mode_entry as _parse_tool_mode_entry,
-    parse_usage_entry as _parse_usage_entry,
-    summarize_rpc_response as _summarize_probe_response,
+    AccountRead, AccountReadError, account_failure, inspect_account_status_compat, inventory_success,
+    observe_features, open_account_read, read_inventory_page, read_models, read_scheduled_page, read_usage_inventory,
+    execute_observed_rpc as _execute_observed_rpc,  # noqa: F401 (legacy in-process export)
+    get_probe as _get_probe,  # noqa: F401 (legacy in-process export)
+    parse_library_capability as _parse_library_capability,  # noqa: F401 (legacy in-process export)
+    parse_public_link_entry as _parse_public_link_entry,  # noqa: F401 (legacy in-process export)
+    parse_tool_mode_entry as _parse_tool_mode_entry,  # noqa: F401 (legacy in-process export)
+    parse_usage_entry as _parse_usage_entry,  # noqa: F401 (legacy in-process export)
+    summarize_rpc_response as _summarize_probe_response,  # noqa: F401 (legacy in-process export)
 )
 from .services.cleanup import (
     cleanup_test_artifacts_payload as _cleanup_test_artifacts_payload,
@@ -138,7 +139,7 @@ from .services.scheduled import (
     fetch_scheduled_registry as _fetch_scheduled_registry,
     fetch_scheduled_task_by_id as _fetch_scheduled_task_by_id,
     parse_scheduled_action_create_body as _parse_scheduled_action_create_body,
-    parse_scheduled_action_task_entry as _parse_scheduled_action_task_entry,
+    parse_scheduled_action_task_entry as _parse_scheduled_action_task_entry,  # noqa: F401 (legacy in-process export)
     scheduled_daily_payload as _scheduled_daily_payload,
 )
 from .tools.utils import extract_remote_chat_id, validate_optional_image_path
@@ -680,99 +681,99 @@ async def _account_manifest() -> list[TextContent]:
     ]
 
 
+def _compact_account_error(error: BaseException, message: str = "Account inventory could not be verified.") -> list[TextContent]:
+    result = account_failure(error)
+    return domain_text(result, f"{message} {domain_failure_text(result)}")
+
+
+def _compact_account_result(data: dict[str, Any], text: str, verification: str,
+                            *, partial: bool = False) -> list[TextContent]:
+    return domain_text(inventory_success(data, verification, partial=partial), text, use_result_data=True)
+
+
 async def _account_models(client: Any) -> list[TextContent]:
-    models = client.list_models() if hasattr(client, "list_models") else []
-    if not models:
-        return [TextContent(type="text", text="No models")]
-    lines = []
-    for model in models:
-        display = getattr(model, "display_name", "") or "Unnamed"
-        name = getattr(model, "model_name", "") or "unknown"
-        available = "available" if getattr(model, "is_available", True) else "unavailable"
-        lines.append(f"{display}: {name} ({available})")
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        models = await read_models(account)
+        if not models:
+            result = account_failure(AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Runtime model registry is unavailable."))
+            return domain_text(result, "No models")
+        lines = []
+        for model in models:
+            availability = model["is_available"]
+            label = "available" if availability is True else "unavailable" if availability is False else "unknown"
+            lines.append(f"{model['display_name']}: {model['model_name']} ({label})")
+        account.check()
+        return _compact_account_result({"items": models}, "\n".join(lines) + "\nSDK cached registry; live availability is not independently verified.",
+                                       "sdk_model_registry_unverified")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_features(client: Any) -> list[TextContent]:
-    if not hasattr(client, "_batch_execute"):
-        return [TextContent(type="text", text="feature probes unavailable")]
-
-    async def _probe_one(probe: dict[str, str]) -> str:
-        try:
-            response = await client._batch_execute(
-                [_RawRPCData(probe["rpcid"], probe["payload"])],
-                source_path=probe["source_path"],
-                close_on_error=False,
-            )
-            summary = _summarize_probe_response(response.text, probe["rpcid"])
-            ok = response.status_code == 200 and summary.get("reject_code") is None
-            status = "ok" if ok else f"reject={summary.get('reject_code')}"
-            return f"{probe['surface']}.{probe['name']}: {status}"
-        except Exception as e:
-            return f"{probe['surface']}.{probe['name']}: {type(e).__name__}"
-
-    # Probe concurrently; gather preserves the WEB_FEATURE_PROBES order.
-    lines = await asyncio.gather(*(_probe_one(probe) for probe in WEB_FEATURE_PROBES))
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        if not callable(getattr(client, "_batch_execute", None)):
+            result = account_failure(AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Feature probes unavailable."))
+            return domain_text(result, "feature probes unavailable")
+        payload = await observe_features(account, "all")
+        lines = []
+        for row in payload["results"]:
+            if row["ok"]:
+                status = "ok"
+            elif row["reject_code"] is not None:
+                status = f"reject={row['reject_code']}"
+            else:
+                status = row.get("error_type") or row.get("error_code") or row["outcome"]
+            lines.append(f"{row['surface']}.{row['name']}: {status}")
+        if not payload["complete"]:
+            lines.append(f"Only {payload['count']}/{payload['requested_count']} probes observed; remaining probes untested.")
+        account.check()
+        return _compact_account_result(payload, "\n".join(lines), "account_feature_observation", partial=not payload["complete"])
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_links(client: Any) -> list[TextContent]:
-    probe = _get_probe("sharing", "public_links_index")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    entries = bodies[0] if bodies and isinstance(bodies[0], list) else []
-    links = [_parse_public_link_entry(item) for item in entries[:20]]
-    if not links:
-        return [TextContent(type="text", text="No public links")]
-    lines = [
-        f"{item.get('title') or '(untitled)'} ({item.get('id', '')}) {item.get('url', '')}".strip()
-        for item in links
-    ]
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        payload = await read_inventory_page(account, "links", limit=20)
+        lines = [f"{item['title'] or '(untitled)'} ({item['id']}) {item['url']}".strip() for item in payload["items"]]
+        if payload["has_more"]:
+            lines.append(f"More results in the observed response: next_offset={payload['next_offset']}.")
+        account.check()
+        return _compact_account_result(payload, "\n".join(lines) or "No public links", "account_page_observed")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_usage(client: Any) -> list[TextContent]:
-    async def _probe_one(probe_name: str) -> list[str]:
-        probe = _get_probe("usage", probe_name)
-        response = await _execute_observed_rpc(client, probe)
-        bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-        entries: list[dict[str, Any]] = []
-        if bodies and isinstance(bodies[0], list) and bodies[0]:
-            first = bodies[0][0]
-            if isinstance(first, list):
-                entries = [_parse_usage_entry(item) for item in first]
-        return [
-            f"{probe_name}: key={item.get('key')} limit={item.get('limit_value')} "
-            f"remaining={item.get('remaining_value')}"
-            for item in entries
-        ]
-
-    # Probe concurrently; gather preserves the ("usage_quota", "usage_model_state") order.
-    per_probe_lines = await asyncio.gather(
-        *(_probe_one(name) for name in ("usage_quota", "usage_model_state"))
-    )
-    lines: list[str] = []
-    for chunk in per_probe_lines:
-        lines.extend(chunk)
-    return [TextContent(type="text", text="\n".join(lines) or "No usage entries")]
+    try:
+        account = AccountRead.from_client(client)
+        payload = await read_usage_inventory(account, "all")
+        lines = [f"{result['name']}: key={item['key']} limit={item['limit_value']} remaining={item['remaining_value']}"
+                 for result in payload["results"] for item in result["entries"]]
+        if payload.get("usage_info") is not None:
+            from gemini_web_core.services.quota import format_quota_markdown
+            lines.extend([f"Compute quota: {payload['usage_info_status']}", format_quota_markdown(payload["usage_info"], compact=True)])
+        account.check()
+        return _compact_account_result(payload, "\n".join(lines) or "No usage entries", "account_usage_observed")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_library(client: Any) -> list[TextContent]:
-    probe = _get_probe("library", "library_locale_capabilities")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    entries = []
-    if bodies and isinstance(bodies[0], list) and bodies[0]:
-        first = bodies[0][0]
-        if isinstance(first, list):
-            entries = [_parse_library_capability(item) for item in first]
-    if not entries:
-        return [TextContent(type="text", text="No library capabilities")]
-    lines = [
-        f"{item.get('name') or ', '.join(item.get('aliases', []))}: {item.get('description', '')}".strip()
-        for item in entries
-    ]
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        payload = await read_inventory_page(account, "library", limit=50)
+        lines = [f"{item['name'] or ', '.join(item['aliases'])}: {item['description']}".strip()
+                 for item in payload["items"]]
+        if payload["has_more"]:
+            lines.append(f"More results in the observed response: next_offset={payload['next_offset']}.")
+        account.check()
+        return _compact_account_result(payload, "\n".join(lines) or "No library capabilities", "account_page_observed")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_notebooks(client: Any) -> list[TextContent]:
@@ -787,48 +788,54 @@ async def _account_notebooks(client: Any) -> list[TextContent]:
 
 
 async def _account_scheduled(client: Any) -> list[TextContent]:
-    probe = _get_probe("scheduled", "scheduled_actions_registry")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    body = bodies[0] if bodies else []
-    raw_entries = body[0] if isinstance(body, list) and body and isinstance(body[0], list) else []
-    entries = [_parse_scheduled_action_task_entry(item, 500) for item in raw_entries[:20]]
-    lines = []
-    for item in entries:
-        label = f" {item.get('schedule_label')}" if item.get("schedule_label") else ""
-        lines.append(f"{item.get('title') or '(untitled)'} ({item.get('id', '')}){label}".strip())
-    return [TextContent(type="text", text="\n".join(lines) or "No scheduled actions")]
+    try:
+        account = AccountRead.from_client(client)
+        payload = await read_scheduled_page(account, "all", limit=20)
+        page = payload["results"][0]
+        lines = []
+        for item in page["items"]:
+            label = f" {item['schedule_label']}" if item["schedule_label"] else ""
+            lines.append(f"{item['title'] or '(untitled)'} ({item['id']}){label}".strip())
+        if page["has_more"]:
+            lines.append(f"More results in the observed response: next_offset={page['next_offset']}.")
+        account.check()
+        # The compact account action lists summaries, not saved instructions
+        # or unrelated linked chat metadata; retain only the visible identities.
+        summary_page = {**page, "items": [
+            {key: item[key] for key in ("id", "title", "schedule_label", "enabled")} for item in page["items"]
+        ]}
+        return _compact_account_result({**payload, "results": [summary_page]},
+                                       "\n".join(lines) or "No scheduled actions", "account_page_observed")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_modes(client: Any) -> list[TextContent]:
-    probe = _get_probe("tool_modes", "tool_mode_status")
-    response = await _execute_observed_rpc(client, probe)
-    bodies = _extract_rpc_bodies(response.text, probe["rpcid"])
-    body = bodies[0] if bodies else []
-    entries = []
-    if isinstance(body, list) and len(body) > 1 and isinstance(body[1], list):
-        entries = [_parse_tool_mode_entry(item) for item in body[1]]
-    if not entries:
-        return [TextContent(type="text", text="No mode status entries")]
-    lines = [
-        f"mode_id={item.get('mode_id')} available={item.get('available')} "
-        f"quota={item.get('quota_value')} state={item.get('state')}"
-        for item in entries
-    ]
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        payload = await read_inventory_page(account, "modes", limit=100)
+        lines = [f"mode_id={item['mode_id']} available={item['available']} quota={item['quota_value']} state={item['state']}"
+                 for item in payload["items"]]
+        if payload["has_more"]:
+            lines.append(f"More results in the observed response: next_offset={payload['next_offset']}.")
+        account.check()
+        return _compact_account_result(payload, "\n".join(lines) or "No mode status entries", "account_page_observed")
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _account_status(client: Any) -> list[TextContent]:
-    from .services.account import inspect_account_status_compat
-
-    status = await inspect_account_status_compat(client)
-    if status is None:
-        return [TextContent(type="text", text="account inspection unavailable")]
-    summary = status.get("summary", {})
-    if not summary:
-        return [TextContent(type="text", text="Account status loaded")]
-    lines = [f"{key}: {value}" for key, value in summary.items()]
-    return [TextContent(type="text", text="\n".join(lines))]
+    try:
+        account = AccountRead.from_client(client)
+        status = await inspect_account_status_compat(client, scope=account)
+        if status is None:
+            result = account_failure(AccountReadError(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Account inspection unavailable."))
+            return domain_text(result, "account inspection unavailable")
+        lines = [f"{key}: {value}" for key, value in status["summary"].items()]
+        account.check()
+        return _compact_account_result(status, "\n".join(lines), status["summary"]["status_evidence"])
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 # Auth-free actions (no client initialization needed).
@@ -837,7 +844,7 @@ _ACCOUNT_AUTH_FREE_ACTIONS: dict[str, Callable[[], Awaitable[list[TextContent]]]
     "manifest": _account_manifest,
 }
 
-# Client-based actions; unknown action falls back to status.
+# Client-based actions; unsupported actions do not trigger private reads.
 _ACCOUNT_CLIENT_ACTIONS: dict[str, Callable[[Any], Awaitable[list[TextContent]]]] = {
     "models": _account_models,
     "features": _account_features,
@@ -873,27 +880,21 @@ async def account(
         if auth_free_handler is not None:
             return await auth_free_handler()
 
-        if action == "notebooks":
-            previous_owner = current_account_key()
-            await initialize_client()
-            owner = current_account_key()
-            if not owner or (previous_owner is not None and previous_owner != owner):
-                raise PermissionError
-            with notebook_account_scope(owner, current_account_key) as account_scope:
-                client = get_gemini_client()
-                account_scope.check()
-                return await _ACCOUNT_CLIENT_ACTIONS[action](client)
-        client = get_gemini_client()
-        await initialize_client()
-        handler = _ACCOUNT_CLIENT_ACTIONS.get(action, _account_status)
-        return await handler(client)
-    except Exception as e:
-        if action == "notebooks":
-            if isinstance(e, PermissionError):
-                return [TextContent(type="text", text="Gemini account changed or is unavailable.")]
-            logger.warning("Gemini Notebook catalog could not be verified")
-            return [TextContent(type="text", text="Notebook catalog could not be verified.")]
-        return _error_text(e, "Account")
+        handler = _ACCOUNT_CLIENT_ACTIONS.get(action)
+        if handler is None:
+            return _compact_account_error(AccountReadError(DomainErrorCode.INVALID_ARGUMENT, "Unknown account inventory action."))
+        account_scope = await open_account_read(initialize_client, get_gemini_client)
+        with account_read_scope(account_scope.owner):
+            account_scope.check()
+            if action == "notebooks":
+                with notebook_account_scope(account_scope.owner, current_account_key):
+                    result = await handler(account_scope.client)
+            else:
+                result = await handler(account_scope.client)
+            account_scope.check()
+            return result
+    except Exception as error:
+        return _compact_account_error(error)
 
 
 async def _scheduled_list(client: Any) -> list[TextContent]:

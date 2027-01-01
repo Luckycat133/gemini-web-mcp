@@ -11,6 +11,8 @@ from mcp import Client, StdioServerParameters, stdio_client
 
 _SERVER = r'''
 from types import SimpleNamespace
+import json
+from gemini_web_core.infrastructure.rpc_contracts import get_contract
 from gemini_webapi.constants import AccountStatus
 from src.adapters.mcp_sdk import MCPServer
 import src.tools.manage as manage
@@ -31,7 +33,13 @@ async def scheduled(_client, _max_chars):
     return ([{"id": "task_test", "title": "Example task", "enabled": True}],
             {"source_rpc": "test", "observed": "fixture"})
 
-manage.get_gemini_client = lambda: SimpleNamespace(_batch_execute=object(), account_status=AccountStatus.UNAUTHENTICATED)
+async def batch(payloads, **kwargs):
+    contract = get_contract("scheduled.registry")
+    assert payloads[0].rpcid == contract.rpc_id
+    body = [[["task_test", [["", "", "Example task"], None, [], [], None, [True]], []]]]
+    return SimpleNamespace(status_code=200, text=json.dumps([["wrb.fr", contract.rpc_id, json.dumps(body), None, None, None, "generic"]]))
+
+manage.get_gemini_client = lambda: SimpleNamespace(_batch_execute=batch, account_status=AccountStatus.UNAUTHENTICATED)
 manage.initialize_client = initialize
 manage._fetch_native_notebooks = notebooks
 manage._fetch_notebook_chats = notebook_chats

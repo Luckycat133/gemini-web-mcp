@@ -1846,17 +1846,23 @@ def test_chat_export_returns_markdown_and_json(monkeypatch):
 def test_web_feature_probe_uses_observed_rpc_shapes_without_raw_response(monkeypatch):
     import src.tools.manage as manage_tools
 
+    from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBE_CONTRACTS
+    from tests._account_inventory_fixtures import account_wire
+    from tests.test_rpc_contracts import PARSER_FIXTURES
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-feature-test")
     calls = []
-
-    class FakeResponse:
-        status_code = 200
-        text = json.dumps([["wrb.fr", "sJBwce", "[[null]]", None, None, None, "generic"]])
+    contracts = iter(c for c in WEB_FEATURE_PROBE_CONTRACTS if c.surface == "library")
 
     class FakeClient:
-        async def _batch_execute(self, payloads, source_path="/app", close_on_error=True):
+        async def _batch_execute(self, payloads, source_path="/app", close_on_error=True, current_retry=None):
             serialized = payloads[0].serialize()
             calls.append((serialized, source_path, close_on_error))
-            return FakeResponse()
+            contract = next(contracts)
+            assert serialized[0] == contract.rpc_id and current_retry == 0
+            body = PARSER_FIXTURES[contract.parser]["cases"]["success"]["body"]
+            if contract.key == "library.locale_capabilities":
+                body = [[[["alias"], "Name", "Description", "Details"]]]
+            return account_wire(contract.key, body)
 
     async def noop_initialize():
         return None
@@ -1873,7 +1879,8 @@ def test_web_feature_probe_uses_observed_rpc_shapes_without_raw_response(monkeyp
         )
         payload = json.loads(_tool_text(result))
         assert payload["surface"] == "library"
-        assert payload["count"] == 3
+        assert payload["count"] == payload["requested_count"] == payload["ok_count"] == 3
+        assert payload["complete"] is True
         assert payload["results"][0]["rpcid"] == "sJBwce"
         assert payload["results"][0]["ok"] is True
         assert "raw_preview" not in _tool_text(result)
@@ -1889,6 +1896,7 @@ def test_web_feature_probe_uses_observed_rpc_shapes_without_raw_response(monkeyp
 
 def test_web_feature_probe_sanitizes_transport_exception_messages(monkeypatch):
     import src.tools.manage as manage_tools
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-feature-test")
 
     private_message = "PSID=private-cookie chat=private-account-content"
 

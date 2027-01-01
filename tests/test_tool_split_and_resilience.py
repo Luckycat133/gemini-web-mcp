@@ -424,23 +424,30 @@ def test_music_refusal_blueprint_detection_and_mode21_companion_options():
 def test_check_quota_tool_formats_exact_5h_and_weekly_credits_and_reset_times(monkeypatch):
     from gemini_webapi.constants import GRPC
 
+    import json
     rpc_calls = []
+    body = [
+        3, [
+            [46135, 0.04, 1, [[1795762431, 0]], None, None, 48000],
+            [891892, 0.07831884, 2, [[1796136831, 0]], None, None, 967680],
+        ], False,
+    ]
 
     class FakeQuotaClient:
-        async def _batch_execute(self, reqs, *, source_path="/"):
+        async def _batch_execute(self, reqs, *, source_path="/", current_retry=None):
             rpc_calls.append(([(r.rpcid, r.payload) for r in reqs], source_path))
-            return SimpleNamespace(text="mock-rpc-body")
+            assert current_retry == 0
+            return SimpleNamespace(status_code=200, text=json.dumps([
+                ["wrb.fr", GRPC.GET_USAGE_INFO, json.dumps(body), None, None, None, "generic"]
+            ]))
 
         def _parse_rpc_results(self, _text, rpcid):
             assert rpcid == GRPC.GET_USAGE_INFO
-            return [[
-                3,
-                [
-                    [46135, 0.04, 1, [[1795762431, 0]], None, None, 48000],
-                    [891892, 0.07831884, 2, [[1796136831, 0]], None, None, 967680],
-                ],
-                False,
-            ]]
+            return [body]
+
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-quota-test")
+    # Tool protocol fixture must not probe any live local approval gateway.
+    monkeypatch.setattr("gemini_web_core.services.web_task_approvals.local_gateway_running", lambda: False)
 
     monkeypatch.setattr(function, "initialize_client", AsyncMock())
     monkeypatch.setattr(function, "get_gemini_client", lambda: FakeQuotaClient())
