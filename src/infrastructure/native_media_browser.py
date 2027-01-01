@@ -3,28 +3,32 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
 from importlib.resources import files
 import inspect
 import json
 import math
-from pathlib import Path
 import re
 from typing import Any, Literal, cast
 
-from gemini_web_core.constants import resolve_thinking_level_id
 from .native_media_browser_helpers import (
+    NativeMediaObservation as NativeMediaObservation,
+    _Attempt as _Attempt,
+    _InvalidNativeArgument as _InvalidNativeArgument,
+    _MAX_REFERENCE_BYTES as _MAX_REFERENCE_BYTES,
+    _MAX_VIDEO_REFERENCE_BYTES as _MAX_VIDEO_REFERENCE_BYTES,
+    _VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS,
+    _VideoIntroAcknowledged as _VideoIntroAcknowledged,
     _allowed_media_url_impl as _allowed_media_url_helper,
     _gemini_path_impl as _gemini_path,
     _is_point_dict_impl as _is_point_dict_helper,
     _observe_generation_impl as _observe_generation_helper,
+    _read_blob_impl as _read_blob_helper,
     _settle_menu_point_impl as _settle_menu_point_helper,
     _status_items_impl as _status_items,
+    _validate_native_media_inputs as _validate_native_media_inputs,
 )
-from ..services.media_generation import MUSIC_GENRES
 from gemini_web_core.infrastructure.task_approval_browser import (
     TaskApprovalBrowserUnavailable, _DevToolsPipe, _chrome_executable, _cookie_parameters, _open_browser, _ready_context,
 )
@@ -49,9 +53,6 @@ _ANIMATED_MENU_ACTIONS = frozenset({
     "thinking_target",
 })
 _MAX_BLOB_BYTES = 100 * 1024 * 1024
-_MAX_REFERENCE_BYTES = 25 * 1024 * 1024
-_MAX_VIDEO_REFERENCE_BYTES = 100 * 1024 * 1024
-_VIDEO_EXTENSIONS = frozenset({".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
 _VIDEO_REFERENCE_INPUT = 'input[type="file"][accept="image/*,video/*"]'
 _MUSIC_REFERENCE_INPUT = 'input[type="file"][accept*="image"]'
 _BLOB_CHUNK_BYTES = 64 * 1024
@@ -60,44 +61,8 @@ _BLOB_URL = re.compile(r"blob:https://gemini\.google\.com/[0-9a-f-]{36}")
 _FAILURES = (TaskApprovalBrowserUnavailable, OSError, KeyError, ValueError, TypeError, EOFError, asyncio.LimitOverrunError)
 
 
-@dataclass(frozen=True)
-class NativeMediaObservation:
-    state: Literal["ready", "rejected", "unverified"] = "unverified"
-    chat_id: str | None = None
-    selected_model_verified: bool = False
-    media: tuple[dict[str, Any], ...] = ()
-    error_code: str | None = None
-    submitted: bool = False
-    stage: str | None = None
-    error_message: str | None = None
-
-
-@dataclass
-class _Attempt:
-    chat_id: str | None = None
-    selected_model_verified: bool = False
-    submitted: bool = False
-    stage: str = "request"
-
-    def result(self, state: Literal["ready", "rejected", "unverified"] = "unverified", *,
-               media: tuple[dict[str, Any], ...] = (), error_code: str | None = None,
-               error_message: str | None = None) -> NativeMediaObservation:
-        return NativeMediaObservation(state, self.chat_id, self.selected_model_verified, media, error_code,
-                                      self.submitted, self.stage, error_message)
-
-
-
-
 def _allowed_media_url(url: str) -> bool:
     return _allowed_media_url_helper(url, _BLOB_URL)
-
-
-class _VideoIntroAcknowledged(Exception):
-    """Reopen a native composer menu that was interrupted by the introduction."""
-
-
-class _InvalidNativeArgument(Exception):
-    """Fail fast when Gemini Web disables a requested option for the active inputs."""
 
 
 class _Composer:
@@ -514,27 +479,13 @@ class _Composer:
         return token
 
     async def read_blob(self, url: str) -> tuple[bytes, str]:
-        try:
-            info = await self.evaluate("load_blob", url=url)
-            if not isinstance(info, dict):
-                raise TaskApprovalBrowserUnavailable("The generated browser object could not be read.")
-            length, mime_type = info.get("size"), info.get("mime_type")
-            if type(length) is not int or not 0 < length <= _MAX_BLOB_BYTES or not isinstance(mime_type, str):
-                raise TaskApprovalBrowserUnavailable("The generated browser object size could not be verified.")
-            result = bytearray()
-            for offset in range(0, length, _BLOB_CHUNK_BYTES):
-                size = min(length - offset, _BLOB_CHUNK_BYTES)
-                encoded = await self.evaluate("blob_chunk", offset=offset, size=size)
-                if not isinstance(encoded, str) or len(encoded) != (size + 2) // 3 * 4:
-                    raise TaskApprovalBrowserUnavailable("The browser media segment could not be verified.")
-                chunk = base64.b64decode(encoded, validate=True)
-                if len(chunk) != size:
-                    raise TaskApprovalBrowserUnavailable("The browser media segment size did not match.")
-                result.extend(chunk)
-            return bytes(result), mime_type
-        finally:
-            with suppress(TimeoutError, *_FAILURES):
-                await self.evaluate("clear_blob")
+        return await _read_blob_helper(
+            self,
+            url,
+            max_blob_bytes=_MAX_BLOB_BYTES,
+            chunk_bytes=_BLOB_CHUNK_BYTES,
+            failures=_FAILURES,
+        )
 
 
 async def _observe_generation(composer: _Composer, attempt: _Attempt, baseline: Any,
@@ -560,56 +511,23 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
                                    reference_paths: list[str] | None = None) -> NativeMediaObservation:
     """Send once from an empty exact composer, preserving whether submission was attempted."""
     attempt = _Attempt()
-    raw_refs: list[str] = []
-    if reference_image_path is not None and reference_paths is not None:
+    validated = _validate_native_media_inputs(
+        kind,
+        prompt,
+        model_label,
+        duration_seconds=duration_seconds,
+        aspect_ratio=aspect_ratio,
+        thinking_level=thinking_level,
+        output_format=output_format,
+        music_duration=music_duration,
+        music_vocals=music_vocals,
+        music_genre=music_genre,
+        reference_image_path=reference_image_path,
+        reference_paths=reference_paths,
+    )
+    if validated is None:
         return attempt.result(error_code="INVALID_ARGUMENT")
-    if reference_image_path is not None:
-        raw_refs = [reference_image_path]
-    elif reference_paths is not None:
-        raw_refs = list(reference_paths)
-    references: list[Path] = []
-    has_video_reference = False
-    if raw_refs:
-        try:
-            if kind == "music" and len(raw_refs) != 1:
-                return attempt.result(error_code="INVALID_ARGUMENT")
-            image_refs = 0
-            video_refs = 0
-            for raw_item in raw_refs:
-                if not isinstance(raw_item, str):
-                    return attempt.result(error_code="INVALID_ARGUMENT")
-                resolved = Path(raw_item).expanduser().resolve(strict=True)
-                is_vid = resolved.suffix.lower() in _VIDEO_EXTENSIONS
-                if is_vid:
-                    if kind != "video":
-                        return attempt.result(error_code="INVALID_ARGUMENT")
-                    video_refs += 1
-                    max_bytes = _MAX_VIDEO_REFERENCE_BYTES
-                else:
-                    image_refs += 1
-                    max_bytes = _MAX_REFERENCE_BYTES
-                if not resolved.is_file() or not 0 < resolved.stat().st_size <= max_bytes:
-                    return attempt.result(error_code="INVALID_ARGUMENT")
-                references.append(resolved)
-            if image_refs > 5 or video_refs > 1:
-                return attempt.result(error_code="INVALID_ARGUMENT")
-            has_video_reference = video_refs > 0
-        except (OSError, ValueError):
-            return attempt.result(error_code="INVALID_ARGUMENT")
-    level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0)
-    if (kind not in ("music", "video") or not prompt.strip() or not model_label.strip()
-            or level is None
-            or (kind != "video" and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))
-            or (kind != "music" and (music_duration is not None or music_vocals is not None or music_genre is not None))
-            or music_duration not in (None, "short", "standard")
-            or music_vocals not in (None, "instrumental", "vocals", "auto")
-            or (music_genre is not None and music_genre not in MUSIC_GENRES)
-            or (duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)))
-            or aspect_ratio not in (None, "16:9", "9:16")
-            or output_format not in (None, "video", "gif")
-            or (output_format == "gif" and duration_seconds is not None)
-            or (has_video_reference and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))):
-        return attempt.result(error_code="INVALID_ARGUMENT")
+    references, has_video_reference, level = validated
     try:
         if account_matches() is not True:
             raise TaskApprovalBrowserUnavailable("The native media account could not be verified.")

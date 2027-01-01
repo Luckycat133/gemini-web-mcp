@@ -26,11 +26,8 @@ from gemini_web_core.constants import resolve_model_name
 from ..domain import (
     ArtifactResultData,
     ArtifactState,
-    CleanupObservation,
-    CleanupState,
     DomainErrorCode,
     DomainResult,
-    DomainWarning,
     LongOperationData,
     OperationState,
     new_operation_id,
@@ -43,11 +40,8 @@ from ..services import (
     artifact_result,
     artifact_save_failure_result,
 )
-from gemini_web_core.services.model_policy import model_policy_scope
 from ..services.research import (
-    RESEARCH_DEFERRED_CLEANUP_SECONDS,
     ResearchRequest,
-    format_research_query as _format_research_query,
     has_native_research_api as _has_native_research_api,
     _failure_from_exception as _research_failure_from_exception,
     operation_state_from_upstream as _operation_state_from_upstream,
@@ -333,59 +327,18 @@ def register_research_tools(mcp: MCPServer):
         delete_after_seconds: int | None,
     ) -> list[TextContent]:
         """Fallback when the client lacks the native plan/start/wait API."""
-        with model_policy_scope("research"):
-            response = await client.generate_content(
-                _format_research_query(query, model, model_note),
-                model=model_name,
-                deep_research=True,
-                thinking_level=thinking_level,
-            )
-        cid = _research_chat_id(response=response)
-        operation_id = None
-        if cid:
-            operation_id = new_operation_id()
-            store = OperationStore()
-            store.create(operation_id, "gemini_deep_research", retain_chat=retain_chat,
-                         delete_after_seconds=delete_after_seconds)
-            store.update(operation_id, state="accepted", phase="fallback_response_observed",
-                         upstream_chat_id=cid, verification_status="start_outcome_unverified")
-        scheduled = None
-        try:
-            scheduled = schedule_remote_chat_cleanup_from_response(
-                response,
-                retain_chat=retain_chat,
-                delete_after_seconds=(delete_after_seconds if retain_chat else
-                                      max(RESEARCH_DEFERRED_CLEANUP_SECONDS, delete_after_seconds or 0)),
-                source="gemini_deep_research:fallback",
-            )
-        except Exception:
-            logger.exception("Fallback research cleanup could not be registered")
-        data = _research_operation_data(
-            OperationState.ACCEPTED,
-            operation_id=operation_id,
-            response=response,
+        return await _run_fallback_deep_research_impl(
+            client,
+            query,
+            model,
+            model_name,
+            thinking_level,
+            model_note,
+            retain_chat,
+            delete_after_seconds,
+            new_operation_id_fn=new_operation_id,
+            schedule_cleanup_fn=schedule_remote_chat_cleanup_from_response,
         )
-        operation_result = _research_domain_result(data)
-        cleanup = getattr(scheduled, "cleanup_observation", None)
-        if isinstance(cleanup, CleanupObservation):
-            data = replace(data, cleanup=cleanup)
-            operation_result = replace(operation_result, data=data)
-        if cid and (not isinstance(cleanup, CleanupObservation) or cleanup.state in {
-                CleanupState.FAILED, CleanupState.INVALID_ID}):
-            operation_result = replace(operation_result, warnings=(*operation_result.warnings, DomainWarning(
-                code="cleanup_unverified", message="Research chat cleanup was not verified.",
-            )))
-        text = (
-            f"# 📚 Deep Research 计划: {query}\n\n"
-            f"- 请求模型: {model}\n"
-            f"- 实际研究传输: {model_note}\n\n"
-            f"{response.text}\n\n"
-            "⚠️ 当前 gemini-webapi 客户端没有暴露完整研究轮询 API，"
-            "这里只能返回已收到的回复，研究运行状态尚未验证。"
-        )
-        if operation_id:
-            text += f"\n\nOperation handle: {operation_id}"
-        return domain_text(operation_result, text, use_result_data=True)
 
     def _deep_research_transport_timeout_error() -> TextContent:
         return TextContent(
@@ -491,6 +444,35 @@ def register_research_tools(mcp: MCPServer):
                 use_result_data=True,
             )
 
+    async def _resolve_report_or_error(
+        chat_id: str | None,
+        operation_id: str | None,
+    ) -> tuple[Any | None, list[TextContent] | None]:
+        source, unavailable = await resolve_research_report(
+            chat_id=chat_id,
+            operation_id=operation_id,
+            client_provider=get_gemini_client,
+            client_initializer=initialize_client,
+            fetch_report=_fetch_deep_research_immersive_report,
+        )
+        if source is None:
+            assert unavailable is not None
+            return None, domain_text(
+                unavailable,
+                domain_failure_text(unavailable)
+                if not unavailable.ok
+                else f"❌ 未能在聊天 {chat_id} 中读取 Deep Research 沉浸式报告。"
+                if chat_id
+                else "原 operation_id 尚无可验证的本地报告；请先读取同一句柄的 gemini_get_operation_result。",
+                use_result_data=True,
+            )
+        if not source.account_matches():
+            return None, domain_text(
+                DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Report account changed."),
+                "报告账号已更改。",
+            )
+        return source, None
+
     @mcp.tool(annotations=READS_PRIVATE_REMOTE)
     async def gemini_list_research_report_actions(
         chat_id: str | None = None,
@@ -504,20 +486,10 @@ def register_research_tools(mcp: MCPServer):
         但没有观测到网页下拉菜单的稳定私有 mutation RPC。因此这里返回 MCP 侧
         支持的等价创建动作，并标明 native_web_menu_observed=false。
         """
-        source, unavailable = await resolve_research_report(
-            chat_id=chat_id, operation_id=operation_id, client_provider=get_gemini_client,
-            client_initializer=initialize_client, fetch_report=_fetch_deep_research_immersive_report,
-        )
-        if source is None:
-            assert unavailable is not None
-            return domain_text(unavailable,
-                domain_failure_text(unavailable) if not unavailable.ok else
-                f"❌ 未能在聊天 {chat_id} 中读取 Deep Research 沉浸式报告。" if chat_id else
-                "原 operation_id 尚无可验证的本地报告；请先读取同一句柄的 gemini_get_operation_result。",
-                use_result_data=True)
-        if not source.account_matches():
-            return domain_text(DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
-                "Report account changed."), "报告账号已更改。")
+        source, error_content = await _resolve_report_or_error(chat_id, operation_id)
+        if error_content is not None:
+            return error_content
+        assert source is not None
         payload = _research_report_actions_payload(source.output, source.chat_id)
         if source.operation_id:
             payload.update(operation_id=source.operation_id, report_source="verified_local_artifact")
@@ -550,22 +522,10 @@ def register_research_tools(mcp: MCPServer):
         和来源，生成本地 artifact。菜单项来自 2026-06-21 网页实测；它不会调用
         未稳定观测到的 Gemini 私有菜单 mutation。
         """
-        source, unavailable = await resolve_research_report(
-            chat_id=chat_id, operation_id=operation_id, client_provider=get_gemini_client,
-            client_initializer=initialize_client, fetch_report=_fetch_deep_research_immersive_report,
-        )
-        if source is None:
-            assert unavailable is not None
-            return domain_text(
-                unavailable,
-                domain_failure_text(unavailable) if not unavailable.ok else
-                f"❌ 未能在聊天 {chat_id} 中读取 Deep Research 沉浸式报告。" if chat_id else
-                "原 operation_id 尚无可验证的本地报告；请先读取同一句柄的 gemini_get_operation_result。",
-                use_result_data=True,
-            )
-        if not source.account_matches():
-            return domain_text(DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE,
-                "Report account changed."), "报告账号已更改。")
+        source, error_content = await _resolve_report_or_error(chat_id, operation_id)
+        if error_content is not None:
+            return error_content
+        assert source is not None
         chat_id = source.chat_id
         try:
             artifact = _create_research_report_artifact(
@@ -659,6 +619,7 @@ from .research_polling import (  # noqa: E402
     _is_research_completion_message as _is_research_completion_message,
     _is_research_start_message as _is_research_start_message,
     _request_completed_research_report as _request_completed_research_report,
+    _run_fallback_deep_research_impl as _run_fallback_deep_research_impl,
     _save_and_present_research as _save_and_present_research,
     _wait_for_deep_research_by_chat as _wait_for_deep_research_by_chat,
 )

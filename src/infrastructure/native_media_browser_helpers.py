@@ -3,12 +3,175 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass
 import math
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from gemini_web_core.constants import resolve_thinking_level_id
 from gemini_web_core.infrastructure.task_approval_browser import TaskApprovalBrowserUnavailable
+from ..services.media_generation import MUSIC_GENRES
+
+_MAX_REFERENCE_BYTES = 25 * 1024 * 1024
+_MAX_VIDEO_REFERENCE_BYTES = 100 * 1024 * 1024
+_VIDEO_EXTENSIONS = frozenset({".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
+
+
+@dataclass(frozen=True)
+class NativeMediaObservation:
+    state: Literal["ready", "rejected", "unverified"] = "unverified"
+    chat_id: str | None = None
+    selected_model_verified: bool = False
+    media: tuple[dict[str, Any], ...] = ()
+    error_code: str | None = None
+    submitted: bool = False
+    stage: str | None = None
+    error_message: str | None = None
+
+
+@dataclass
+class _Attempt:
+    chat_id: str | None = None
+    selected_model_verified: bool = False
+    submitted: bool = False
+    stage: str = "request"
+
+    def result(
+        self,
+        state: Literal["ready", "rejected", "unverified"] = "unverified",
+        *,
+        media: tuple[dict[str, Any], ...] = (),
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> NativeMediaObservation:
+        return NativeMediaObservation(
+            state,
+            self.chat_id,
+            self.selected_model_verified,
+            media,
+            error_code,
+            self.submitted,
+            self.stage,
+            error_message,
+        )
+
+
+class _VideoIntroAcknowledged(Exception):
+    """Reopen a native composer menu that was interrupted by the introduction."""
+
+
+class _InvalidNativeArgument(Exception):
+    """Fail fast when Gemini Web disables a requested option for the active inputs."""
+
+
+def _validate_native_media_inputs(
+    kind: str,
+    prompt: str,
+    model_label: str,
+    *,
+    duration_seconds: int | None,
+    aspect_ratio: str | None,
+    thinking_level: str,
+    output_format: str | None,
+    music_duration: str | None,
+    music_vocals: str | None,
+    music_genre: str | None,
+    reference_image_path: str | None,
+    reference_paths: list[str] | None,
+) -> tuple[list[Path], bool, str] | None:
+    """Validate and resolve native media composer arguments and local reference paths."""
+    if reference_image_path is not None and reference_paths is not None:
+        return None
+    raw_refs: list[str] = (
+        [reference_image_path]
+        if reference_image_path is not None
+        else list(reference_paths)
+        if reference_paths is not None
+        else []
+    )
+    references: list[Path] = []
+    has_video_reference = False
+    if raw_refs:
+        try:
+            if kind == "music" and len(raw_refs) != 1:
+                return None
+            image_refs = 0
+            video_refs = 0
+            for raw_item in raw_refs:
+                if not isinstance(raw_item, str):
+                    return None
+                resolved = Path(raw_item).expanduser().resolve(strict=True)
+                is_vid = resolved.suffix.lower() in _VIDEO_EXTENSIONS
+                if is_vid:
+                    if kind != "video":
+                        return None
+                    video_refs += 1
+                    max_bytes = _MAX_VIDEO_REFERENCE_BYTES
+                else:
+                    image_refs += 1
+                    max_bytes = _MAX_REFERENCE_BYTES
+                if not resolved.is_file() or not 0 < resolved.stat().st_size <= max_bytes:
+                    return None
+                references.append(resolved)
+            if image_refs > 5 or video_refs > 1:
+                return None
+            has_video_reference = video_refs > 0
+        except (OSError, ValueError):
+            return None
+    level = {1: "low", 4: "medium", 2: "high"}.get(resolve_thinking_level_id(thinking_level) or 0)
+    if (
+        kind not in ("music", "video")
+        or not prompt.strip()
+        or not model_label.strip()
+        or level is None
+        or (kind != "video" and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))
+        or (kind != "music" and (music_duration is not None or music_vocals is not None or music_genre is not None))
+        or music_duration not in (None, "short", "standard")
+        or music_vocals not in (None, "instrumental", "vocals", "auto")
+        or (music_genre is not None and music_genre not in MUSIC_GENRES)
+        or (duration_seconds is not None and (type(duration_seconds) is not int or duration_seconds not in (10, 15)))
+        or aspect_ratio not in (None, "16:9", "9:16")
+        or output_format not in (None, "video", "gif")
+        or (output_format == "gif" and duration_seconds is not None)
+        or (has_video_reference and (duration_seconds is not None or aspect_ratio is not None or output_format is not None))
+    ):
+        return None
+    return references, has_video_reference, level
+
+
+async def _read_blob_impl(
+    composer: Any,
+    url: str,
+    *,
+    max_blob_bytes: int,
+    chunk_bytes: int,
+    failures: tuple[type[BaseException], ...],
+) -> tuple[bytes, str]:
+    try:
+        info = await composer.evaluate("load_blob", url=url)
+        if not isinstance(info, dict):
+            raise TaskApprovalBrowserUnavailable("The generated browser object could not be read.")
+        length, mime_type = info.get("size"), info.get("mime_type")
+        if type(length) is not int or not 0 < length <= max_blob_bytes or not isinstance(mime_type, str):
+            raise TaskApprovalBrowserUnavailable("The generated browser object size could not be verified.")
+        result = bytearray()
+        for offset in range(0, length, chunk_bytes):
+            size = min(length - offset, chunk_bytes)
+            encoded = await composer.evaluate("blob_chunk", offset=offset, size=size)
+            if not isinstance(encoded, str) or len(encoded) != (size + 2) // 3 * 4:
+                raise TaskApprovalBrowserUnavailable("The browser media segment could not be verified.")
+            chunk = base64.b64decode(encoded, validate=True)
+            if len(chunk) != size:
+                raise TaskApprovalBrowserUnavailable("The browser media segment size did not match.")
+            result.extend(chunk)
+        return bytes(result), mime_type
+    finally:
+        with suppress(TimeoutError, *failures):
+            await composer.evaluate("clear_blob")
 
 _ANIMATED_MENU_ACTIONS = frozenset({
     "media_tool",

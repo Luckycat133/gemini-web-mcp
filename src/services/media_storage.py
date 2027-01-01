@@ -5,8 +5,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-import os
-import re
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -18,6 +16,17 @@ from typing import TYPE_CHECKING, Optional
 from ..domain import Artifact, ArtifactKind, ArtifactState
 from .artifacts import (artifact_from_local_path, classify_artifact_state, detect_av_mime_type,
                         detect_image_mime_type, probe_playable_av_tracks, response_image_items, reusable_artifact_uri)
+from .media_storage_files import (
+    _discard_unreported_files as _discard_unreported_files,
+    _fallback_save_media_on_403 as _fallback_save_media_on_403,
+    _follow_owned_move as _follow_owned_move,
+    _normalize_saved_image_extension as _normalize_saved_image_extension,
+    _rename_music_suffix as _rename_music_suffix,
+    _reserve_music_filename as _reserve_music_filename,
+    _safe_media_filename as _safe_media_filename,
+    _unused_media_filename as _unused_media_filename,
+    _valid_media_filename as _valid_media_filename,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,100 +36,6 @@ if TYPE_CHECKING:
 
 class _ImageVerificationError(ValueError):
     pass
-
-
-async def _fallback_save_media_on_403(
-    *,
-    media: object,
-    media_type: str,
-    destination: Path,
-    save_name: str,
-    error: Exception,
-) -> Optional[str]:
-    """Retry media download with in-memory cookies or Chrome's CookieJar on 401/403 HTTP errors."""
-    if media_type not in {"image", "video"}:
-        return None
-    error_text = str(error)
-    status_code = getattr(error, "status_code", None) or getattr(error, "status", None)
-    is_auth_error = status_code in {401, 403} or bool(
-        re.search(r"\b(?:401|403)\b|unauthorized|forbidden", error_text, re.IGNORECASE)
-    )
-    if not is_auth_error:
-        return None
-    url = getattr(media, "url", None)
-    if not isinstance(url, str) or not url.startswith("https://"):
-        return None
-    from urllib.parse import urlsplit
-    host = (urlsplit(url).hostname or "").lower()
-    if not (host == "googleusercontent.com" or host.endswith(".googleusercontent.com")
-            or host == "google.com" or host.endswith(".google.com")):
-        return None
-    try:
-        from curl_cffi.requests import AsyncSession
-        from gemini_web_core.client_manager import browser_cookie_auto_load_enabled, get_configured_proxy, get_extra_cookies
-        from gemini_web_core.cookie_manager import CookieManager, gemini_cookie_jar
-        from gemini_web_core.cookie_types import _bounded_macos_keychain_reader
-    except Exception:
-        return None
-    target_path = destination / save_name
-    proxy = get_configured_proxy()
-    candidate_urls = [url if "=" in url.rsplit("/", 1)[-1] else f"{url}=s0", url] if media_type == "image" else [url]
-    headers = {"Referer": "https://gemini.google.com/"}
-
-    extra = get_extra_cookies()
-    if extra:
-        for session_cookies in (dict(extra), gemini_cookie_jar(dict(extra))):
-            try:
-                async with AsyncSession(
-                    impersonate="chrome", cookies=session_cookies, proxy=proxy, timeout=120,
-                ) as session:
-                    for candidate_url in candidate_urls:
-                        try:
-                            resp = await session.get(candidate_url, headers=headers)
-                            if resp.status_code == 200 and resp.content and not resp.content[:32].lstrip().startswith(b"<"):
-                                target_path.write_bytes(resp.content)
-                                logger.info("artifact session-cookie fallback download succeeded path=%s bytes=%s", target_path, len(resp.content))
-                                return str(target_path)
-                        except Exception:
-                            continue
-            except Exception:
-                continue
-
-    if not browser_cookie_auto_load_enabled():
-        return None
-    # Explicit opt-in gate for reading Chrome/Keychain cookies during media fallback.
-    if os.environ.get("GEMINI_MEDIA_FALLBACK_BROWSER_COOKIES", "").strip().lower() not in {"1", "true", "yes"}:
-        return None
-    try:
-        import browser_cookie3
-    except Exception:
-        return None
-    profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip() or "Default"
-    base_dir = CookieManager._chrome_base_path() if hasattr(CookieManager, "_chrome_base_path") else None
-    if base_dir is None:
-        return None
-    cookie_file = next(
-        (cand for cand in (base_dir / profile / "Cookies", base_dir / profile / "Network" / "Cookies") if cand.exists()),
-        None,
-    )
-    if cookie_file is None:
-        return None
-    try:
-        with _bounded_macos_keychain_reader(browser_cookie3, 10.0):
-            jar = browser_cookie3.chrome(cookie_file=str(cookie_file))
-    except Exception:
-        return None
-    async with AsyncSession(impersonate="chrome", cookies=jar, proxy=proxy, timeout=120) as session:
-        for candidate_url in candidate_urls:
-            try:
-                resp = await session.get(candidate_url, headers=headers)
-                if resp.status_code == 200 and resp.content and not resp.content[:32].lstrip().startswith(b"<"):
-                    target_path.write_bytes(resp.content)
-                    logger.info("artifact fallback download succeeded path=%s bytes=%s", target_path, len(resp.content))
-                    return str(target_path)
-            except Exception:
-                continue
-    return None
 
 
 class ImageDecoderUnavailable(_ImageVerificationError):
@@ -224,111 +139,6 @@ def classify_generated_media(
     ):
         return ArtifactState.FAILED
     return state
-
-
-def _safe_media_filename(prompt: str, media_type: str) -> str:
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", prompt.strip())[:48].strip("._-")
-    return stem or media_type
-
-
-def _valid_media_filename(filename: str | None) -> bool:
-    """A caller may name a file, but cannot escape the requested directory."""
-    if filename is None:
-        return True
-    return bool(
-        filename.strip()
-        and filename not in {".", ".."}
-        and Path(filename).name == filename
-        and not any(character in filename for character in ("/", "\\", "\x00"))
-        and not any(ord(character) < 32 for character in filename)
-    )
-
-
-def _unused_media_filename(destination: Path, filename: str) -> str:
-    """Avoid overwriting an existing named artifact on repeated requests."""
-    candidate = Path(filename)
-    if not (destination / candidate).exists():
-        return filename
-    suffix = candidate.suffix
-    stem = candidate.stem if suffix else candidate.name
-    index = 2
-    while (destination / f"{stem}_{index}{suffix}").exists():
-        index += 1
-    return f"{stem}_{index}{suffix}"
-
-
-def _reserve_music_filename(destination: Path, filename: str) -> str:
-    """Reserve a destination atomically so concurrent calls cannot overwrite it."""
-    destination.mkdir(parents=True, exist_ok=True)
-    while True:
-        candidate = _unused_media_filename(destination, filename)
-        try:
-            fd = os.open(destination / candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            continue
-        os.close(fd)
-        return candidate
-
-
-def _rename_music_suffix(path: str, suffix: str) -> str:
-    """Change a validated container's suffix without replacing any file."""
-    source = Path(path)
-    if source.suffix.lower() == suffix:
-        return path
-    while True:
-        candidate = source.with_name(_unused_media_filename(source.parent, source.stem + suffix))
-        try:
-            os.link(source, candidate)
-        except FileExistsError:
-            continue
-        try:
-            source.unlink()
-        except BaseException:
-            try:
-                candidate.unlink()
-            except OSError:
-                logger.warning("Could not roll back media suffix link")
-            raise
-        return str(candidate)
-
-
-def _discard_unreported_files(owned: dict[Path, tuple[int, int]], verified: set[Path]) -> None:
-    """Remove only files reserved by this save and not returned as local artifacts."""
-    for path, identity in owned.items():
-        if path in verified:
-            continue
-        try:
-            stat = path.lstat()
-            if (stat.st_dev, stat.st_ino) == identity:
-                path.unlink()
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            logger.warning("Could not remove unverified media file error_type=%s", type(error).__name__)
-
-
-def _follow_owned_move(owned: dict[Path, tuple[int, int]], previous: Path, current: Path) -> None:
-    if previous != current and previous in owned:
-        owned[current] = owned.pop(previous)
-
-
-def _normalize_saved_image_extension(path: str) -> str:
-    """Keep a saved image's filename consistent with its actual bytes."""
-    source = Path(path)
-    mime_type = detect_image_mime_type(source)
-    suffixes = {
-        "image/jpeg": (".jpg", ".jpeg"),
-        "image/png": (".png",),
-        "image/gif": (".gif",),
-        "image/webp": (".webp",),
-    }.get(mime_type or "")
-    if suffixes is None or source.suffix.lower() in suffixes:
-        return path
-    try:
-        return _rename_music_suffix(path, suffixes[0])
-    except OSError as error:
-        logger.warning("Could not align saved image extension error_type=%s", type(error).__name__)
-        return path
 
 
 def _probe_duration(path: str) -> Optional[float]:

@@ -6,6 +6,8 @@ import sys
 
 import asyncio
 import logging
+from collections.abc import Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,11 +19,22 @@ from gemini_web_core.client_wrapper import (
     initialize_client,
 )
 from ..domain import (
+    CleanupObservation,
+    CleanupState,
     DomainErrorCode,
     DomainResult,
+    DomainWarning,
+    OperationState,
 )
 from gemini_web_core.infrastructure.operation_store import OperationStore
 from gemini_web_core.services.model_policy import model_policy_scope
+from ..services.research import (
+    RESEARCH_DEFERRED_CLEANUP_SECONDS,
+    format_research_query as _format_research_query,
+    research_chat_id as _research_chat_id,
+    research_domain_result as _research_domain_result,
+    research_operation_data as _research_operation_data,
+)
 from .research_artifacts import (
     _title_from_markdown,
     _format_deep_research_result,
@@ -197,5 +210,95 @@ async def _fetch_deep_research_immersive_report(client, cid: str):
         immersive_id=getattr(document, "id", None) or "",
         native_web_menu_observed=False,
     )
+
+
+async def _run_fallback_deep_research_impl(
+    client: Any,
+    query: str,
+    model: str,
+    model_name: str,
+    thinking_level: str,
+    model_note: str,
+    retain_chat: bool,
+    delete_after_seconds: int | None,
+    *,
+    new_operation_id_fn: Callable[[], str],
+    schedule_cleanup_fn: Callable[..., Any],
+) -> list[TextContent]:
+    """Fallback when the client lacks the native plan/start/wait API."""
+    with model_policy_scope("research"):
+        response = await client.generate_content(
+            _format_research_query(query, model, model_note),
+            model=model_name,
+            deep_research=True,
+            thinking_level=thinking_level,
+        )
+    cid = _research_chat_id(response=response)
+    operation_id = None
+    if cid:
+        operation_id = new_operation_id_fn()
+        store = OperationStore()
+        store.create(
+            operation_id,
+            "gemini_deep_research",
+            retain_chat=retain_chat,
+            delete_after_seconds=delete_after_seconds,
+        )
+        store.update(
+            operation_id,
+            state="accepted",
+            phase="fallback_response_observed",
+            upstream_chat_id=cid,
+            verification_status="start_outcome_unverified",
+        )
+    scheduled = None
+    try:
+        scheduled = schedule_cleanup_fn(
+            response,
+            retain_chat=retain_chat,
+            delete_after_seconds=(
+                delete_after_seconds
+                if retain_chat
+                else max(RESEARCH_DEFERRED_CLEANUP_SECONDS, delete_after_seconds or 0)
+            ),
+            source="gemini_deep_research:fallback",
+        )
+    except Exception:
+        logger.exception("Fallback research cleanup could not be registered")
+    data = _research_operation_data(
+        OperationState.ACCEPTED,
+        operation_id=operation_id,
+        response=response,
+    )
+    operation_result = _research_domain_result(data)
+    cleanup = getattr(scheduled, "cleanup_observation", None)
+    if isinstance(cleanup, CleanupObservation):
+        data = replace(data, cleanup=cleanup)
+        operation_result = replace(operation_result, data=data)
+    if cid and (
+        not isinstance(cleanup, CleanupObservation)
+        or cleanup.state in {CleanupState.FAILED, CleanupState.INVALID_ID}
+    ):
+        operation_result = replace(
+            operation_result,
+            warnings=(
+                *operation_result.warnings,
+                DomainWarning(
+                    code="cleanup_unverified",
+                    message="Research chat cleanup was not verified.",
+                ),
+            ),
+        )
+    text = (
+        f"# 📚 Deep Research 计划: {query}\n\n"
+        f"- 请求模型: {model}\n"
+        f"- 实际研究传输: {model_note}\n\n"
+        f"{response.text}\n\n"
+        "⚠️ 当前 gemini-webapi 客户端没有暴露完整研究轮询 API，"
+        "这里只能返回已收到的回复，研究运行状态尚未验证。"
+    )
+    if operation_id:
+        text += f"\n\nOperation handle: {operation_id}"
+    return domain_text(operation_result, text, use_result_data=True)
 
 
