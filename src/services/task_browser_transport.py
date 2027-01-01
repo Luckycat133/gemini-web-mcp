@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from gemini_web_core.infrastructure.account_identity import current_account_key
-from ..infrastructure.task_browser import browser_identity
+from ..infrastructure.task_browser import browser_client_matches, browser_identity
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
 from gemini_web_core.services.deadlines import await_before_deadline
@@ -22,16 +22,16 @@ class BrowserDependencyUnavailable(TaskBrowserTransportError):
     code = 'CAPABILITY_UNAVAILABLE'
 
 
-def _fence(owner: str | None) -> None:
-    if not owner or current_account_key() != owner:
+def _fence(owner: str | None, client: Any) -> None:
+    if not owner or current_account_key() != owner or not browser_client_matches(client, owner):
         raise TaskBrowserTransportError('The Task browser account changed or is unavailable.')
 
 
 async def _rpc(client: Any, owner: str, key: str, **arguments: Any) -> Any:
-    _fence(owner)
+    _fence(owner, client)
     contract = get_contract(key)
     response = await await_before_deadline(execute_contract(client, key, retry_count=0, **arguments), timeout=30)
-    _fence(owner)
+    _fence(owner, client)
     if getattr(response, 'status_code', None) != 200:
         raise TaskBrowserTransportError('The browser signaling HTTP response was not accepted.')
     envelope = parse_rpc_envelope(getattr(response, 'text', '') or '', contract.rpc_id)
@@ -55,7 +55,7 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
         raise BrowserDependencyUnavailable('Install gemini-web-mcp[browser-control] for Task browser access.') from None
 
     owner = current_account_key()
-    _fence(owner)
+    _fence(owner, client)
     assert owner is not None
     try:
         identity = browser_identity(observed)
@@ -88,6 +88,7 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
     reader = asyncio.StreamReader()
     opened = asyncio.Event()
     received_bytes = 0
+    stream_closed = False
     try:
         channel = peer.createDataChannel('data')
 
@@ -95,40 +96,53 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
         def on_open() -> None:
             opened.set()
 
+        def fail_stream(message: str) -> None:
+            nonlocal stream_closed
+            if stream_closed:
+                return
+            stream_closed = True
+            reader.set_exception(TaskBrowserTransportError(message))
+            opened.set()
+            channel.close()
+
         @channel.on('message')
         def on_message(data: Any) -> None:
             nonlocal received_bytes
+            if stream_closed:
+                return
             if not isinstance(data, bytes):
-                reader.set_exception(TaskBrowserTransportError('Unexpected browser stream data.'))
+                fail_stream('Unexpected browser stream data.')
                 return
             received_bytes += len(data)
             if received_bytes > 256 * 1024 * 1024:
-                reader.set_exception(TaskBrowserTransportError('The browser stream exceeded its byte budget.'))
-                channel.close()
+                fail_stream('The browser stream exceeded its byte budget.')
                 return
             reader.feed_data(data)
 
         @channel.on('close')
         def on_close() -> None:
-            reader.feed_eof()
+            nonlocal stream_closed
+            if not stream_closed:
+                stream_closed = True
+                reader.feed_eof()
             opened.set()
 
         async def read_exact(size: int) -> bytes:
-            _fence(owner)
+            _fence(owner, client)
             value = await await_before_deadline(reader.readexactly(size), timeout=20)
-            _fence(owner)
+            _fence(owner, client)
             return bytes(value)
 
         def send(value: bytes) -> None:
-            _fence(owner)
-            if channel.readyState != 'open':
+            _fence(owner, client)
+            if stream_closed or channel.readyState != 'open':
                 raise TaskBrowserTransportError('The browser connection is closed.')
             channel.send(value)
 
         offer = await await_before_deadline(peer.createOffer(), timeout=10)
-        _fence(owner)
+        _fence(owner, client)
         await await_before_deadline(peer.setLocalDescription(offer), timeout=40)
-        _fence(owner)
+        _fence(owner, client)
         local = peer.localDescription
         if local is None:
             raise TaskBrowserTransportError('The browser offer was not created.')
@@ -137,13 +151,13 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
             raise TaskBrowserTransportError('The browser signaling answer is unavailable.')
         await await_before_deadline(peer.setRemoteDescription(
             RTCSessionDescription(sdp=answer['sdp'], type=answer['type'])), timeout=10)
-        _fence(owner)
+        _fence(owner, client)
         for row in answer['candidates']:
             candidate = candidate_from_sdp(row[0].removeprefix('candidate:'))
             candidate.sdpMid = row[2] if len(row) > 2 and row[2] is not None else ''
             candidate.sdpMLineIndex = row[3] if len(row) > 3 and row[3] is not None else 0
             await await_before_deadline(peer.addIceCandidate(candidate), timeout=5)
-            _fence(owner)
+            _fence(owner, client)
         local_rows: list[Any] = []
         for index, media in enumerate(SessionDescription.parse(local.sdp).media):
             mid = media.rtp.muxId
@@ -153,13 +167,15 @@ async def task_browser_connection(client: Any, observed: dict[str, Any]) -> Asyn
                               for candidate in media.ice_candidates)
         await _rpc(client, owner, 'tasks.browser_ice', identity=identity, candidates=local_rows)
         await await_before_deadline(opened.wait(), timeout=35)
-        _fence(owner)
-        if channel.readyState != 'open':
+        _fence(owner, client)
+        if stream_closed or channel.readyState != 'open':
             raise TaskBrowserTransportError('The browser data channel did not open.')
         rfb = RFBClient(read_exact, send)
         await await_before_deadline(rfb.initialize(), timeout=25)
-        _fence(owner)
+        _fence(owner, client)
         yield rfb
     finally:
+        stream_closed = True
+        reader.feed_eof()
         await await_before_deadline(peer.close(), timeout=5)
-        _fence(owner)
+        _fence(owner, client)

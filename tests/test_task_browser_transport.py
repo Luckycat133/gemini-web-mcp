@@ -408,3 +408,46 @@ def test_no_supported_server_declared_relay_never_constructs_a_peer(runtime, ser
     with pytest.raises(transport.TaskBrowserTransportError):
         asyncio.run(run())
     assert not runtime.peers and len(runtime.rpc_calls) == 1
+
+
+def test_duplicate_native_browser_identity_is_refused_instead_of_selecting_first():
+    value = _observed()
+    value["candidate"][12].append(deepcopy(value["candidate"][12][0]))
+    with pytest.raises(ValueError):
+        browser_identity(value)
+
+
+def test_conflicting_actual_transport_cookie_is_refused_before_signaling(runtime):
+    runtime.client.cookies = {"__Secure-1PSID": "synthetic-other-private-cookie"}
+    async def run():
+        async with transport.task_browser_connection(runtime.client, _observed()):
+            raise AssertionError("foreign transport must never be connected")
+    with pytest.raises(transport.TaskBrowserTransportError):
+        asyncio.run(run())
+    assert not runtime.rpc_calls and not runtime.peers
+
+
+def test_malformed_channel_event_closes_stream_and_late_events_are_ignored(runtime):
+    async def run():
+        async with transport.task_browser_connection(runtime.client, _observed()) as rfb:
+            channel = runtime.peers[0].channel
+            channel.callbacks["message"]("synthetic-invalid-private-payload")
+            assert channel.readyState == "closed"
+            channel.callbacks["message"](b"late bytes")
+            with pytest.raises(transport.TaskBrowserTransportError) as exc:
+                await rfb.read_exact(1)
+            assert "synthetic-invalid-private-payload" not in str(exc.value)
+
+    asyncio.run(run())
+    assert runtime.peers[0].close_calls == 1
+
+
+def test_late_channel_events_after_eof_do_not_feed_closed_reader(runtime):
+    async def run():
+        async with transport.task_browser_connection(runtime.client, _observed()):
+            channel = runtime.peers[0].channel
+            channel.close()
+            channel.callbacks["message"](b"late bytes")
+            channel.callbacks["close"]()
+    asyncio.run(run())
+    assert runtime.peers[0].close_calls == 1

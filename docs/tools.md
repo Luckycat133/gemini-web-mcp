@@ -1090,6 +1090,6 @@ App connection setup is separate: `needs_attention`, `setup_required` and `setup
 
 `gemini_task_browser` 由显式 `account-full` profile 提供。
 
-重复观察时可传上一帧的 `known_frame_sha256`。新帧摘要一致时返回 `frame_unchanged`，省去 PNG 和内联图片；摘要变化时照常返回新帧。只要本地文件时传 `include_image=false`。输入动作仍使用 `expected_frame_sha256`，不能同时传 `known_frame_sha256`。
+重复观察时可传上一帧的 `known_frame_sha256`。新帧完整解码且与 framebuffer 尺寸一致后，摘要一致时才返回 `frame_unchanged`，省去 PNG 和内联图片；摘要变化时照常返回新帧。只要本地文件时传 `include_image=false`。输入动作仍使用 `expected_frame_sha256`，不能同时传 `known_frame_sha256`。
 
-账号工具默认读取已知 Task 浏览器的截图，并返回经校验的 PNG Artifact；不超过 2 MiB 且摘要匹配时附原生图片。`response_id` 与 `candidate_id` 要同时提供，省略时读取最新回合。明确输入须提供 `browser_input`（`kind=click|scroll|key|type`）、原截图两个 ID、`expected_frame_sha256`、至少 20 字符的唯一 `action_id`；坐标对应当前帧。只接受 Task 状态 3 或 5 且发送前复核未变。同 ID 不重发；不自动批准权限、登录或新 App 授权。状态检查不证明独占暂停，帧也不证明网站操作成功。需要 `[browser-control]` 或 `[all]` 依赖。
+账号工具默认读取已知 Task 浏览器的截图，并返回经校验的 PNG Artifact；不超过 2 MiB 且摘要匹配时附原生图片。`response_id` 与 `candidate_id` 要同时提供，省略时读取最新回合。明确输入须提供 `browser_input`（`kind=click|scroll|key|type`）、原截图两个 ID、`expected_frame_sha256`、至少 20 字符的唯一 `action_id`；坐标对应当前帧。只接受 Task 状态 3 或 5 且发送前复核未变。同 ID 已消费不重发，只保存原动作元数据，不存输入参数；取消/超时后的迟到连接不可派发新输入。已验证帧必须是当前账号与回合的无别名持久化 Artifact。CLI 明确要求预览时，旧帧拒绝可返回核验后的新截图，但仍是未发送输入的失败结果。不自动批准权限、登录或新 App 授权。状态检查不证明独占暂停，帧也不证明网站操作成功。需要 `[browser-control]` 或 `[all]` 依赖。

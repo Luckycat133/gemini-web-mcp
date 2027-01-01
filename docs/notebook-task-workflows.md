@@ -154,11 +154,11 @@ Task 可能返回需要回复的确认卡片。`gemini_get_operation_status` 只
 
 ## Task 浏览器
 
-安装 `gemini-mcp-server[browser-control]`，或使用包含该依赖的 `gemini-mcp-server[all]`。`account-full` 的 `gemini_task_browser(chat_id=...)` 默认读取最新 Task 的浏览器截图。同时提供 `response_id` 和 `candidate_id` 可指定精确回合。可验证的 PNG 会保存为本地 Artifact，并在不超过 2 MiB 且摘要匹配时附带原生图片预览。
+安装 `gemini-mcp-server[browser-control]`，或使用包含该依赖的 `gemini-mcp-server[all]`。`account-full` 的 `gemini_task_browser(chat_id=...)` 默认读取最新 Task 的浏览器截图。同时提供 `response_id` 和 `candidate_id` 可指定精确回合。可验证的 PNG 会完整解码并核对 framebuffer 尺寸，按账号与精确回合保存为私有、无别名且经落盘后独立读回核验的本地 Artifact。不超过 2 MiB 且再次核验摘要、大小与回合一致时才附带原生图片预览。
 
-重复查看同一页面时，传入上一帧的 `known_frame_sha256`。帧内容未变时只返回核验后的帧摘要和回合状态。帧改变时仍返回新图；只需要保存的 PNG 时使用 `include_image=false`。
+重复查看同一页面时，传入上一帧的 `known_frame_sha256`。新帧仍须通过完整 PNG/像素核验；帧内容未变时只返回核验后的帧摘要和回合状态。帧改变时仍返回新图；只需要保存的 PNG 时使用 `include_image=false`。
 
-显式输入传入 `browser_input`，坐标以当前截图为准。调用必须同时提供截图对应的精确 `response_id`、`candidate_id`、`expected_frame_sha256` 和至少 20 字符的唯一 `action_id`。仅当 Task 状态为完成（3）或等待输入（5），且发送前重新读回状态未变化时允许输入。相同 action ID 已消费即不重发。输入日志只保存操作元数据。
+显式输入传入 `browser_input`，坐标以当前截图为准。调用必须同时提供截图对应的精确 `response_id`、`candidate_id`、`expected_frame_sha256` 和至少 20 字符的唯一 `action_id`。仅当 Task 状态为完成（3）或等待输入（5），且发送前重新读回状态未变化时允许输入。相同 action ID 已消费即不重发。输入参数在首次异步等待前固定，超时或取消之后不会因迟到连接再次派发。输入日志只保存操作元数据，不保存坐标或输入文字；重复 ID 的旧结果只属于首次请求，不证明新参数一致。若派发、读回或本地检查点未核验，请检查原 Task 和 action ID，不盲目发新动作。显式请求内联图时，即便因旧帧拒绝输入，核验后的新图也可作为观察证据返回（CLI 的 `ok` 仍为 false）。
 
 | 输入 | `browser_input` 示例 |
 | --- | --- |
@@ -167,4 +167,4 @@ Task 可能返回需要回复的确认卡片。`gemini_get_operation_status` 只
 | 按键 | `{"kind":"key","key":"Ctrl+l"}` |
 | 输入文字 | `{"kind":"type","text":"https://www.iana.org/"}` |
 
-滚动的 `steps` 为 -10 到 10 的非零整数。派发后可再次取截图确认网页位置或页面内容实际变化。账号授权继续使用原生卡片。Task 停止、取消、暂停、恢复和独占接管仍需原生界面。最新一次性权限和浏览器操作实测见 [Task 偏好](task-preferences.md)。
+滚动的 `steps` 为 -10 到 10 的非零整数。派发后可再次取截图确认网页位置或页面内容实际变化。进程内共享 viewer 在关闭时停止新借用，等待旧借用和迟到连接/关闭退出，不把未知关闭状态冒充新会话可用；必要时等待或重启 MCP。账号授权继续使用原生卡片。Task 停止、取消、暂停、恢复和独占接管仍需原生界面。最新一次性权限和浏览器操作实测见 [Task 偏好](task-preferences.md)。

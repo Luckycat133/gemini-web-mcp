@@ -155,3 +155,183 @@ def test_event_loop_isolation(harness):
     asyncio.run(run())
     asyncio.run(run())
     assert harness['entered'] == 2 and harness['closed'] == 2
+
+
+def test_shutdown_prevents_new_borrow_until_active_owner_has_retired(harness):
+    async def run():
+        client = object()
+        async with sessions.pooled_task_browser_connection(client, observed()):
+            await sessions.close_task_browser_sessions()
+            with pytest.raises(RuntimeError):
+                async with sessions.pooled_task_browser_connection(client, observed()):
+                    raise AssertionError("closing pool admitted another viewer")
+            assert harness["entered"] == 1 and harness["closed"] == 0
+        assert harness["closed"] == 1
+        async with sessions.pooled_task_browser_connection(client, observed()):
+            pass
+        assert harness["entered"] == 2
+        await sessions.close_task_browser_sessions()
+
+    asyncio.run(run())
+
+
+def test_slow_eviction_cannot_open_another_viewer_before_the_old_slot_closes(harness, monkeypatch):
+    monkeypatch.setattr(sessions, "MAX_CONNECTIONS", 1)
+
+    async def run():
+        client = object()
+        closing, release = asyncio.Event(), asyncio.Event()
+        events = []
+
+        @asynccontextmanager
+        async def connection(_client, value):
+            rid = value["response_id"]
+            events.append(("enter", rid))
+            try:
+                yield object()
+            finally:
+                if rid == "r_old":
+                    closing.set()
+                    await release.wait()
+                events.append(("close", rid))
+
+        monkeypatch.setattr(sessions, "task_browser_connection", connection)
+        async with sessions.pooled_task_browser_connection(client, observed(rid="r_old")):
+            pass
+
+        async def caller(rid):
+            try:
+                async with sessions.pooled_task_browser_connection(client, observed(rid=rid)):
+                    pass
+            except RuntimeError:
+                pass
+
+        second = asyncio.create_task(caller("r_new"))
+        await closing.wait()
+        contender = asyncio.create_task(caller("r_new"))
+        await asyncio.sleep(0.01)
+        entered_while_closing = ("enter", "r_new") in events
+        release.set()
+        await asyncio.gather(second, contender)
+        await sessions.close_task_browser_sessions()
+        assert not entered_while_closing
+        assert events.index(("close", "r_old")) < events.index(("enter", "r_new"))
+
+    asyncio.run(run())
+
+
+def test_cancel_resistant_close_is_bounded_and_does_not_release_slot_early(harness, monkeypatch):
+    monkeypatch.setattr(sessions, "_CLOSE_TIMEOUT", 0.02)
+
+    async def run():
+        client = object()
+        close_started, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        entries = []
+
+        @asynccontextmanager
+        async def connection(_client, value):
+            entries.append(value["response_id"])
+            try:
+                yield object()
+            finally:
+                close_started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    await release.wait()
+                closed.set()
+
+        monkeypatch.setattr(sessions, "task_browser_connection", connection)
+        async with sessions.pooled_task_browser_connection(client, observed()):
+            pass
+        shutdown = asyncio.create_task(sessions.close_task_browser_sessions())
+        await close_started.wait()
+        done, _ = await asyncio.wait({shutdown}, timeout=0.1)
+        bounded = shutdown in done
+        if not bounded:
+            release.set()
+            await shutdown
+        else:
+            with pytest.raises(RuntimeError):
+                async with sessions.pooled_task_browser_connection(client, observed()):
+                    raise AssertionError("viewer reopened before old close ended")
+            release.set()
+            await asyncio.wait_for(closed.wait(), 1)
+            await asyncio.sleep(0.01)
+        assert bounded and entries == ["r_fixture"]
+
+    asyncio.run(run())
+
+
+def test_cancelled_queued_borrow_does_not_invalidate_healthy_active_viewer(harness):
+    async def run():
+        client = object()
+        async with sessions.pooled_task_browser_connection(client, observed()) as first:
+            entered = asyncio.Event()
+            async def queued():
+                entered.set()
+                async with sessions.pooled_task_browser_connection(client, observed()):
+                    raise AssertionError("cancelled waiter entered")
+            waiter = asyncio.create_task(queued())
+            await entered.wait()
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        async with sessions.pooled_task_browser_connection(client, observed()) as reused:
+            assert reused is first
+        assert harness["entered"] == 1 and harness["closed"] == 0
+        await sessions.close_task_browser_sessions()
+
+    asyncio.run(run())
+
+
+def test_cancel_resistant_late_open_is_retired_without_yielding_or_reopening(harness, monkeypatch):
+    monkeypatch.setattr(sessions, "_CONNECT_TIMEOUT", 0.02)
+    monkeypatch.setattr(sessions, "_CLOSE_TIMEOUT", 0.02)
+
+    async def run():
+        client = object()
+        started, cancelled, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+        entered = []
+
+        @asynccontextmanager
+        async def connection(_client, value):
+            entered.append(value["response_id"])
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+            try:
+                yield object()
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(sessions, "task_browser_connection", connection)
+        async def borrow():
+            with pytest.raises(TimeoutError):
+                async with sessions.pooled_task_browser_connection(client, observed()):
+                    raise AssertionError("late viewer was yielded")
+        task = asyncio.create_task(borrow())
+        await started.wait()
+        await asyncio.wait_for(cancelled.wait(), 1)
+        done, _ = await asyncio.wait({task}, timeout=0.1)
+        bounded = task in done
+        if not bounded:
+            release.set()
+            await task
+        else:
+            await task
+            assert not closed.is_set()
+            with pytest.raises(RuntimeError):
+                async with sessions.pooled_task_browser_connection(client, observed()):
+                    raise AssertionError("another viewer opened before the late one retired")
+            release.set()
+            await asyncio.wait_for(closed.wait(), 1)
+            await asyncio.sleep(0.01)
+        await sessions.close_task_browser_sessions()
+        assert bounded and entered == ["r_fixture"]
+
+    asyncio.run(run())

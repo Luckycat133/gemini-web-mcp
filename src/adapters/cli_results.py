@@ -6,6 +6,7 @@ success. Never fall back from malformed or contradictory metadata to prose.
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 from dataclasses import dataclass, field
@@ -225,6 +226,47 @@ def _legacy_projection(payload: dict[str, Any], *, is_error: bool, texts: list[s
     raise InvalidCLIResult()
 
 
+def _stale_browser_frame_images(projected: CLIResult, images: list[ImageContent]) -> list[dict[str, Any]]:
+    """A verified new frame on a stale-input failure is safe observation evidence."""
+    from ..services.browser_frame_storage import MAX_INLINE_FRAME_BYTES, verify_browser_frame
+
+    data, meta = projected.data, projected.meta
+    if (projected.ok or not isinstance(data, dict) or data.get("state") != "frame_changed"
+            or not isinstance(meta, dict) or meta.get("verification_status") != "browser_frame_changed"
+            or not isinstance(projected.error, dict) or projected.error.get("code") != "VERIFICATION_FAILED"
+            or len(images) != 1 or data.get("input_sent") is not False):
+        return []
+    artifacts = data.get("artifacts")
+    if not isinstance(artifacts, list) or len(artifacts) != 1 or not isinstance(artifacts[0], dict):
+        return []
+    artifact = artifacts[0]
+    verification = artifact.get("verification")
+    if (artifact.get("kind") != "image" or artifact.get("state") != "local"
+            or artifact.get("mime_type") != "image/png" or artifact.get("source_chat_id") not in (None, data.get("chat_id"))
+            or not isinstance(verification, dict) or verification.get("status") != "verified"):
+        return []
+    details, size = verification.get("details"), artifact.get("size_bytes")
+    image = images[0]
+    if (not isinstance(details, dict) or details.get("sha256") != data.get("frame_sha256")
+            or type(size) is not int or not 0 < size <= MAX_INLINE_FRAME_BYTES or image.mime_type != "image/png"
+            or len(image.data) > ((MAX_INLINE_FRAME_BYTES + 2) // 3) * 4):
+        return []
+    try:
+        raw = base64.b64decode(image.data, validate=True)
+        width, height = artifact.get("width"), artifact.get("height")
+        dimensions = None
+        if width is not None or height is not None:
+            if type(width) is not int or type(height) is not int:
+                return []
+            dimensions = (width, height)
+        frame = verify_browser_frame(raw, dimensions=dimensions, maximum=MAX_INLINE_FRAME_BYTES)
+        if len(raw) != size or frame.sha256 != data.get("frame_sha256"):
+            return []
+    except (ValueError, OSError, ImportError, TypeError):
+        return []
+    return [image.model_dump(by_alias=True, exclude_none=True)]
+
+
 def project_cli_result(
     result: CallToolResult | InputRequiredResult, *, include_images: bool = False, allow_implicit_catalog: bool = False,
 ) -> CLIResult:
@@ -270,9 +312,12 @@ def project_cli_result(
             else:
                 projected = _legacy_projection(payload, is_error=result.is_error, texts=texts,
                                                allow_implicit_catalog=allow_implicit_catalog)
-        if projected.ok and include_images:
-            projected.images = [item.model_dump(by_alias=True, exclude_none=True)
-                                for item in result.content if isinstance(item, ImageContent)]
+        if include_images:
+            images = [item for item in result.content if isinstance(item, ImageContent)]
+            if projected.ok:
+                projected.images = [item.model_dump(by_alias=True, exclude_none=True) for item in images]
+            elif typed is not None:
+                projected.images = _stale_browser_frame_images(projected, images)
         return projected
     except (InvalidCLIResult, TypeError, ValueError, OverflowError, RecursionError):
         # No raw output or exception details on an ambiguous/unverified path.

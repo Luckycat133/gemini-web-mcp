@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 from typing import Any
 
@@ -49,18 +50,36 @@ class BrowserActionStore:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_operation_db_path()
 
-    def _connect(self, account_key: str) -> sqlite3.Connection:
+    @staticmethod
+    def _file_identity(info: os.stat_result) -> tuple[int, int]:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Browser action ledger is not an unaliased regular file")
+        return info.st_dev, info.st_ino
+
+    def _check_file(self, identity: tuple[int, int]) -> None:
+        if self._file_identity(self.path.lstat()) != identity:
+            raise ValueError("Browser action ledger identity changed")
+
+    def _connect(self, account_key: str) -> tuple[sqlite3.Connection, tuple[int, int]]:
         _account(account_key)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        # A configured ledger alias must not be opened or chmod'ed as though
+        # it were the current private database.
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), 0o600)
+        db: sqlite3.Connection | None = None
         try:
+            identity = self._file_identity(os.fstat(fd))
+            self._check_file(identity)
             os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        try:
+            self._check_file(identity)
+            # Keep the original inode open until SQLite has independently
+            # opened the same locator; do not permit an inode-reuse race.
+            db = sqlite3.connect(self.path, timeout=10)
+            db.row_factory = sqlite3.Row
+            self._check_file(identity)
             db.execute('BEGIN IMMEDIATE')
+            self._check_file(identity)
             _account(account_key)
             db.execute('''CREATE TABLE IF NOT EXISTS browser_actions (
                 account_key TEXT NOT NULL, action_id TEXT NOT NULL,
@@ -71,10 +90,21 @@ class BrowserActionStore:
             columns = {row['name'] for row in db.execute('PRAGMA table_info(browser_actions)')}
             if 'candidate_id' not in columns:
                 db.execute('ALTER TABLE browser_actions ADD COLUMN candidate_id TEXT')
-            return db
+            return db, identity
         except BaseException:
-            db.close()
+            if db is not None:
+                db.close()
             raise
+        finally:
+            os.close(fd)
+
+    def _commit(self, db: sqlite3.Connection, identity: tuple[int, int], account_key: str) -> None:
+        _account(account_key)
+        self._check_file(identity)
+        db.commit()
+        # A replaced database must not return a dispatch authorization.
+        self._check_file(identity)
+        _account(account_key)
 
     def claim(self, *, account_key: str, chat_id: str, response_id: str, action_id: str,
               action: str, expected_frame_sha256: str, candidate_id: str | None = None) -> dict[str, Any]:
@@ -86,7 +116,7 @@ class BrowserActionStore:
             raise ValueError('Invalid candidate identity')
         if not isinstance(action, str) or action not in _ACTIONS or not isinstance(expected_frame_sha256, str) or not _HASH.fullmatch(expected_frame_sha256):
             raise ValueError('Invalid action metadata')
-        db = self._connect(account_key)
+        db, identity = self._connect(account_key)
         try:
             _account(account_key)
             row = _find_action(db, account_key, action_id)
@@ -96,7 +126,7 @@ class BrowserActionStore:
                 ):
                     raise ValueError('Action ID already belongs to different metadata')
                 _account(account_key)
-                db.commit()
+                self._commit(db, identity, account_key)
                 return {**dict(row), 'new': False}
             _account(account_key)
             owner = canonical_account_key(account_key) or account_key
@@ -108,7 +138,7 @@ class BrowserActionStore:
             row = db.execute('SELECT * FROM browser_actions WHERE account_key=? AND action_id=?',
                              (owner, action_id)).fetchone()
             _account(account_key)
-            db.commit()
+            self._commit(db, identity, account_key)
             assert row is not None
             return {**dict(row), 'new': True}
         except BaseException:
@@ -126,32 +156,35 @@ class BrowserActionStore:
             raise ValueError('Invalid artifact ID')
         if artifact_id is not None and state != 'verified':
             raise ValueError('Artifact requires verified outcome')
-        db = self._connect(account_key)
+        db, identity = self._connect(account_key)
         try:
             _account(account_key)
             row = _find_action(db, account_key, action_id)
             _account(account_key)
             if row is None:
-                db.commit()
+                self._commit(db, identity, account_key)
                 return False
             current = row['state']
-            allowed = {'claimed': {'dispatched', 'outcome_unverified', 'verified'},
+            allowed = {'claimed': {'dispatched', 'outcome_unverified'},
                        'dispatched': {'verified', 'outcome_unverified'},
                        'outcome_unverified': {'verified'}, 'verified': set()}
+            if state == 'verified' and artifact_id is None:
+                self._commit(db, identity, account_key)
+                return False
             if current == state:
                 if artifact_id is not None and artifact_id != row['artifact_id']:
-                    db.commit()
+                    self._commit(db, identity, account_key)
                     return False
-                db.commit()
+                self._commit(db, identity, account_key)
                 return True
             if state not in allowed.get(current, set()):
-                db.commit()
+                self._commit(db, identity, account_key)
                 return False
             _account(account_key)
             db.execute('UPDATE browser_actions SET state=?, artifact_id=?, updated_at=? WHERE account_key=? AND action_id=?',
                        (state, artifact_id, time.time(), row['account_key'], action_id))
             _account(account_key)
-            db.commit()
+            self._commit(db, identity, account_key)
             return True
         except BaseException:
             db.rollback()
@@ -162,12 +195,12 @@ class BrowserActionStore:
     def read(self, account_key: str, action_id: str) -> dict[str, Any] | None:
         _account(account_key)
         _action_id(action_id)
-        db = self._connect(account_key)
+        db, identity = self._connect(account_key)
         try:
             _account(account_key)
             row = _find_action(db, account_key, action_id)
             _account(account_key)
-            db.commit()
+            self._commit(db, identity, account_key)
             return dict(row) if row is not None else None
         except BaseException:
             db.rollback()

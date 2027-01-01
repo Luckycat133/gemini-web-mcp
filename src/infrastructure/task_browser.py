@@ -2,33 +2,62 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from typing import Any
+
+from gemini_web_core.infrastructure.account_identity import account_matches
+
+_CID = re.compile(r"c_[A-Za-z0-9_-]{1,254}\Z")
+_RID = re.compile(r"r_[A-Za-z0-9_-]{1,254}\Z")
+_RCID = re.compile(r"rc_[A-Za-z0-9_-]{1,253}\Z")
+_MISSING = object()
+
+
+def browser_client_matches(client: Any, owner: str) -> bool:
+    """Verify the actual transport jar when a supported SDK exposes it."""
+    try:
+        cookies: Any = getattr(client, "cookies", _MISSING)
+        if cookies is _MISSING:
+            # Older compatibility clients do not expose a jar. The caller
+            # still owns the initialized-account and await-by-await fence.
+            return True
+        psid = cookies.get("__Secure-1PSID")
+        return isinstance(psid, str) and bool(psid) and account_matches(owner, hashlib.sha256(psid.encode()).hexdigest())
+    except Exception:
+        return False
+
+
+def _opaque(value: Any, *, prefix: str = "") -> bool:
+    return (isinstance(value, str) and value.startswith(prefix) and bool(value[len(prefix):].strip())
+            and len(value) <= 2048 and all(character.isprintable() for character in value))
 
 
 def browser_identity(observed: dict[str, Any]) -> list[str]:
-    """Extract a verified turn's opaque identity; never expose it to users."""
+    """Extract one exact turn's opaque identity; never expose it to users."""
     if not isinstance(observed, dict):
-        raise ValueError('Task browser identity is unavailable.')
-    candidate = observed.get('candidate')
-    cid, rid = observed.get('chat_id'), observed.get('response_id')
+        raise ValueError("Task browser identity is unavailable.")
+    candidate = observed.get("candidate")
+    cid, rid = observed.get("chat_id"), observed.get("response_id")
     if (not isinstance(candidate, list) or len(candidate) <= 12
-            or not isinstance(candidate[0], str) or not candidate[0].startswith('rc_')
-            or not candidate[0][3:].strip() or len(candidate[0]) > 256
-            or not isinstance(cid, str) or not cid.startswith('c_') or not cid[2:].strip() or len(cid) > 256
-            or not isinstance(rid, str) or not rid.startswith('r_') or not rid[2:].strip() or len(rid) > 256):
-        raise ValueError('Task browser identity is unavailable.')
-    requested_candidate = observed.get('candidate_id')
+            or not isinstance(candidate[0], str) or not _RCID.fullmatch(candidate[0])
+            or not isinstance(cid, str) or not _CID.fullmatch(cid)
+            or not isinstance(rid, str) or not _RID.fullmatch(rid)):
+        raise ValueError("Task browser identity is unavailable.")
+    requested_candidate = observed.get("candidate_id")
     if requested_candidate is not None and (
-        not isinstance(requested_candidate, str) or not requested_candidate.strip()
-        or len(requested_candidate) > 256 or candidate[0] != requested_candidate
+        not isinstance(requested_candidate, str) or not _RCID.fullmatch(requested_candidate)
+        or candidate[0] != requested_candidate
     ):
-        raise ValueError('Task browser identity is unavailable.')
+        raise ValueError("Task browser identity is unavailable.")
     rich = candidate[12]
-    metadata = rich[0].get('62') if isinstance(rich, list) and rich and isinstance(rich[0], dict) else None
+    if not isinstance(rich, list) or not rich or not isinstance(rich[0], dict) or "62" not in rich[0]:
+        raise ValueError("Task browser identity is unavailable.")
+    if any(isinstance(item, dict) and "62" in item for item in rich[1:]):
+        raise ValueError("Task browser identity is ambiguous.")
+    metadata = rich[0]["62"]
     if (not isinstance(metadata, list) or len(metadata) <= 11
-            or not isinstance(metadata[4], str) or not metadata[4].startswith('projects/')
-            or not metadata[4][9:].strip() or len(metadata[4]) > 2048
-            or not isinstance(metadata[5], str) or not metadata[5].strip() or len(metadata[5]) > 2048
-            or not isinstance(metadata[11], str) or not metadata[11].strip() or len(metadata[11]) > 2048):
-        raise ValueError('Task browser identity is unavailable.')
+            or not _opaque(metadata[4], prefix="projects/")
+            or not _opaque(metadata[5]) or not _opaque(metadata[11])):
+        raise ValueError("Task browser identity is unavailable.")
     return [metadata[4], metadata[5], cid, rid, metadata[11]]
