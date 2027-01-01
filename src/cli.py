@@ -119,8 +119,12 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
         raise SystemExit(2)
     with redirect_stdout(getattr(facade, "sys", sys).stderr):
         if args.command == "approve-tasks":
+            restore_fn = getattr(facade, "_restore_cli_browser_session", _restore_cli_browser_session)
+            restored = restore_fn()
             init_startup_fn = getattr(facade, "init_startup_infrastructure", None) or __getattr__("init_startup_infrastructure")
             init_startup_fn()
+            apply_fn = getattr(facade, "_apply_restored_cookie_manager", _apply_restored_cookie_manager)
+            apply_fn(restored)
             run_approve_fn = getattr(facade, "_run_approve_tasks", _run_approve_tasks)
             return asyncio.run(run_approve_fn(watch=bool(args.watch)))
         if args.command == "refresh-cookies":
@@ -129,6 +133,24 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
             run_refresh_fn = getattr(facade, "_run_refresh_cookies", _run_refresh_cookies)
             return asyncio.run(run_refresh_fn(cookie_values))
         if args.command == "doctor":
+            restore_fn = getattr(facade, "_restore_cli_browser_session", _restore_cli_browser_session)
+            restored = restore_fn()
+            apply_fn = getattr(facade, "_apply_restored_cookie_manager", _apply_restored_cookie_manager)
+            apply_fn(restored)
+            if restored is None and os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") != "1" and os.environ.get("GEMINI_PSID"):
+                try:
+                    from gemini_web_core.cookie_manager import get_cookie_manager
+
+                    manager = get_cookie_manager()
+                    if not manager.get_cookie():
+                        manager.update_cookie(
+                            os.environ["GEMINI_PSID"],
+                            os.environ.get("GEMINI_PSIDTS", ""),
+                            source="env",
+                            notify=False,
+                        )
+                except Exception:
+                    pass
             doctor_fn = getattr(facade, "doctor_payload", None) or __getattr__("doctor_payload")
             payload = doctor_fn(browser=args.browser, validate_browser=args.validate_browser)
             return {

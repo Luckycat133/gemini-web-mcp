@@ -348,3 +348,72 @@ def test_payload_does_not_leak_cookie_values(monkeypatch):
     assert "__Secure-1PSID" not in text
     assert "cookie_value" not in text
     assert "extra_field" not in text
+
+
+def test_payload_generated_media_dir_missing_with_writable_parent_is_ok(monkeypatch, tmp_path):
+    """Running doctor outside repo CWD does not warn when generated_media parent is writable."""
+    monkeypatch.setenv("GEMINI_TOOLS", "core")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/ffprobe" if name == "ffprobe" else None)
+
+    payload = _doctor_payload(
+        browser="",
+        validate_browser=False,
+        cookie_status_provider=lambda: {
+            "available": True,
+            "has_cookie": True,
+            "needs_refresh": False,
+            "status": "valid",
+            "source": "browser_chrome:Default",
+            "cache_path": str(tmp_path / ".cli_browser_session.json"),
+        },
+        profile_provider=lambda *_a, **_k: [],
+    )
+    media_check = next(c for c in payload["checks"] if c["name"] == "generated_media_dir")
+    assert media_check["status"] == "ok"
+    assert media_check["details"]["creatable"] is True
+    assert payload["overall_status"] == "ok"
+
+    cookie_check = next(c for c in payload["checks"] if c["name"] == "cookie_status")
+    assert cookie_check["details"]["cache_path"] == str(tmp_path / ".cli_browser_session.json")
+
+
+def test_payload_generated_media_dir_unwritable_parent_or_dir_warns(monkeypatch, tmp_path):
+    """Unwritable parent (when missing) or unwritable existing dir emits warn."""
+    monkeypatch.setenv("GEMINI_TOOLS", "core")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/ffprobe" if name == "ffprobe" else None)
+    monkeypatch.setattr(os, "access", lambda *_a, **_k: False)
+
+    payload_missing = _doctor_payload(
+        browser="",
+        validate_browser=False,
+        cookie_status_provider=lambda: {"available": True, "has_cookie": True, "needs_refresh": False},
+        profile_provider=lambda *_a, **_k: [],
+    )
+    media_missing = next(c for c in payload_missing["checks"] if c["name"] == "generated_media_dir")
+    assert media_missing["status"] == "warn"
+    assert media_missing["details"]["creatable"] is False
+
+    (tmp_path / "generated_media").mkdir()
+    payload_existing = _doctor_payload(
+        browser="",
+        validate_browser=False,
+        cookie_status_provider=lambda: {"available": True, "has_cookie": True, "needs_refresh": False},
+        profile_provider=lambda *_a, **_k: [],
+    )
+    media_existing = next(c for c in payload_existing["checks"] if c["name"] == "generated_media_dir")
+    assert media_existing["status"] == "warn"
+    assert "not writable" in media_existing["message"]
+
+
+def test_payload_recommendations_include_cli_hints(monkeypatch):
+    env = _patch_doctor_env(
+        monkeypatch,
+        cookie_status={"available": True, "has_cookie": False, "needs_refresh": False},
+        browser_profiles=[{"browser": "chrome", "profile": "Default", "has_psid": True}],
+    )
+    payload = _doctor_payload(browser="chrome", validate_browser=False, **env)
+    recs = "\n".join(payload["recommendations"])
+    assert "gemini-web-cli refresh-cookies" in recs
+    assert "gemini-web-cli doctor --validate-browser" in recs

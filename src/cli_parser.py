@@ -35,7 +35,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--compact", action="store_true", help="Emit single-line compact JSON.")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+        metavar=(
+            "{doctor,models,quotas,inventory,public-links,library,notebooks,"
+            "gems,skills,scheduled,tasks,history,chats,preferences,cleanup,"
+            "approve-tasks,refresh-cookies}"
+        ),
+    )
 
     p_doc = sub.add_parser("doctor", help="Inspect cookie, browser profile, and runtime readiness.")
     p_doc.add_argument("--browser", default="chrome")
@@ -289,8 +297,8 @@ def _build_parser() -> argparse.ArgumentParser:
         p_ca.add_argument("--offset", type=int, default=0)
         p_ca.add_argument("--include-completed", action="store_true")
 
-    # HTTP API gateway
-    p_serve = sub.add_parser("serve", help="Run local Anthropic/OpenAI HTTP API over Gemini Web.")
+    # Retired HTTP API gateway redirect (hidden from --help, exits 2 with migration hint)
+    p_serve = sub.add_parser("serve")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=18090)
     p_serve.add_argument("--log-level", default="info")

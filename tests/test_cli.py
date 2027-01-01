@@ -245,3 +245,64 @@ def test_run_cli_dispatches_serve_approve_tasks_and_refresh_cookies(monkeypatch,
     assert res_refresh["ok"] is True
     assert startup_calls == []
     refresh_mock.assert_awaited_once_with({"__Secure-1PSID": "synthetic-psid"})
+
+
+def test_cli_help_hides_retired_serve_subcommand():
+    help_text = cli._build_parser().format_help()
+    assert "serve" not in help_text
+    assert "==SUPPRESS==" not in help_text
+    assert "doctor" in help_text
+    assert "refresh-cookies" in help_text
+
+
+def test_cli_doctor_hydrates_verified_browser_session_cache_read_only(monkeypatch, tmp_path):
+    from gemini_web_core import browser_session_cache, client_manager, cookie_manager
+
+    cache_file = tmp_path / ".cli_browser_session.json"
+    monkeypatch.delenv("GEMINI_WEB_CLI_NO_CONFIG", raising=False)
+    monkeypatch.delenv("GEMINI_PSID", raising=False)
+    monkeypatch.delenv("GEMINI_PSIDTS", raising=False)
+    monkeypatch.setenv("GEMINI_BROWSER_COOKIE_PROFILE", "Default")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "load_mcp_env_defaults", lambda: None)
+    monkeypatch.setattr(browser_session_cache, "_verified_browser_session_cache_path", lambda: cache_file)
+    monkeypatch.setattr(client_manager, "_verified_browser_session_cache_path", lambda: cache_file)
+
+    assert client_manager._save_verified_browser_session_cache(
+        {"__Secure-1PSID": "psid-doc", "__Secure-1PSIDTS": "psidts-doc"},
+        "browser_chrome:Default",
+    ) is True
+
+    fresh_manager = cookie_manager.CookieManager()
+    monkeypatch.setattr(cookie_manager, "get_cookie_manager", lambda: fresh_manager)
+    import gemini_web_core.client_wrapper as cw
+
+    monkeypatch.setattr(cw, "get_cookie_manager", lambda: fresh_manager)
+    startup_calls = []
+    monkeypatch.setattr(cli, "init_startup_infrastructure", lambda: startup_calls.append(True))
+
+    res = cli.run_cli(["doctor", "--browser", ""])
+    assert res["ok"] is True
+    assert startup_calls == []
+    cookie_check = next(c for c in res["data"]["checks"] if c["name"] == "cookie_status")
+    assert cookie_check["status"] == "ok"
+    assert cookie_check["details"]["source"] == "browser_chrome:Default"
+    assert cookie_check["details"]["cache_path"] == str(cache_file)
+    media_check = next(c for c in res["data"]["checks"] if c["name"] == "generated_media_dir")
+    assert media_check["status"] == "ok"
+    assert media_check["details"]["creatable"] is True
+
+
+def test_cli_approve_tasks_hydrates_verified_browser_session_cache(monkeypatch):
+    monkeypatch.setenv("GEMINI_WEB_CLI_NO_CONFIG", "1")
+    events: list[str] = []
+    sentinel = {"psid": "p", "psidts": "t", "source": "browser_chrome:Default", "cookies": {"__Secure-1PSID": "p"}}
+    monkeypatch.setattr(cli, "_restore_cli_browser_session", lambda: (events.append("restore"), sentinel)[1])
+    monkeypatch.setattr(cli, "init_startup_infrastructure", lambda: events.append("init"))
+    monkeypatch.setattr(cli, "_apply_restored_cookie_manager", lambda r: events.append(f"apply:{r is sentinel}"))
+    approve_mock = AsyncMock(return_value={"ok": True, "command": "approve-tasks", "tool": None, "data": {}, "text": None, "error": None})
+    monkeypatch.setattr(cli, "_run_approve_tasks", approve_mock)
+
+    res = cli.run_cli(["approve-tasks"])
+    assert res["ok"] is True
+    assert events == ["restore", "init", "apply:True"]

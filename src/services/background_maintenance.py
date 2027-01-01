@@ -141,19 +141,62 @@ async def maintain_background_operations() -> None:
             return
 
 
+def _unattached_protected_candidates(store: OperationStore) -> tuple[OperationRecord, ...]:
+    """Find protected, non-retained operations that never acquired an upstream chat id."""
+    direct = getattr(store, "unattached_cleanup_repair_candidates", None)
+    if callable(direct):
+        try:
+            return tuple(direct())
+        except Exception:
+            return ()
+    connect = getattr(store, "_connect", None)
+    get_record = getattr(store, "get", None)
+    if not callable(connect) or not callable(get_record):
+        return ()
+    try:
+        with connect(read_only=True) as db:
+            rows = db.execute(
+                """SELECT operation_id FROM operations
+                   WHERE upstream_chat_id IS NULL
+                     AND cleanup_protected = 1
+                     AND retain_chat = 0"""
+            ).fetchall()
+    except Exception:
+        return ()
+    records: list[OperationRecord] = []
+    for row in rows:
+        op_id = row[0] if row else None
+        if isinstance(op_id, str):
+            record = get_record(op_id)
+            if record is not None:
+                records.append(record)
+    return tuple(records)
+
+
 def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedule: Any) -> int:
     """Repair cleanup scheduling and release stale uncollected non-retained operations."""
-    account = current_account_key()
+    facade = _bg_facade()
+    account_fn = getattr(facade, "current_account_key", current_account_key) if facade else current_account_key
+    account_matches_fn = (
+        getattr(facade, "operation_account_matches", operation_account_matches)
+        if facade
+        else operation_account_matches
+    )
+    account = account_fn()
     if not account:
         return 0
-    facade = _bg_facade()
     task_ttl = getattr(facade, "TASK_UNCOLLECTED_RELEASE_SECONDS", TASK_UNCOLLECTED_RELEASE_SECONDS) if facade else TASK_UNCOLLECTED_RELEASE_SECONDS
     media_ttl = getattr(facade, "MEDIA_UNCOLLECTED_RELEASE_SECONDS", MEDIA_UNCOLLECTED_RELEASE_SECONDS) if facade else MEDIA_UNCOLLECTED_RELEASE_SECONDS
     clock = getattr(store, "clock", time.time)
     now = clock()
     repaired = 0
-    for record in store.cleanup_repair_candidates(account):
-        if not operation_account_matches(record) or not record.upstream_chat_id:
+    seen_ids: set[str] = set()
+    candidates = (*store.cleanup_repair_candidates(account), *_unattached_protected_candidates(store))
+    for record in candidates:
+        if record.operation_id in seen_ids:
+            continue
+        seen_ids.add(record.operation_id)
+        if not account_matches_fn(record):
             continue
         cid = record.upstream_chat_id
         age = now - (record.updated_at or record.created_at)
@@ -168,15 +211,18 @@ def repair_operation_cleanup(store: OperationStore, get_observation: Any, schedu
             ttl = media_ttl if record.media_type else task_ttl
             if age >= ttl:
                 store.release_cleanup(record.operation_id)
-                schedule(
-                    cid,
-                    retain_chat=False,
-                    delete_after_seconds=0,
-                    reschedule_pending=True,
-                    source=f"{record.operation}:uncollected_expired",
-                )
+                if cid:
+                    schedule(
+                        cid,
+                        retain_chat=False,
+                        delete_after_seconds=0,
+                        reschedule_pending=True,
+                        source=f"{record.operation}:uncollected_expired",
+                    )
                 repaired += 1
                 continue
+        if not cid:
+            continue
         try:
             if record.media_type and (record.cleanup_protected or store.is_cleanup_protected(cid)):
                 continue

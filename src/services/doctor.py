@@ -59,6 +59,24 @@ def _static_checks() -> list[dict[str, Any]]:
     return [python_check, surface_check]
 
 
+def _verified_session_cache_path(cookie_status: dict[str, Any]) -> str | None:
+    explicit = cookie_status.get("cache_path")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    source = str(cookie_status.get("source") or "")
+    if not cookie_status.get("has_cookie") or not source.startswith("browser_"):
+        return None
+    try:
+        from gemini_web_core.browser_session_cache import _verified_browser_session_cache_path
+
+        cache_path = _verified_browser_session_cache_path()
+        if cache_path is not None and cache_path.is_file():
+            return str(cache_path)
+    except Exception:
+        pass
+    return None
+
+
 def _cookie_check(cookie_status: dict[str, Any]) -> dict[str, Any]:
     has_cookie = bool(cookie_status.get("has_cookie"))
     needs_refresh = bool(cookie_status.get("needs_refresh", False))
@@ -66,6 +84,7 @@ def _cookie_check(cookie_status: dict[str, Any]) -> dict[str, Any]:
         return doctor_check("cookie_status", "warn", "Cookie manager is unavailable")
     if not has_cookie:
         return doctor_check("cookie_status", "warn", "No runtime Gemini cookie is configured")
+    cache_path = _verified_session_cache_path(cookie_status)
     if needs_refresh:
         return doctor_check(
             "cookie_status",
@@ -73,6 +92,7 @@ def _cookie_check(cookie_status: dict[str, Any]) -> dict[str, Any]:
             "Runtime Gemini cookie exists but should be refreshed",
             source=cookie_status.get("source"),
             cookie_status=cookie_status.get("status"),
+            cache_path=cache_path,
         )
     return doctor_check(
         "cookie_status",
@@ -80,6 +100,7 @@ def _cookie_check(cookie_status: dict[str, Any]) -> dict[str, Any]:
         "Runtime Gemini cookie is configured",
         source=cookie_status.get("source"),
         cookie_status=cookie_status.get("status"),
+        cache_path=cache_path,
     )
 
 
@@ -167,6 +188,18 @@ def _browser_profile_check(browser: str, validate_browser: bool, browser_profile
     )
 
 
+def _nearest_existing_parent(path: str) -> str | None:
+    candidate = os.path.dirname(path)
+    while candidate and candidate != path:
+        if os.path.isdir(candidate):
+            return candidate
+        next_parent = os.path.dirname(candidate)
+        if next_parent == candidate:
+            break
+        candidate = next_parent
+    return None
+
+
 def _environment_checks(ffprobe_path: str | None) -> list[dict[str, Any]]:
     generated_media_dir = os.path.abspath("generated_media")
     ffprobe_check = doctor_check(
@@ -175,14 +208,26 @@ def _environment_checks(ffprobe_path: str | None) -> list[dict[str, Any]]:
         "ffprobe is available for media duration verification" if ffprobe_path else "ffprobe was not found in PATH",
         path=ffprobe_path,
     )
-    media_dir_check = doctor_check(
-        "generated_media_dir",
-        "ok" if os.path.isdir(generated_media_dir) else "warn",
-        "generated_media directory exists"
-        if os.path.isdir(generated_media_dir)
-        else "generated_media directory does not exist yet",
-        path=generated_media_dir,
-    )
+    if os.path.isdir(generated_media_dir):
+        writable = os.access(generated_media_dir, os.W_OK) if os.path.exists(generated_media_dir) else True
+        media_dir_check = doctor_check(
+            "generated_media_dir",
+            "ok" if writable else "warn",
+            "generated_media directory exists" if writable else "generated_media directory exists but is not writable",
+            path=generated_media_dir,
+        )
+    else:
+        existing_parent = _nearest_existing_parent(generated_media_dir)
+        creatable = existing_parent is not None and os.access(existing_parent, os.W_OK)
+        media_dir_check = doctor_check(
+            "generated_media_dir",
+            "ok" if creatable else "warn",
+            "generated_media directory does not exist yet (will be created on save)"
+            if creatable
+            else "generated_media directory does not exist yet and parent directory is not writable",
+            path=generated_media_dir,
+            creatable=creatable,
+        )
     return [ffprobe_check, media_dir_check]
 
 
@@ -195,15 +240,18 @@ def _recommendations(browser: str, validate_browser: bool, profile_state: dict[s
     recommendations: list[str] = []
     if recommended_profile and selected_profile and not selected_profile.get("has_psid"):
         recommendations.append(
-            f'Use gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}") before live account checks.'
+            f'Use gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}") '
+            'or run `gemini-web-cli refresh-cookies` before live account checks.'
         )
     elif not has_cookie and recommended_profile:
         recommendations.append(
-            f'Load cookies with gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}").'
+            f'Load cookies with gemini_get_cookie_from_browser(browser="{browser}", profile="{recommended_profile.get("profile")}") '
+            'or run `gemini-web-cli refresh-cookies`.'
         )
     if validate_browser is False:
         recommendations.append(
-            "Run gemini_doctor(validate_browser=true) when you need live account/profile validation."
+            "Run gemini_doctor(validate_browser=true) (or `gemini-web-cli doctor --validate-browser`) "
+            "when you need live account/profile validation."
         )
     if not ffprobe_path:
         recommendations.append("Install ffmpeg/ffprobe before relying on music/video duration checks.")

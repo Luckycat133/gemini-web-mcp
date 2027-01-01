@@ -339,6 +339,44 @@ def test_repair_does_not_release_retained_op(monkeypatch):
     assert calls == []
 
 
+def test_repair_releases_expired_unattached_pre_dispatch_failure(monkeypatch, tmp_path):
+    from gemini_web_core.infrastructure.operation_store import OperationStore
+
+    now = 10_000.0
+    store = OperationStore(tmp_path / "operations.sqlite3", clock=lambda: now)
+    expired_id = "op_pre_dispatch_expired"
+    fresh_id = "op_pre_dispatch_fresh"
+    retained_id = "op_pre_dispatch_retained"
+    for op_id, retain in ((expired_id, False), (fresh_id, False), (retained_id, True)):
+        store.create(op_id, "gemini_notebook_chat", retain_chat=retain)
+        store.update(
+            op_id,
+            state="partial",
+            phase="task_initialize_failed",
+        )
+    # Age expired_id and retained_id beyond TASK_UNCOLLECTED_RELEASE_SECONDS; keep fresh_id recent.
+    with store._connect() as db:
+        db.execute(
+            "UPDATE operations SET account_key = ?, error_code = 'AUTH_REQUIRED', updated_at = ?, created_at = ? WHERE operation_id IN (?, ?)",
+            ("acc", now - 7200.0, now - 7200.0, expired_id, retained_id),
+        )
+        db.execute(
+            "UPDATE operations SET account_key = ?, error_code = 'AUTH_REQUIRED', updated_at = ?, created_at = ? WHERE operation_id = ?",
+            ("acc", now - 60.0, now - 60.0, fresh_id),
+        )
+
+    calls, schedule = _schedule_capture()
+    monkeypatch.setattr(background, "current_account_key", lambda: "acc")
+    monkeypatch.setattr(background, "operation_account_matches", lambda record: record.account_key == "acc")
+
+    repaired = background.repair_operation_cleanup(store, lambda _cid: None, schedule)
+    assert repaired == 1
+    assert store.get(expired_id).cleanup_protected is False
+    assert store.get(fresh_id).cleanup_protected is True
+    assert store.get(retained_id).cleanup_protected is True
+    assert calls == []
+
+
 # ---------------------------------------------------------------------------
 # _launch_detached_worker does not mutate process-global os.environ
 # ---------------------------------------------------------------------------
