@@ -73,7 +73,23 @@ async def execute_task_job(request: dict, *, operation_id: str, store: Any, work
     except Exception as error:
         if store.is_worker_owner(operation_id, worker_token) and (record is None or operation_account_matches(record)):
             failure = result_from_exception(error, logger=logger, operation='task_initialize')
-            getattr(sys.modules[__package__], '_task_unknown')(store, operation_id, worker_token, phase='task_initialize_failed', code=failure.error.code.value if failure.error is not None else 'INTERNAL_ERROR')
+            error_code = failure.error.code.value if failure.error is not None else 'INTERNAL_ERROR'
+            has_upstream = bool(record is not None and (record.upstream_chat_id or record.upstream_operation_id))
+            if not has_upstream and error_code in {'AUTH_REQUIRED', 'INVALID_ARGUMENT', 'CAPABILITY_UNAVAILABLE'}:
+                verification = 'auth_required_before_dispatch' if error_code == 'AUTH_REQUIRED' else 'not_dispatched'
+                if store.finish_worker(
+                    operation_id,
+                    worker_token=worker_token,
+                    state='failed',
+                    phase='task_initialize_failed',
+                    verification_status=verification,
+                    error_code=error_code,
+                ):
+                    store.release_cleanup(operation_id)
+            else:
+                getattr(sys.modules[__package__], '_task_unknown')(
+                    store, operation_id, worker_token, phase='task_initialize_failed', code=error_code
+                )
         return
     client = get_gemini_client()
     if not store.is_worker_owner(operation_id, worker_token) or (record is not None and (not operation_account_matches(record))):

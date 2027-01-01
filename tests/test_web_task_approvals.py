@@ -587,9 +587,10 @@ def test_watch_web_task_approvals_recovers_client_on_timeout_and_context_errors(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(approvals.watch_web_task_approvals())
 
-    # Only the second timeout resets the idle shared client. Three metadata
-    # failures move the next scan to an isolated connection, closed on a 429.
-    assert recover_calls == [False]
+    # Scan timeouts intentionally skip destructive global client recovery
+    # (gemini-web-core PR #6); three metadata failures move the next scan to an
+    # isolated connection, closed on a 429.
+    assert recover_calls == []
     assert [i for i, c in enumerate(scan_clients) if c is private] == [5]
     private.init.assert_awaited_once()
     manager.reset_async.assert_awaited_once()

@@ -241,18 +241,23 @@ def test_legacy_unprotected_media_with_pending_queue_cannot_be_deleted(stores, m
     assert not record.cleanup_protected
     cleanup.schedule(record.account_key, _CHAT, 0, "gemini_create_media:partial", retain=False)
 
-    # Legacy rows must survive pruning or the final delete guard loses their evidence.
+    # Within the bounded unverified-media protection window (6h default), the
+    # legacy row still shields its pending cleanup chat from deletion.
+    now[0] += 3600
+    assert store.is_cleanup_protected(_CHAT)
+    manager = RemoteChatCleanupManager(store_path=cleanup.path)
+    client = AsyncMock()
+    assert asyncio.run(manager.cleanup_due_chats(client=client)) == 0
+    assert not client.mock_calls
+    assert cleanup.get(record.account_key, _CHAT)["state"] == "pending"
+
+    # Legacy rows survive retention pruning even after the bounded protection
+    # window elapses, while is_cleanup_protected() releases stale protection.
     now[0] += RETENTION_SECONDS + 1
     store.delete_expired(_OPERATION)
     store.create("another-operation", "test")
     assert store.get(_OPERATION) is not None
-    assert store.is_cleanup_protected(_CHAT)
-    manager = RemoteChatCleanupManager(store_path=cleanup.path)
-    client = AsyncMock()
-
-    assert asyncio.run(manager.cleanup_due_chats(client=client)) == 0
-    assert not client.mock_calls
-    assert cleanup.get(record.account_key, _CHAT)["state"] == "pending"
+    assert not store.is_cleanup_protected(_CHAT)
 
 
 def test_paused_media_requires_explicit_resume_on_original_handle(stores, monkeypatch):
