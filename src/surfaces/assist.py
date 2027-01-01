@@ -6,27 +6,16 @@ shared ChatService/SearchService/UnderstandService/ResearchService instead of
 keeping a second copy of request construction, parsing, or persistence.
 """
 
-import logging  # noqa: E402
-import re  # noqa: E402
-from typing import Any, Literal, Optional  # noqa: E402
+import logging
+from typing import Literal, Optional
 
-from pydantic import Field  # noqa: E402
+from pydantic import Field
 
-from .. import __version__  # noqa: E402
-from ..adapters import (  # noqa: E402
-    MCPServer,
-    TextContent,
-    append_artifact_block,
-    attach_domain_result,
-    domain_error_boundary,
-    domain_failure_text,
-    domain_text,
-)
-from gemini_web_core.client_wrapper import (  # noqa: E402
+from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
-    finalize_remote_chat_cleanup_from_response,
     finalize_remote_chat_cleanup,
+    finalize_remote_chat_cleanup_from_response,
     get_gemini_client,
     init_startup_infrastructure,
     initialize_client,
@@ -37,33 +26,55 @@ from gemini_web_core.client_wrapper import (  # noqa: E402
     send_session_message_stream,
     server_lifespan,
 )
-from gemini_web_core.constants import normalize_model_alias, resolve_model_name  # noqa: E402
-from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState  # noqa: E402
-from ..services.search import response_evidence  # noqa: E402
-from ..services import (  # noqa: E402
+from gemini_web_core.constants import normalize_model_alias, resolve_model_name
+
+from .. import __version__
+from ..adapters import (
+    MCPServer,
+    TextContent,
+    append_artifact_block as append_artifact_block,
+    attach_domain_result,
+    domain_error_boundary,
+    domain_failure_text,
+    domain_text,
+)
+from ..adapters.artifacts import omit_saved_preview as omit_saved_preview
+from ..domain import DomainErrorCode, DomainResult, LongOperationData, OperationState as OperationState
+from ..services import (
     DEFAULT_MAX_RESULTS,
     MAX_UNDERSTAND_INPUTS,
-    ChatOperationData,
+    ChatOperationData as ChatOperationData,
     ChatRequest,
     ChatService,
     ChatServiceDependencies,
-    GroundingState,
+    GroundingState as GroundingState,
     ResearchRequest,
     ResearchService,
     ResearchServiceDependencies,
-    SearchOperationData,
+    SearchOperationData as SearchOperationData,
     SearchRequest,
     SearchService,
     UnderstandImageRequest,
     UnderstandInput,
-    UnderstandOperationData,
+    UnderstandOperationData as UnderstandOperationData,
     UnderstandRequest,
     UnderstandService,
-    observed_backend_from_response,
+    observed_backend_from_response as observed_backend_from_response,
 )
-from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE  # noqa: E402
-from ..adapters.artifacts import omit_saved_preview  # noqa: E402
-from ..tools.utils import parse_response  # noqa: E402
+from ..services.search import response_evidence as response_evidence
+from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
+from ..tools.utils import parse_response as parse_response
+from .assist_rendering import (  # noqa: F401
+    _TRAILING_FOLLOW_UPS as _TRAILING_FOLLOW_UPS,
+    _compose_ask_message as _compose_ask_message,
+    _handle_research_operation_lookup,
+    _invalid_argument as _invalid_argument,
+    _render_ask_response as _render_ask_response,
+    _render_research_start as _render_research_start,
+    _render_search_result as _render_search_result,
+    _render_understand_response as _render_understand_response,
+    _render_understand_result as _render_understand_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,8 +136,12 @@ def _build_chat_service() -> ChatService:
             resolve_model=lambda model: resolve_model_name(model),
             finalize_response_cleanup=lambda response, *, retain_chat, delete_after_seconds, source, expected_account: (
                 finalize_remote_chat_cleanup_from_response(
-                    response, retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
-                    source=source, client=get_gemini_client(), expected_account=expected_account,
+                    response,
+                    retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds,
+                    source=source,
+                    client=get_gemini_client(),
+                    expected_account=expected_account,
                 )
             ),
         )
@@ -155,80 +170,6 @@ def _build_research_service() -> ResearchService:
 _research_service = _build_research_service()
 
 
-def _invalid_argument(message: str) -> DomainResult[None]:
-    return DomainResult.failure(
-        DomainErrorCode.INVALID_ARGUMENT,
-        message,
-        suggested_action="Correct the arguments and retry.",
-        verification_status="input_rejected",
-    )
-
-
-def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
-    """Combine the prompt with optional context for one shared-chat request."""
-    message = prompt
-    stripped_context = (context or "").strip()
-    if stripped_context:
-        message = f"{message}\n\n---\n\nContext:\n{stripped_context}"
-    return message
-
-
-# Gemini appends these interactive suggestion cards after the visible reply.
-_TRAILING_FOLLOW_UPS = re.compile(r'(?:\s*<FollowUp label="[^"]*" query="[^"]*"\s*/>)+\s*$')
-
-
-def _render_ask_response(
-    result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
-    show_session_id: bool = False, compact: bool = False,
-) -> list[TextContent]:
-    if not result.ok:
-        if session_id is None:
-            return domain_text(result, domain_failure_text(result), use_result_data=True)
-        data: dict[str, Any] = {"session_id": session_id}
-        if result.data is not None:
-            data["lifecycle"] = result.data.lifecycle
-        text = domain_failure_text(result)
-        if show_session_id:
-            text += f"\nSession handle: {session_id}"
-        return domain_text(result, text, data=data)
-    assert result.data is not None
-    evidence = response_evidence(result.data.responses, result.data.response,
-                                 stream_text=result.data.stream_text, observed_at=result.meta.observed_at)
-    final_text = getattr(result.data.response, "text", "")
-    display_text = final_text if isinstance(final_text, str) and final_text else result.data.stream_text
-    data = {
-        "requested_model": result.data.requested_model,
-        "effective_model": result.data.effective_model,
-        "observed_backend": observed_backend_from_response(result.data.response),
-        "lifecycle": result.data.lifecycle,
-        "grounding_state": evidence.grounding_state,
-        "sources": evidence.sources,
-        "observed_source_count": evidence.observed_source_count,
-        "observed_at": evidence.observed_at,
-        "model_selection": result.data.model_selection,
-    }
-    if session_id is not None:
-        data["session_id"] = session_id
-    if not compact:
-        data["answer"] = evidence.answer
-    if compact:
-        display_text = _TRAILING_FOLLOW_UPS.sub("", display_text).rstrip()
-        missing_sources = [source.url for source in evidence.sources if source.url not in display_text]
-        if missing_sources:
-            display_text += "\n\nSources:\n" + "\n".join(f"- {url}" for url in missing_sources)
-    content = parse_response(
-        result.data.response, model, text_override=display_text,
-        show_remote_chat_id=not compact or result.data.lifecycle.retain_chat,
-    )
-    if show_session_id:
-        handle = f"Session handle: {session_id}"
-        if compact:
-            content[0] = content[0].model_copy(update={"text": f"{content[0].text}\n\n{handle}".lstrip()})
-        else:
-            content.append(TextContent(type="text", text=handle))
-    return attach_domain_result(content, result, data=data)
-
-
 @mcp.tool(annotations=MUTATES_REMOTE)
 @domain_error_boundary("gemini_ask", logger)
 async def gemini_ask(
@@ -250,15 +191,28 @@ async def gemini_ask(
     flashcards, practice_test, study_guide).
     """
     return await _ask_text(
-        prompt, context=context, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
-        delete_after_seconds=delete_after_seconds, gem_id=gem_id, learning_mode=learning_mode,
+        prompt,
+        context=context,
+        model=model,
+        thinking_level=thinking_level,
+        retain_chat=retain_chat,
+        delete_after_seconds=delete_after_seconds,
+        gem_id=gem_id,
+        learning_mode=learning_mode,
     )
 
 
 async def _ask_text(
-    prompt: str, *, model: str, thinking_level: str, retain_chat: bool,
-    context: str | None = None, delete_after_seconds: int | None = None,
-    gem_id: str | None = None, learning_mode: str | None = None, compact: bool = False,
+    prompt: str,
+    *,
+    model: str,
+    thinking_level: str,
+    retain_chat: bool,
+    context: str | None = None,
+    delete_after_seconds: int | None = None,
+    gem_id: str | None = None,
+    learning_mode: str | None = None,
+    compact: bool = False,
 ) -> list[TextContent]:
     if not prompt.strip():
         return domain_text(
@@ -287,32 +241,6 @@ async def _ask_text(
         )
     )
     return _render_ask_response(result, model, compact=compact)
-
-
-def _render_search_result(data: SearchOperationData) -> list[TextContent]:
-    """Present the grounded-search answer without contradicting structured state."""
-    sections: list[str] = []
-    answer = data.answer.strip()
-    if answer:
-        sections.append(answer)
-    else:
-        sections.append("No answer was returned for this search.")
-    if data.sources:
-        lines = ["Sources:"]
-        for index, source in enumerate(data.sources, 1):
-            title = (source.title or "").strip()
-            role = " [retrieved; support unverified]" if source.role == "retrieved_only" else ""
-            lines.append(f"{index}. {source.url}" + (f" — {title}" if title else "") + role)
-        if data.observed_source_count is not None and data.observed_source_count > len(data.sources):
-            lines.append(f"({data.observed_source_count - len(data.sources)} more sources observed)")
-        sections.append("\n".join(lines))
-    elif data.grounding_state == GroundingState.ANSWER_ONLY:
-        sections.append("No source evidence was observed for this answer.")
-    footer = f"Grounding state: {data.grounding_state.value}"
-    if data.observed_at:
-        footer += f"\nObserved at: {data.observed_at}"
-    sections.append(footer)
-    return [TextContent(type="text", text="\n\n".join(sections))]
 
 
 @mcp.tool(annotations=MUTATES_REMOTE)
@@ -347,35 +275,6 @@ async def gemini_search(
         result,
         use_result_data=True,
     )
-
-
-def _render_understand_result(data: UnderstandOperationData) -> list[TextContent]:
-    """Present the understanding analysis and per-input outcomes together."""
-    sections: list[str] = []
-    analysis = data.analysis.strip()
-    sections.append(analysis or "No analysis was returned for this request.")
-    if data.inputs:
-        lines = ["Inputs:"]
-        for outcome in data.inputs:
-            line = f"- [{outcome.id or '(missing id)'}] {outcome.kind}: {outcome.outcome.value}"
-            if outcome.detail:
-                line += f" ({outcome.detail})"
-            lines.append(line)
-        sections.append("\n".join(lines))
-    return [TextContent(type="text", text="\n\n".join(sections))]
-
-
-def _render_understand_response(
-    result: DomainResult[UnderstandOperationData], *, compact: bool = False,
-) -> list[TextContent]:
-    if not result.ok or result.data is None:
-        return domain_text(result, domain_failure_text(result), use_result_data=True)
-    content = _render_understand_result(result.data)
-    if compact:
-        data = result.to_dict()["data"]
-        data.pop("analysis", None)
-        return attach_domain_result(content, result, data=data)
-    return attach_domain_result(content, result, use_result_data=True)
 
 
 @mcp.tool(annotations=MUTATES_REMOTE)
@@ -427,34 +326,15 @@ async def gemini_understand(
     return _render_understand_response(result)
 
 
-def _render_research_start(data: LongOperationData) -> list[TextContent]:
-    """Present the started research handle without contradicting structured state."""
-    sections: list[str] = [f"Deep Research is {data.state.value}."]
-    if data.title:
-        sections.append(f"Title: {data.title}")
-    if data.operation_id:
-        sections.append(f"Operation handle: {data.operation_id}")
-    if data.upstream_operation_id:
-        sections.append(f"Upstream research ID: {data.upstream_operation_id}")
-    if data.upstream_chat_id:
-        sections.append(f"Upstream chat ID: {data.upstream_chat_id}")
-    if data.state in {OperationState.QUEUED, OperationState.RUNNING}:
-        sections.append("This call returned immediately and did not wait for the final report.")
-    elif data.state is OperationState.ACCEPTED:
-        sections.append("The task was accepted; upstream progress has not yet been verified.")
-    elif data.state is OperationState.PARTIAL:
-        sections.append("No ready research report was observed; completion is not verified.")
-    elif data.state is OperationState.COMPLETED and not data.report_available:
-        sections.append("The upstream run completed, but this start call did not return a report.")
-    return [TextContent(type="text", text="\n".join(sections))]
-
-
 async def _start_research(request: ResearchRequest, *, background: bool) -> DomainResult[LongOperationData]:
     if not request.query.strip():
-        return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "query must not be blank.",
-                                    verification_status="input_rejected")
+        return DomainResult.failure(
+            DomainErrorCode.INVALID_ARGUMENT,
+            "query must not be blank.",
+            verification_status="input_rejected",
+        )
     if background:
-        from ..services.background import submit_research  # noqa: E402
+        from ..services.background import submit_research
 
         return await submit_research(request)
     return await _research_service.start(request)
@@ -485,30 +365,25 @@ async def gemini_research(
     For result, include_text=false omits a preview when the verified file is available.
     """
     if action in {"status", "result"}:
-        result: DomainResult[Any]
-        if not operation_id or not operation_id.strip():
-            result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "operation_id is required.")
-        else:
-            from gemini_web_core.infrastructure.operation_store import OperationStore  # noqa: E402
-            from ..services.operations import OperationService  # noqa: E402
-            service = OperationService(OperationStore(), get_gemini_client, initialize_client,
-                                       finalize_remote_chat_cleanup)
-            result = await (service.get_status(operation_id) if action == "status" else service.get_result(operation_id))
-        omitted = False
-        if action == "result" and not include_text:
-            result, omitted = omit_saved_preview(result)
-        data = result.data
-        text = f"Operation {data.operation_id}: {data.state.value}." if result.ok and data else domain_failure_text(result)
-        if data and data.report:
-            text += f"\n\n{data.report}"
-        elif omitted:
-            text += "\nFull report in verified local artifact."
-        content = domain_text(result, text, use_result_data=True)
-        return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
-    result = await _start_research(ResearchRequest(
-        query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
-        delete_after_seconds=delete_after_seconds, operation_id=operation_id,
-    ), background=background)
+        return await _handle_research_operation_lookup(
+            action=action,
+            operation_id=operation_id,
+            include_text=include_text,
+            client_provider=get_gemini_client,
+            client_initializer=initialize_client,
+            finalize_cleanup=finalize_remote_chat_cleanup,
+        )
+    result = await _start_research(
+        ResearchRequest(
+            query=query,
+            model=model,
+            thinking_level=thinking_level,
+            retain_chat=retain_chat,
+            delete_after_seconds=delete_after_seconds,
+            operation_id=operation_id,
+        ),
+        background=background,
+    )
     if not result.ok or result.data is None:
         return domain_text(result, domain_failure_text(result), use_result_data=True)
     return attach_domain_result(
@@ -516,7 +391,6 @@ async def gemini_research(
         result,
         use_result_data=True,
     )
-
 
 
 from .assist_tools import (  # noqa: E402

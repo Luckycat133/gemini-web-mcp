@@ -1,7 +1,13 @@
 """Chat, history, account, and scheduled tool handlers for skill_server."""
 
 import asyncio
+import logging
 from typing import Any, Awaitable, Callable, Literal, Optional
+
+from gemini_web_core.infrastructure.rpc_contracts import (
+    WEB_FEATURE_PROBES,
+    RawRPCData as _RawRPCData,
+)
 
 from .adapters import attach_domain_result, domain_failure_text, domain_text, exception_text
 from .adapters.mcp_sdk import TextContent
@@ -14,22 +20,30 @@ from .services import (
     CleanupStrategy,
     SessionMessageRequest,
 )
-from .tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READS_PRIVATE_REMOTE
-from .skill_server_helpers import _s, _tool_if
-
-
-import logging
-from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES, RawRPCData as _RawRPCData
 from .skill_server_helpers import (
     _error_text,
     _invalid_argument_result,
-    _truncate_text,
+    _s,
+    _tool_if,
+    _truncate_text as _truncate_text,
 )
+from .skill_server_history import (  # noqa: F401
+    _history_delete_text as _history_delete_text,
+    _history_dispatch as _history_dispatch,
+    _history_export_text as _history_export_text,
+    _history_list_text as _history_list_text,
+    _history_read_text as _history_read_text,
+    _history_search_text as _history_search_text,
+)
+from .skill_server_scheduled import (  # noqa: F401
+    _scheduled_create as _scheduled_create,
+    _scheduled_delete as _scheduled_delete,
+    _scheduled_get as _scheduled_get,
+    _scheduled_list as _scheduled_list,
+)
+from .tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READS_PRIVATE_REMOTE
+
 logger = logging.getLogger(__name__)
-
-
-
-
 
 
 @_tool_if("chat", annotations=MUTATES_REMOTE)
@@ -74,8 +88,11 @@ async def chat(
             if not result.ok or result.data is None:
                 return domain_text(
                     result,
-                    (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-                     if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
+                    (
+                        f"SESSION_NOT_FOUND: Invalid session: {session_id}"
+                        if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND
+                        else domain_failure_text(result)
+                    ),
                 )
         else:
             result = await _s()._chat_service.generate(
@@ -123,140 +140,6 @@ async def chat(
         )
 
 
-async def _history_list_text(client: object, limit: int, offset: int) -> list[TextContent]:
-    chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
-    result = _s()._list_chats_result(chats, limit, offset, max_limit=50)
-    assert result.data is not None
-    page = result.data["items"]
-    if not page:
-        return domain_text(result, "No chats", use_result_data=True)
-    lines = []
-    for i, item in enumerate(page, result.data["offset"] + 1):
-        lines.append(f"{i}. {item['title']} ({item['id']})")
-    if result.data["has_more"]:
-        lines.append(f"next_offset={result.data['next_offset']}")
-    return domain_text(result, "\n".join(lines), use_result_data=True)
-
-
-async def _history_search_text(
-    client: object,
-    query: Optional[str],
-    limit: int,
-    offset: int,
-    scan_turns: bool,
-) -> list[TextContent]:
-    needle = (query or "").strip()
-    if not needle or (scan_turns and not hasattr(client, "read_chat")):
-        result = await _s()._search_chats_result(
-            client,
-            [],
-            needle,
-            limit,
-            offset,
-            scan_turns=scan_turns,
-        )
-        fallback = "query required" if not needle else "read_chat unavailable"
-        return domain_text(result, fallback)
-    chats = client.list_chats() if hasattr(client, "list_chats") else []
-    chats = chats or []
-    result = await _s()._search_chats_result(
-        client,
-        chats,
-        needle,
-        limit,
-        offset,
-        scan_turns=scan_turns,
-        turns_per_chat=min(max(limit, 1), 20),
-        max_chars_per_turn=1000,
-        max_limit=50,
-    )
-    assert result.data is not None
-    lines = []
-    for match in result.data["matches"]:
-        lines.append(f"{match['title']} ({match['id']})")
-        for snippet in match.get("snippets", [])[:3]:
-            if snippet.get("error"):
-                lines.append(f"  read error: {snippet['error']}")
-            else:
-                lines.append(
-                    f"  turn {snippet.get('turn_index')} {snippet.get('role')}: "
-                    f"{_truncate_text(snippet.get('text', ''), 240)}"
-                )
-    if result.data["has_more"]:
-        lines.append(f"next_offset={result.data['next_offset']}")
-    return domain_text(result, "\n".join(lines) if lines else "No matches", use_result_data=True)
-
-
-async def _history_read_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
-    result = await _s()._read_chat_result(client, chat_id or "", limit, 2000, max_limit=50)
-    if not result.ok:
-        if result.error_code == DomainErrorCode.INVALID_ARGUMENT.value:
-            return domain_text(result, "chat_id required")
-        return domain_text(result, "read_chat unavailable")
-    assert result.data is not None
-    if not result.data["turns"]:
-        return domain_text(result, "No turns", use_result_data=True)
-    lines = [f"{turn['role']}: {turn['text']}" for turn in result.data["turns"]]
-    return domain_text(result, "\n\n".join(lines), use_result_data=True)
-
-
-async def _history_export_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
-    async def _load_export_metadata() -> list[object]:
-        if not hasattr(client, "list_chats"):
-            return []
-        return list(client.list_chats() or [])
-
-    result = await _s()._export_chat_result(
-        client,
-        chat_id or "",
-        limit,
-        20000,
-        metadata_loader=_load_export_metadata,
-        max_limit=200,
-    )
-    if not result.ok:
-        fallback = (
-            "chat_id required"
-            if result.error_code == DomainErrorCode.INVALID_ARGUMENT.value
-            else "read_chat unavailable"
-        )
-        return domain_text(result, fallback)
-    assert result.data is not None
-    if not result.meta.details.get("found"):
-        return domain_text(result, f"No chat: {chat_id}", use_result_data=True)
-    return domain_text(
-        result,
-        _s()._format_chat_export_markdown(result.data),
-        use_result_data=True,
-    )
-
-
-async def _history_delete_text(client: object, chat_id: Optional[str]) -> list[TextContent]:
-    result = await _s()._delete_chat_result(client, chat_id or "", reconcile_owned_cleanup=True)
-    if not result.ok:
-        if result.error_code == DomainErrorCode.INVALID_ARGUMENT.value:
-            return domain_text(result, "chat_id required")
-        if result.error_code == DomainErrorCode.CAPABILITY_UNAVAILABLE.value:
-            return domain_text(result, "delete_chat unavailable")
-        if result.data is None:
-            return domain_text(result, domain_failure_text(result))
-        status = result.data["verification"]["status"]
-        if status == "still_present":
-            return domain_text(result, f"Delete not verified: {result.data['chat_id']} is still present", use_result_data=True)
-        return domain_text(
-            result,
-            f"Delete requested: {result.data['chat_id']} (read-back verification failed)",
-            use_result_data=True,
-        )
-    assert result.data is not None
-    if result.data["deleted"] is True:
-        text = f"Deleted and verified absent: {result.data['chat_id']}"
-    else:
-        text = f"Delete requested: {result.data['chat_id']} (not independently verified)"
-    return domain_text(result, text, use_result_data=True)
-
-
 @_tool_if("history", annotations=DESTRUCTIVE_REMOTE)
 async def history(
     action: Literal["list", "search", "read", "export", "delete"],
@@ -294,23 +177,6 @@ async def history(
             result = DomainResult.failure(DomainErrorCode.AUTH_REQUIRED, "Gemini account changed or is unavailable.")
             return domain_text(result, "Gemini account changed or is unavailable.")
         return _error_text(e, "History")
-
-
-async def _history_dispatch(client: object, action: str, chat_id: Optional[str], query: Optional[str],
-                            limit: int, offset: int, scan_turns: bool) -> list[TextContent]:
-        if action == "list":
-            return await _history_list_text(client, limit, offset)
-        if action == "search":
-            return await _history_search_text(client, query, limit, offset, scan_turns)
-        if action == "read":
-            return await _history_read_text(client, chat_id, limit)
-        if action == "export":
-            return await _history_export_text(client, chat_id, limit)
-        if action == "delete":
-            return await _history_delete_text(client, chat_id)
-
-        return [TextContent(type="text", text="Invalid action")]
-
 
 
 async def _account_capabilities() -> list[TextContent]:
@@ -503,7 +369,6 @@ _ACCOUNT_CLIENT_ACTIONS: dict[str, Callable[[Any], Awaitable[list[TextContent]]]
 
 
 @_tool_if("account", annotations=READS_PRIVATE_REMOTE)
-
 async def account(
     action: Literal[
         "status",
@@ -533,89 +398,6 @@ async def account(
         return _error_text(e, "Account")
 
 
-async def _scheduled_list(client: Any) -> list[TextContent]:
-    entries, diagnostic = await _s()._fetch_scheduled_registry(client, 500)
-    lines: list[str] = []
-    for item in entries[:20]:
-        label = f" {item.get('schedule_label')}" if item.get("schedule_label") else ""
-        lines.append(f"{item.get('title') or '(untitled)'} ({item.get('id', '')}){label}".strip())
-    if not lines and diagnostic.get("empty_hint"):
-        lines.append("No scheduled actions")
-        lines.append(f"Diagnostic: {diagnostic['empty_hint']}")
-    return [TextContent(type="text", text="\n".join(lines) or "No scheduled actions")]
-
-
-async def _scheduled_get(client: Any, action_id: str) -> list[TextContent]:
-    clean_id = action_id.strip()
-    if not clean_id:
-        return [TextContent(type="text", text="action_id required")]
-    item, diagnostic = await _s()._fetch_scheduled_task_by_id(client, clean_id, 500)
-    if not item:
-        status = "not_found_or_wrong_account"
-        if diagnostic.get("matched_task") is False:
-            status = "not_readable_by_id"
-        return [TextContent(type="text", text=f"Get: {clean_id} ({status})")]
-    enabled = item.get("enabled")
-    enabled_text = "enabled" if enabled is True else "disabled" if enabled is False else "unknown"
-    state = f" state={item.get('task_state')}" if item.get("task_state") else ""
-    title = item.get("title") or "(untitled)"
-    label = f" {item.get('schedule_label')}" if item.get("schedule_label") else ""
-    return [TextContent(type="text", text=f"Get: {title} ({item.get('id', clean_id)}) [{enabled_text}{state}]{label}")]
-
-
-async def _scheduled_create(
-    client: Any,
-    title: str,
-    instructions: str,
-    hour: int,
-    timezone_name: str,
-) -> list[TextContent]:
-    clean_title = title.strip()
-    clean_instructions = instructions.strip()
-    clean_timezone = timezone_name.strip()
-    if not clean_title:
-        return [TextContent(type="text", text="title required")]
-    if not clean_instructions:
-        return [TextContent(type="text", text="instructions required")]
-    if hour < 0 or hour > 23:
-        return [TextContent(type="text", text="hour must be 0..23")]
-    result = await _s()._create_daily_action_service(
-        client,
-        title=clean_title,
-        instructions=clean_instructions,
-        hour=hour,
-        timezone_name=clean_timezone or "Asia/Shanghai",
-        locale="zh-CN",
-        max_chars=200,
-        fetch_registry=_s()._fetch_scheduled_registry,
-        fetch_by_id=_s()._fetch_scheduled_task_by_id,
-        extract_bodies=_s()._extract_rpc_bodies,
-        parse_create=_s()._parse_scheduled_action_create_body,
-        payload_builder=_s()._scheduled_daily_payload,
-    )
-    created_id = result.get("id", "")
-    visible = bool(result.get("visible_in_registry"))
-    verification_status = result.get("verification_status", "not_attempted")
-    suffix = "" if visible else f" ({verification_status}; verify account context)"
-    return [TextContent(type="text", text=f"Created: {created_id or clean_title}{suffix}")]
-
-
-async def _scheduled_delete(client: Any, action_id: str) -> list[TextContent]:
-    clean_id = action_id.strip()
-    if not clean_id:
-        return [TextContent(type="text", text="action_id required")]
-    result = await _s()._delete_scheduled_action_service(
-        client,
-        action_id=clean_id,
-        max_chars=200,
-        fetch_registry=_s()._fetch_scheduled_registry,
-        fetch_by_id=_s()._fetch_scheduled_task_by_id,
-        extract_bodies=_s()._extract_rpc_bodies,
-    )
-    verification_status = result.get("verification_status", "not_attempted")
-    return [TextContent(type="text", text=f"Delete requested: {clean_id} ({verification_status})")]
-
-
 @_tool_if("scheduled", annotations=DESTRUCTIVE_REMOTE)
 async def scheduled(
     action: Literal["list", "get", "create", "delete"] = "list",
@@ -643,5 +425,3 @@ async def scheduled(
         return [TextContent(type="text", text="Invalid action")]
     except Exception as e:
         return _error_text(e, "Scheduled action")
-
-

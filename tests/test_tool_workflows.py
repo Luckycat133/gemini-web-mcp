@@ -3220,7 +3220,14 @@ def test_remote_chat_cleanup_deletes_expired_chat(monkeypatch):
         monkeypatch.setenv("GEMINI_CHAT_RETENTION_SECONDS", "0")
 
         client_wrapper.schedule_remote_chat_cleanup("c_test_cleanup")
-        await asyncio.sleep(0.01)
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while asyncio.get_running_loop().time() < deadline:
+            if (
+                deleted == ["c_test_cleanup"]
+                and "c_test_cleanup" not in client_wrapper.list_pending_remote_chat_cleanup()
+            ):
+                break
+            await asyncio.sleep(0.005)
 
         assert deleted == ["c_test_cleanup"]
         assert "c_test_cleanup" not in client_wrapper.list_pending_remote_chat_cleanup()

@@ -1,11 +1,9 @@
-"""Tool registration and research/session helpers for gemini_assist_mcp."""
+"""Tool registration for gemini_assist_mcp and lean assist surfaces."""
 
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Annotated, Any, Literal, TypeAlias, cast
-from urllib.parse import urlsplit
 
 from pydantic import Field
 
@@ -13,249 +11,36 @@ from ..adapters import (
     Context,
     MCPServer,
     TextContent,
-    append_artifact_block,
     domain_error_boundary,
     domain_failure_text,
     domain_text,
     make_progress_callback,
     report_tool_progress,
 )
-from gemini_web_core.client_wrapper import (
-    get_gemini_client,
-    initialize_client,
-)
-from ..domain import DomainErrorCode, DomainResult, result_from_exception
 from ..services import (
     MAX_UNDERSTAND_INPUTS,
     ResearchRequest,
-    SessionMessageRequest,
-    StartSessionRequest,
     UnderstandInput,
     UnderstandInputKind,
     UnderstandRequest,
 )
 from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
+from .assist_helpers import (  # noqa: F401
+    _IMAGE_EXTS as _IMAGE_EXTS,
+    _LEAN_MODEL as _LEAN_MODEL,
+    _LEAN_THINKING as _LEAN_THINKING,
+    _a as _a,
+    _ask_notebook as _ask_notebook,
+    _ask_session as _ask_session,
+    _handle_research_report_action as _handle_research_report_action,
+    _normalize_understand_inputs as _normalize_understand_inputs,
+    _reject_ask as _reject_ask,
+)
 
 logger = logging.getLogger(__name__)
 
-def _a() -> Any:
-    import importlib
-    return importlib.import_module("src.surfaces.assist")
-
-
-_LEAN_MODEL = "flash"
-_LEAN_THINKING = "low"
-_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".tif"})
-
-async def _ask_notebook(
-    message: str, *, model: str, thinking_level: str, notebook_ids: list[str],
-    retain_chat: bool, delete_after_seconds: int | None, operation_id: str | None,
-) -> list[TextContent]:
-    from ..services.background import submit_notebook_chat
-
-    result = await submit_notebook_chat({
-        "prompt": message, "model": model, "thinking_level": thinking_level,
-        "notebook_ids": notebook_ids,
-        "retain_chat": retain_chat, "delete_after_seconds": delete_after_seconds,
-    }, operation_id=operation_id)
-    handle = result.data.operation_id if result.ok and result.data else None
-    text = f"Notebook chat accepted. Operation handle: {handle}" if result.ok and handle else domain_failure_text(result)
-    return domain_text(result, text, use_result_data=True)
-
-
-def _reject_ask(message: str) -> list[TextContent]:
-    invalid = _a()._invalid_argument(message)
-    return domain_text(invalid, domain_failure_text(invalid), use_result_data=True)
-
-
-async def _ask_session(
-    message: str, *, session_id: str | None, model: str, thinking_level: str,
-    retain_chat: bool | None, delete_after_seconds: int | None, recover_only: bool,
-    gem_id: str | None = None, learning_mode: str | None = None,
-    files: tuple[str, ...] = (), compact: bool = False,
-) -> list[TextContent]:
-    created = session_id is None
-    if session_id is None:
-        cleaned_gem = gem_id.strip() if gem_id is not None else None
-        opened = await _a()._chat_service.start_session(StartSessionRequest(
-            model=model, thinking_level=thinking_level, learning_mode=learning_mode,
-            gem_id=cleaned_gem, retain_chat=bool(retain_chat),
-            delete_after_seconds=delete_after_seconds, include_gem_argument=bool(cleaned_gem),
-        ))
-        if not opened.ok:
-            return domain_text(opened, domain_failure_text(opened), use_result_data=True)
-        assert opened.data is not None and opened.data.session_id is not None
-        session_id = opened.data.session_id
-    try:
-        result = await _a()._chat_service.send_session_stream(SessionMessageRequest(
-            session_id=session_id, message=message, recover_only=recover_only,
-            files=files,
-            learning_mode=learning_mode if created else None,
-            retain_chat=None if created else retain_chat,
-            delete_after_seconds=None if created else delete_after_seconds,
-            include_temporary=False, cleanup_source="gemini_ask",
-        ))
-    except Exception as error:
-        # The first call already allocated a handle. Preserve it for the
-        # caller even if sending fails after creating the session.
-        result = result_from_exception(error, logger=logger, operation="gemini_ask")
-    display_model = result.data.requested_model if result.data is not None else model
-    rendered: list[TextContent] = _a()._render_ask_response(
-        result, display_model, session_id=session_id, show_session_id=created, compact=compact
-    )
-    return rendered
-
-
-async def _handle_research_report_action(
-    *,
-    operation_id: str,
-    report_action: Literal[
-        "list_actions", "webpage", "infographic", "quiz", "flashcards", "audio_overview", "custom_app",
-    ],
-    output_dir: str,
-) -> list[TextContent]:
-    from ..domain import ArtifactResultData, ArtifactState
-    from ..services import (
-        artifact_exception_result,
-        artifact_from_local_path,
-        artifact_result,
-        artifact_save_failure_result,
-    )
-    from ..services.research_reports import resolve_research_report
-    from ..tools.research import (
-        _create_research_report_artifact,
-        _fetch_deep_research_immersive_report,
-        _research_artifact_kind,
-        _research_report_actions_payload,
-    )
-
-    source, unavailable = await resolve_research_report(
-        chat_id=None,
-        operation_id=operation_id,
-        client_provider=get_gemini_client,
-        client_initializer=initialize_client,
-        fetch_report=_fetch_deep_research_immersive_report,
-    )
-    if source is None:
-        assert unavailable is not None
-        return domain_text(
-            unavailable,
-            domain_failure_text(unavailable)
-            if not unavailable.ok
-            else f"Report unavailable. Use get-operation with operation_id={operation_id}.",
-            use_result_data=True,
-        )
-    if not source.account_matches():
-        return domain_text(
-            DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Report account changed."),
-            "Report account changed.",
-            use_result_data=True,
-        )
-    if report_action == "list_actions":
-        payload = _research_report_actions_payload(source.output, source.chat_id)
-        if source.operation_id:
-            payload.update(operation_id=source.operation_id, report_source="verified_local_artifact")
-        result = DomainResult.success(payload, verification_status="research_artifact_verified")
-        actions = ", ".join(f"`{action['type']}`" for action in payload["actions"])
-        return domain_text(result, f"Local report actions for operation_id={operation_id}: {actions}.",
-                           use_result_data=True)
-    chat_id = source.chat_id
-    try:
-        artifact = _create_research_report_artifact(
-            report_output=source.output,
-            artifact_type=report_action,
-            chat_id=chat_id,
-            output_dir=output_dir,
-        )
-        if source.operation_id:
-            artifact.update(operation_id=source.operation_id, report_source="verified_local_artifact")
-    except OSError as error:
-        data = ArtifactResultData(
-            state=ArtifactState.FAILED,
-            request_model=report_action,
-            effective_backend="MCP local renderer",
-            observed_backend="filesystem",
-            source_chat_id=chat_id,
-            media_type="research_report",
-        )
-        return domain_text(
-            artifact_save_failure_result(error, data, logger=logger, operation="_a().gemini_research"),
-            "Research report artifact creation failed. Check the output directory and retry.",
-            use_result_data=True,
-        )
-    except Exception as error:
-        data = ArtifactResultData(
-            state=ArtifactState.FAILED,
-            request_model=report_action,
-            effective_backend="MCP local renderer",
-            source_chat_id=chat_id,
-            media_type="research_report",
-        )
-        return domain_text(
-            artifact_exception_result(error, data, logger=logger, operation="_a().gemini_research"),
-            "Research report artifact creation failed.",
-            use_result_data=True,
-        )
-    if not source.account_matches():
-        return domain_text(
-            DomainResult.failure(DomainErrorCode.CAPABILITY_UNAVAILABLE, "Report account changed."),
-            "Report account changed.",
-            use_result_data=True,
-        )
-    typed_artifact = artifact_from_local_path(
-        _research_artifact_kind(artifact["path"]),
-        artifact["path"],
-        title=artifact["title"],
-        source_chat_id=chat_id,
-        request_model=report_action,
-        effective_backend="MCP local renderer",
-        observed_backend="filesystem",
-    )
-    data = ArtifactResultData(
-        state=typed_artifact.state,
-        artifacts=(typed_artifact,),
-        request_model=report_action,
-        effective_backend="MCP local renderer",
-        observed_backend="filesystem",
-        source_chat_id=chat_id,
-        media_type="research_report",
-    )
-    save_failures = ("post_write_verification",) if typed_artifact.state == ArtifactState.FAILED else ()
-    artifact_domain_result = artifact_result(data, save_failures=save_failures)
-    text = (f"Saved research {report_action} from operation_id={operation_id}."
-            if artifact_domain_result.ok else domain_failure_text(artifact_domain_result))
-    content = domain_text(artifact_domain_result, text, use_result_data=True)
-    return append_artifact_block(content, data.artifacts, compact=True)
-
-
 _LeanModelType: TypeAlias = Literal["helium", "neon", "carbon", "auto"]
 _LeanThinkingType: TypeAlias = Literal["low", "medium", "high"]
-_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".avif", ".svg"})
-
-
-def _normalize_understand_inputs(items: list[str | UnderstandInput]) -> tuple[UnderstandInput, ...]:
-    normalized: list[UnderstandInput] = []
-    for idx, item in enumerate(items, 1):
-        if isinstance(item, UnderstandInput):
-            normalized.append(item)
-            continue
-        raw = item.strip()
-        input_id = f"input_{idx}"
-        if raw.startswith(("http://", "https://")):
-            suffix = Path(urlsplit(raw).path).suffix.lower()
-            kind = UnderstandInputKind.IMAGE if suffix in _IMAGE_EXTS else UnderstandInputKind.URL
-            normalized.append(UnderstandInput(id=input_id, kind=kind, url=raw))
-        elif raw:
-            suffix = Path(raw).suffix.lower()
-            if suffix in _IMAGE_EXTS:
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.IMAGE, path=raw))
-            elif "/" in raw or "\\" in raw or raw.startswith(("~", ".")) or Path(raw).expanduser().exists():
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.FILE, path=raw))
-            else:
-                normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=raw))
-        else:
-            normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=""))
-    return tuple(normalized)
 
 
 def register_lean_assist_tools(server: MCPServer) -> None:
@@ -327,7 +112,8 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 retain_chat=retain_chat,
                 delete_after_seconds=None,
                 recover_only=False,
-                files=tuple(session_files), compact=True,
+                files=tuple(session_files),
+                compact=True,
             )
             await report_tool_progress(ctx, 1.0, 1.0, "Completed")
             return response
@@ -361,7 +147,10 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             return list(response)
 
         text_response: list[TextContent] = await _a()._ask_text(
-            prompt, model=resolved_model, thinking_level=resolved_thinking, retain_chat=bool(retain_chat),
+            prompt,
+            model=resolved_model,
+            thinking_level=resolved_thinking,
+            retain_chat=bool(retain_chat),
             compact=True,
         )
         await report_tool_progress(ctx, 1.0, 1.0, "Completed")
@@ -404,10 +193,16 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             )
         if output_dir != "generated_media/research_artifacts":
             return _reject_ask("output_dir only applies when report_action is set.")
-        started = await _a()._start_research(ResearchRequest(
-            query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
-            operation_id=operation_id,
-        ), background=True)
+        started = await _a()._start_research(
+            ResearchRequest(
+                query=query,
+                model=model,
+                thinking_level=thinking_level,
+                retain_chat=retain_chat,
+                operation_id=operation_id,
+            ),
+            background=True,
+        )
         data = started.data
         handle = data.operation_id if data is not None else None
         if not started.ok or data is None:
@@ -439,9 +234,13 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
         @server.tool(name="gemini_ask", annotations=MUTATES_REMOTE)
         @domain_error_boundary("gemini_ask", logger)
         async def ask_with_notebooks(
-            prompt: str, context: str | None = None, model: str = "flash", thinking_level: str = "standard",
+            prompt: str,
+            context: str | None = None,
+            model: str = "flash",
+            thinking_level: str = "standard",
             notebook_ids: list[str] | None = None,
-            retain_chat: bool = False, delete_after_seconds: int | None = None,
+            retain_chat: bool = False,
+            delete_after_seconds: int | None = None,
             operation_id: str | None = None,
         ) -> list[TextContent]:
             """Ask Gemini Chat for answers, writing, web research or named app requests.
@@ -454,22 +253,30 @@ def register_assist_tools(server: MCPServer, *, notebook_context: bool = False) 
             """
             if notebook_ids:
                 return await _ask_notebook(
-                    _a()._compose_ask_message(prompt, context), model=model, thinking_level=thinking_level,
-                    notebook_ids=notebook_ids, retain_chat=retain_chat,
-                    delete_after_seconds=delete_after_seconds, operation_id=operation_id,
+                    _a()._compose_ask_message(prompt, context),
+                    model=model,
+                    thinking_level=thinking_level,
+                    notebook_ids=notebook_ids,
+                    retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds,
+                    operation_id=operation_id,
                 )
             if operation_id is not None:
                 invalid = _a()._invalid_argument("operation_id requires notebook_ids for a background chat.")
                 return domain_text(invalid, domain_failure_text(invalid), use_result_data=True)
             rendered: list[TextContent] = await _a().gemini_ask(
-                prompt, context, model, thinking_level,
-                retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
+                prompt,
+                context,
+                model,
+                thinking_level,
+                retain_chat=retain_chat,
+                delete_after_seconds=delete_after_seconds,
             )
             return rendered
+
         handlers = (_a().gemini_search, _a().gemini_understand_image, _a().gemini_understand)
     else:
         handlers = (_a().gemini_ask, _a().gemini_search, _a().gemini_understand_image, _a().gemini_understand)
     for handler in handlers:
         server.tool(annotations=MUTATES_REMOTE)(handler)
     server.tool(annotations=DESTRUCTIVE_REMOTE)(_a().gemini_research)
-

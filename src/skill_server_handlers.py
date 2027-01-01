@@ -1,68 +1,79 @@
 """Tool handlers and response formatting for skill_server."""
 
+from functools import wraps
 import inspect as _inspect
+import logging
 from typing import Any, Literal, Optional
 
-from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
+from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup
+from gemini_web_core.constants import resolve_model_name as resolve_model_name
+
+from .adapters import (
+    append_artifact_block,
+    attach_domain_result as attach_domain_result,
+    domain_failure_text as domain_failure_text,
+    domain_text,
+    exception_text,
+)
 from .adapters.artifacts import omit_saved_preview
 from .adapters.mcp_sdk import TextContent
 from .domain import (
-    DomainErrorCode,
-    DomainResult,
+    DomainErrorCode as DomainErrorCode,
+    DomainResult as DomainResult,
 )
 from .services import (
-    CleanupStrategy,
-    SessionMessageRequest,
-    StartSessionRequest,
+    CleanupStrategy as CleanupStrategy,
+    SessionMessageRequest as SessionMessageRequest,
+    StartSessionRequest as StartSessionRequest,
     response_image_items,
-)
-from .tools.annotations import DESTRUCTIVE_LOCAL, DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READS_PRIVATE_REMOTE
-from functools import wraps
-from .skill_server_helpers import _active_skill_server, _s, _tool_if
-from gemini_web_core.constants import resolve_model_name
-
-
-import logging
-from gemini_web_core.client_wrapper import finalize_remote_chat_cleanup
-from .skill_server_helpers import (
-    _error_text,
-    _invalid_argument_result,
-    _normalize_model,
-    _session_not_found_result,
 )
 from .skill_server_account import (  # noqa: F401
     Awaitable as Awaitable,
     Callable as Callable,
     ChatRequest as ChatRequest,
     WEB_FEATURE_PROBES as WEB_FEATURE_PROBES,
-    _RawRPCData as _RawRPCData,
-    chat as chat,
-    _history_list_text as _history_list_text,
-    _history_search_text as _history_search_text,
-    _history_read_text as _history_read_text,
-    _history_export_text as _history_export_text,
-    _history_delete_text as _history_delete_text,
-    history as history,
-    _history_dispatch as _history_dispatch,
-    _account_capabilities as _account_capabilities,
-    _account_manifest as _account_manifest,
-    _account_models as _account_models,
-    _account_features as _account_features,
-    _account_links as _account_links,
-    _account_usage as _account_usage,
-    _account_library as _account_library,
-    _account_notebooks as _account_notebooks,
-    _account_scheduled as _account_scheduled,
-    _account_modes as _account_modes,
-    _account_status as _account_status,
     _ACCOUNT_AUTH_FREE_ACTIONS as _ACCOUNT_AUTH_FREE_ACTIONS,
     _ACCOUNT_CLIENT_ACTIONS as _ACCOUNT_CLIENT_ACTIONS,
-    account as account,
-    _scheduled_list as _scheduled_list,
-    _scheduled_get as _scheduled_get,
+    _RawRPCData as _RawRPCData,
+    _account_capabilities as _account_capabilities,
+    _account_features as _account_features,
+    _account_library as _account_library,
+    _account_links as _account_links,
+    _account_manifest as _account_manifest,
+    _account_models as _account_models,
+    _account_modes as _account_modes,
+    _account_notebooks as _account_notebooks,
+    _account_scheduled as _account_scheduled,
+    _account_status as _account_status,
+    _account_usage as _account_usage,
+    _history_delete_text as _history_delete_text,
+    _history_dispatch as _history_dispatch,
+    _history_export_text as _history_export_text,
+    _history_list_text as _history_list_text,
+    _history_read_text as _history_read_text,
+    _history_search_text as _history_search_text,
     _scheduled_create as _scheduled_create,
     _scheduled_delete as _scheduled_delete,
+    _scheduled_get as _scheduled_get,
+    _scheduled_list as _scheduled_list,
+    account as account,
+    chat as chat,
+    history as history,
     scheduled as scheduled,
+)
+from .skill_server_admin import (  # noqa: F401
+    cleanup as cleanup,
+    cookie as cookie,
+    doctor as doctor,
+)
+from .skill_server_helpers import (
+    _active_skill_server,
+    _error_text,
+    _invalid_argument_result,
+    _normalize_model as _normalize_model,
+    _s,
+    _session_not_found_result as _session_not_found_result,
+    _tool_if,
 )
 from .skill_server_media import (  # noqa: F401
     Artifact as Artifact,
@@ -77,12 +88,16 @@ from .skill_server_media import (  # noqa: F401
     MusicVocals as MusicVocals,
     SimpleNamespace as SimpleNamespace,
     _MediaSaveOutcome as _MediaSaveOutcome,
+    _skill_input_artifacts as _skill_input_artifacts,
+    _skill_media_result as _skill_media_result,
     _valid_media_filename as _valid_media_filename,
     add_media_cleanup_evidence as add_media_cleanup_evidence,
     artifact_exception_result as artifact_exception_result,
     artifact_from_local_path as artifact_from_local_path,
     artifact_result as artifact_result,
     compose_media_prompt as compose_media_prompt,
+    create as create,
+    edit as edit,
     extract_response_artifacts as extract_response_artifacts,
     image_workflow_options_error as image_workflow_options_error,
     is_response_queued as is_response_queued,
@@ -94,149 +109,16 @@ from .skill_server_media import (  # noqa: F401
     replace as replace,
     response_chat_id as response_chat_id,
     video_options_error as video_options_error,
-    _skill_input_artifacts as _skill_input_artifacts,
-    _skill_media_result as _skill_media_result,
-    create as create,
-    edit as edit,
 )
+from .skill_server_session import (  # noqa: F401
+    _session_create as _session_create,
+    _session_list as _session_list,
+    _session_reset as _session_reset,
+    _session_send as _session_send,
+)
+from .tools.annotations import DESTRUCTIVE_LOCAL, DESTRUCTIVE_REMOTE, MUTATES_REMOTE, READS_PRIVATE_REMOTE
 
 logger = logging.getLogger(__name__)
-
-async def _session_create(
-    model: str,
-    thinking_level: str,
-    learning_mode: Optional[str],
-) -> list[TextContent]:
-    result = await _s()._chat_service.start_session(
-        StartSessionRequest(
-            model=model,
-            thinking_level=thinking_level,
-            learning_mode=learning_mode,
-            include_gem_argument=False,
-        )
-    )
-    if not result.ok or result.data is None:
-        return domain_text(result, domain_failure_text(result))
-    sid = result.data.session_id if result.data is not None else ""
-    normalized_model = result.data.normalized_model if result.data is not None else _normalize_model(model)
-    effective_model = (
-        result.data.effective_model if result.data is not None else resolve_model_name(normalized_model)
-    )
-    return domain_text(
-        result,
-        f"Session created: {sid}",
-        data={
-            "session_id": sid,
-            "model": normalized_model,
-            "resolved_model": effective_model,
-            "lifecycle": (
-                result.data.lifecycle if result.data is not None else None
-            ),
-        },
-    )
-
-
-async def _session_send(
-    session_id: Optional[str],
-    message: Optional[str],
-    thinking_level: str,
-    learning_mode: Optional[str],
-    safe_image_path: Optional[str],
-    model: str,
-) -> list[TextContent]:
-    if not session_id:
-        return domain_text(
-            _session_not_found_result(),
-            f"SESSION_NOT_FOUND: Invalid session: {session_id}",
-        )
-    result = await _s()._chat_service.send_session(
-        SessionMessageRequest(
-            session_id=session_id,
-            message=message or "",
-            files=(safe_image_path,) if safe_image_path else (),
-            learning_mode=learning_mode,
-            thinking_level=thinking_level,
-            prepare_client=True,
-            include_temporary=False,
-            fallback_empty_thinking_level=True,
-            cleanup_strategy=CleanupStrategy.RESPONSE_THEN_SESSION,
-            cleanup_source="skill_session:send",
-        )
-    )
-    if not result.ok or result.data is None:
-        return domain_text(
-            result,
-            (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-             if result.error and result.error.code is DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
-        )
-    return attach_domain_result(
-        _s()._format_response(result.data.response),
-        result,
-        data={
-            "session_id": session_id,
-            "model": result.data.requested_model,
-            "lifecycle": result.data.lifecycle,
-        },
-    )
-
-
-def _session_list() -> list[TextContent]:
-    sessions = _s().list_sessions()
-    items = [f"{i}. {sid} ({data['model']})" for i, (sid, data) in enumerate(sessions.items(), 1)]
-    result = DomainResult.success(
-        {
-            "count": len(sessions),
-            "sessions": [
-                {
-                    "session_id": sid,
-                    "model": data["model"],
-                    "retain_chat": data.get("retain_chat", False),
-                    "lifecycle_state": data.get("lifecycle_state", "active"),
-                }
-                for sid, data in sessions.items()
-            ],
-        }
-    )
-    if not items:
-        return domain_text(result, "No active sessions", use_result_data=True)
-    return domain_text(result, "\n".join(items), use_result_data=True)
-
-
-async def _session_reset(session_id: Optional[str], *, reset_all: bool = False) -> list[TextContent]:
-    if reset_all:
-        reset_result = await _s().reset_client_async()
-        if isinstance(reset_result, DomainResult):
-            return domain_text(
-                reset_result,
-                "All sessions reset",
-                use_result_data=True,
-            )
-        return domain_text(
-            DomainResult.success({"scope": "all"}),
-            "All sessions reset",
-            use_result_data=True,
-        )
-    if not session_id:
-        message = "session_id is required; use action='reset_all'"
-        return domain_text(
-            _invalid_argument_result(message),
-            f"INVALID_ARGUMENT: {message}",
-        )
-    result = await _s().reset_session(session_id)
-    if not result.ok:
-        return domain_text(
-            result,
-            (f"SESSION_NOT_FOUND: Invalid session: {session_id}"
-             if result.error_code == DomainErrorCode.SESSION_NOT_FOUND else domain_failure_text(result)),
-        )
-    return domain_text(
-        result,
-        f"Session deleted: {session_id}",
-        data={
-            "session_id": session_id,
-            "lifecycle": result.meta.details.get("lifecycle"),
-        },
-    )
 
 
 @_tool_if("session", annotations=DESTRUCTIVE_REMOTE)
@@ -259,14 +141,24 @@ async def session(
     try:
         if action in {"operation_status", "operation_result"}:
             if not session_id or not session_id.strip():
-                return domain_text(_invalid_argument_result("session_id must contain an operation handle."),
-                                   "An operation handle is required.")
+                return domain_text(
+                    _invalid_argument_result("session_id must contain an operation handle."),
+                    "An operation handle is required.",
+                )
             from gemini_web_core.infrastructure.operation_store import OperationStore
             from .services.operations import OperationService
-            service = OperationService(OperationStore(), _s().get_gemini_client, _s().initialize_client,
-                                       finalize_remote_chat_cleanup)
-            result = await (service.get_status(session_id) if action == "operation_status"
-                            else service.get_result(session_id))
+
+            service = OperationService(
+                OperationStore(),
+                _s().get_gemini_client,
+                _s().initialize_client,
+                finalize_remote_chat_cleanup,
+            )
+            result = await (
+                service.get_status(session_id)
+                if action == "operation_status"
+                else service.get_result(session_id)
+            )
             if result.data is not None and result.data.operation == "gemini_run_task":
                 from .tools.operations import _present
 
@@ -365,96 +257,6 @@ async def prompts(
         return _error_text(e, "Prompts")
 
 
-# cookie 工具下沉到服务器后台自动化，不在技能服务器暴露
-async def cookie(
-    action: Literal["status", "get", "profiles"],
-    browser: Literal["chrome", "firefox", "edge"] = "chrome",
-    profile: str = "",
-) -> list[TextContent]:
-    """Manage authentication cookies."""
-    try:
-        if action == "status":
-            status = _s().get_cookie_status()
-            return [
-                TextContent(
-                    type="text",
-                    text=f"Cookie: {'OK' if status.get('has_cookie') else 'Missing'}",
-                )
-            ]
-
-        elif action == "profiles":
-            profiles = _s().list_browser_cookie_profiles(browser, validate=True)
-            lines = []
-            for item in profiles:
-                if item.get("error"):
-                    error_code = f" [{item['error_code']}]" if item.get("error_code") else ""
-                    lines.append(f"error: {item['error']}{error_code}")
-                    continue
-                available = "yes" if item.get("account_available") is True else "no"
-                selected = "yes" if item.get("chrome_selected_profile") else "no"
-                lines.append(
-                    f"{item.get('profile', 'unknown')}: "
-                    f"psid={'yes' if item.get('has_psid') else 'no'}, "
-                    f"chrome_selected={selected}, "
-                    f"account_available={available}, "
-                    f"scheduled_registry_count={item.get('scheduled_registry_count', 'unvalidated')}"
-                )
-            return [TextContent(type="text", text="\n".join(lines) or "No profiles")]
-
-        elif action == "get":
-            success = _s().get_cookie_from_browser(browser, profile=profile)
-            suffix = f" {profile}" if profile else ""
-            return [
-                TextContent(
-                    type="text",
-                    text=f"Cookie{suffix}: {'Loaded' if success else 'Failed'}",
-                )
-            ]
-
-        return [TextContent(type="text", text="Invalid action")]
-
-    except Exception as e:
-        return _error_text(e, "Cookie")
-
-
-# doctor 工具下沉到服务器后台自动化，不在技能服务器暴露
-async def doctor(
-    browser: Literal["chrome", "firefox", "edge"] = "chrome",
-    validate_browser: bool = False,
-) -> list[TextContent]:
-    """Run local preflight diagnostics without exposing cookie values."""
-    try:
-        payload = _s()._doctor_payload(browser=browser, validate_browser=validate_browser)
-        return [TextContent(type="text", text=_s()._format_doctor_markdown(payload))]
-    except Exception as e:
-        return _error_text(e, "Doctor")
-
-
-# cleanup 工具下沉到服务器后台自动化，不在技能服务器暴露
-async def cleanup(
-    markers: str = "codex-,Cleanup Verification Marker",
-    target: Literal["all", "chats", "scheduled"] = "all",
-    dry_run: bool = True,
-    max_chats: int = 25,
-    scan_turns: bool = False,
-) -> list[TextContent]:
-    """Find or delete test artifacts by explicit marker. Defaults to dry-run."""
-    try:
-        client = _s().get_gemini_client()
-        await _s().initialize_client()
-        payload = await _s()._cleanup_test_artifacts_payload(
-            client,
-            markers=markers,
-            target=target,
-            dry_run=dry_run,
-            max_chats=max_chats,
-            scan_turns=scan_turns,
-        )
-        return [TextContent(type="text", text=_s()._format_cleanup_markdown(payload))]
-    except Exception as e:
-        return _error_text(e, "Cleanup")
-
-
 def _format_response(
     response: Any,
     media_type: str = "",
@@ -492,7 +294,6 @@ def _format_response(
         parts.append(f"\n\nRemote chat ID: {remote_chat_id}")
 
     return [TextContent(type="text", text="".join(parts))]
-
 
 
 _SKILL_TOOL_SPECS: tuple[tuple[str, Any, Any], ...] = (
