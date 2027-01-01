@@ -91,7 +91,6 @@
 - `gemini_history`
 - `gemini_account_inventory`
 - `gemini_notebooks`
-- `gemini_cleanup_test_artifacts`
 - `gemini_list_chats`
 - `gemini_scan_chat_history_sources`
 - `gemini_search_chats`
@@ -114,6 +113,7 @@
 - `gemini_get_tool_mode_status`
 - `gemini_list_models`
 - `gemini_manage_gems`
+- `gemini_manage_prompts`
 
 `GEMINI_TOOLS=prompts` 单独提供：
 
@@ -642,6 +642,8 @@ Gemini Web 历史对话只读聚合入口。推荐给 `GEMINI_TOOLS=history` 和
 
 ### gemini_cleanup_test_artifacts
 
+此历史工具仅保留在显式进程内兼容适配器，不由 `GEMINI_TOOLS=all` 或只读 profile 注册。默认账号清理使用专属已拥有记录清理工具。
+
 查找并可选删除匹配显式 marker 的测试聊天和测试定时任务。默认 `dry_run=true`，
 先返回将被删除的 ID；只有传入 `dry_run=false` 才执行删除。
 
@@ -837,8 +839,8 @@ JSON 输出包含 `verification_status`、`visible_after_delete`、`readable_by_
 ### gemini_get_tool_manifest
 
 返回面向 agent 的工具清单，包含每个工具的能力说明、隐私等级、是否 destructive、
-是否支持分页、可用分组、当前 `GEMINI_TOOLS` 下是否已启用，以及推荐工作流。
-这个工具是静态只读入口，不访问账号内容。
+是否支持分页、可用分组、实际运行服务器是否注册，以及推荐工作流所需的工具。
+这个工具不访问账号内容。运行服务器返回 `availability_source=registered`；独立诊断返回 `configured`，不冒充实时注册。整个 surface 的工具数与 scope 筛选后的计数分别报告。未知/空组不扩展为维护权限。
 
 **参数：**
 - `scope`: "all" | "core" | "history" | "account" | "notebooks" | "scheduled" | "media" | "files" | "research" | "gems" | "cookie" | "prompts"

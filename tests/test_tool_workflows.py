@@ -163,10 +163,10 @@ def test_intent_profiles_expose_focused_tool_surfaces():
 
         history_names = await tool_names(["history"])
         assert "gemini_history" in history_names
-        # "history" 组随按需层一并注册历史读写与整理类工具（列表/导出/删除等均在其面内）
+        # The documented read-only profile retains granular reads, but cannot inherit deletion.
         assert "gemini_list_chats" in history_names
         assert "gemini_export_chat" in history_names
-        assert "gemini_delete_chat" in history_names
+        assert "gemini_delete_chat" not in history_names
         assert "gemini_create_scheduled_action" not in history_names
         assert "gemini_manage_gems" not in history_names
 
@@ -175,7 +175,7 @@ def test_intent_profiles_expose_focused_tool_surfaces():
         assert "gemini_history" in organize_names
         assert "gemini_notebooks" in organize_names
         assert "gemini_list_notebooks" in organize_names
-        assert "gemini_delete_chat" in organize_names
+        assert "gemini_delete_chat" not in organize_names
         assert "gemini_create_scheduled_action" not in organize_names
 
         account_read_names = await tool_names(["account-read"])
@@ -1091,7 +1091,7 @@ def test_skill_server_uses_v2_file_attachment_contract(monkeypatch, tmp_path):
     monkeypatch.setattr(
         skill_server,
         "_doctor_payload",
-        lambda browser="chrome", validate_browser=False: {
+        lambda browser="chrome", validate_browser=False, **_evidence: {
             "name": "gemini_doctor",
             "overall_status": "ok",
             "safe": True,
@@ -1337,7 +1337,7 @@ def test_skill_server_account_and_history_tools(monkeypatch):
     monkeypatch.setattr(
         skill_server,
         "_doctor_payload",
-        lambda browser, validate_browser: doctor_payload(
+        lambda browser, validate_browser, **_evidence: doctor_payload(
             browser=browser,
             validate_browser=validate_browser,
             cookie_status_provider=lambda: {"available": True, "has_cookie": False},
@@ -1993,18 +1993,21 @@ def test_tool_manifest_and_annotations_expose_agent_safety_metadata():
         history_entry = next(item for item in payload["tools"] if item["name"] == "gemini_history")
         assert history_entry["read_only"] is True
         assert history_entry["availability"] == [
-            "history", "history-organize", "manage", "all", "gemini-mcp-account", "account-full",
+            "history", "history-read", "history-organize", "admin", "all", "manage:history-read",
+            "gemini-mcp-account", "account-full",
         ]
         delete_entry = next(item for item in payload["tools"] if item["name"] == "gemini_delete_chat")
         assert delete_entry["destructive"] is True
-        assert delete_entry["availability"] == ["admin", "manage", "all", "gemini-mcp-account", "account-full"]
+        assert delete_entry["availability"] == ["admin", "all", "gemini-mcp-account", "account-full"]
         cleanup_entry = next(item for item in payload["tools"] if item["name"] == "gemini_cleanup_test_artifacts")
         assert cleanup_entry["destructive"] is True
-        assert cleanup_entry["availability"] == ["admin", "manage", "all"]
+        assert cleanup_entry["availability"] == ["manage-adapter"]
         scan_entry = next(item for item in payload["tools"] if item["name"] == "gemini_scan_chat_history_sources")
         assert scan_entry["read_only"] is True
         assert scan_entry["pagination"] is True
-        assert scan_entry["availability"] == ["manage", "all"]
+        assert scan_entry["availability"] == [
+            "history", "history-read", "history-organize", "admin", "all", "manage:history-read",
+        ]
         export_entry = next(item for item in payload["tools"] if item["name"] == "gemini_export_chat")
         assert export_entry["privacy"] == "reads_private_chat_text"
         assert any(item["name"] == "chat_history_find_and_export" for item in payload["workflows"])
@@ -2042,18 +2045,21 @@ def test_tool_manifest_marks_currently_enabled_tools(monkeypatch):
     monkeypatch.delenv("GEMINI_TOOLS", raising=False)
     default_payload = manage_tools._tool_manifest_payload("all")
     default_tools = {item["name"]: item for item in default_payload["tools"]}
-    assert default_payload["current_tool_groups"] == ["core"]
-    assert default_tools["gemini_chat"]["current_enabled"] is True
-    assert default_tools["gemini_doctor"]["current_enabled"] is True
-    assert default_tools["gemini_get_cookie_status"]["current_enabled"] is True
-    assert default_tools["gemini_get_tool_manifest"]["current_enabled"] is True
+    assert default_payload["current_tool_groups"] == ["function"]
+    assert default_payload["current_enabled_count"] == 8
+    assert default_tools["ask-gemini"]["current_enabled"] is True
+    assert default_tools["gemini_chat"]["current_enabled"] is False
+    assert default_tools["gemini_doctor"]["current_enabled"] is False
+    assert default_tools["gemini_get_cookie_status"]["current_enabled"] is False
+    assert default_tools["gemini_get_tool_manifest"]["current_enabled"] is False
     assert default_tools["gemini_manage_prompts"]["current_enabled"] is False
 
     monkeypatch.setenv("GEMINI_TOOLS", "all")
     all_payload = manage_tools._tool_manifest_payload("all")
     all_tools = {item["name"]: item for item in all_payload["tools"]}
     assert all_tools["gemini_get_tool_manifest"]["current_enabled"] is True
-    assert all_tools["gemini_manage_prompts"]["current_enabled"] is False
+    assert all_tools["gemini_manage_prompts"]["current_enabled"] is True
+    assert all_tools["gemini_cleanup_test_artifacts"]["current_enabled"] is False
     assert all_payload["current_enabled_count"] == 48
     assert all_tools["gemini_get_operation_status"]["current_enabled"] is True
     assert all_tools["gemini_get_operation_result"]["current_enabled"] is True
@@ -2069,8 +2075,8 @@ def test_tool_manifest_marks_currently_enabled_tools(monkeypatch):
     history_payload = manage_tools._tool_manifest_payload("all")
     history_tools = {item["name"]: item for item in history_payload["tools"]}
     assert history_tools["gemini_history"]["current_enabled"] is True
-    assert history_tools["gemini_list_chats"]["current_enabled"] is False
-    assert history_tools["gemini_export_chat"]["current_enabled"] is False
+    assert history_tools["gemini_list_chats"]["current_enabled"] is True
+    assert history_tools["gemini_export_chat"]["current_enabled"] is True
     assert history_tools["gemini_delete_chat"]["current_enabled"] is False
     assert history_tools["gemini_create_scheduled_action"]["current_enabled"] is False
 
@@ -2079,8 +2085,8 @@ def test_tool_manifest_marks_currently_enabled_tools(monkeypatch):
     organize_tools = {item["name"]: item for item in organize_payload["tools"]}
     assert organize_tools["gemini_history"]["current_enabled"] is True
     assert organize_tools["gemini_notebooks"]["current_enabled"] is True
-    assert organize_tools["gemini_list_chats"]["current_enabled"] is False
-    assert organize_tools["gemini_list_notebooks"]["current_enabled"] is False
+    assert organize_tools["gemini_list_chats"]["current_enabled"] is True
+    assert organize_tools["gemini_list_notebooks"]["current_enabled"] is True
     assert organize_tools["gemini_move_chat_to_notebook"]["current_enabled"] is True
     assert organize_tools["gemini_delete_chat"]["current_enabled"] is False
 
@@ -2088,7 +2094,7 @@ def test_tool_manifest_marks_currently_enabled_tools(monkeypatch):
     account_payload = manage_tools._tool_manifest_payload("all")
     account_tools = {item["name"]: item for item in account_payload["tools"]}
     assert account_tools["gemini_account_inventory"]["current_enabled"] is True
-    assert account_tools["gemini_list_public_links"]["current_enabled"] is False
+    assert account_tools["gemini_list_public_links"]["current_enabled"] is True
     assert account_tools["gemini_list_scheduled_actions"]["current_enabled"] is False
     assert account_tools["gemini_move_chat_to_notebook"]["current_enabled"] is False
     assert account_tools["gemini_delete_scheduled_action"]["current_enabled"] is False

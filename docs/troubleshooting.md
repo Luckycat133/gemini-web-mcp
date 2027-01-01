@@ -14,7 +14,7 @@ gemini_doctor
 
 `gemini_doctor` 会一次性检查：工具面加载情况、Cookie 状态、Chrome profile 对齐、媒体生成依赖（Pillow 等）。先看它的输出，再决定往下查哪一段。
 
-> `gemini_doctor` 始终可用，不需要 `GEMINI_TOOLS=all`，也不需要写权限。
+> 显式兼容主入口均注册 `gemini_doctor`；默认八工具功能面不注册该工具，可使用 `gemini-web-cli doctor` 获取本地诊断。
 
 ---
 
@@ -99,7 +99,7 @@ mcp dev src/server.py
 
 ### 症状：`GEMINI_TOOLS` 没生效
 
-- `GEMINI_TOOLS=core` 是默认（高价值 AI 工具 + 始终可用的 manifest/cookie helpers）
+- 未设置时为八工具功能面；`GEMINI_TOOLS=core python -m src.server` 显式启用旧内容工具与 manifest/cookie helpers
 - `GEMINI_TOOLS=all` 才有 history / account / Gems 等管理面
 - 值是逗号分隔的 group 名，拼写要和源码里的 profile 一致
 

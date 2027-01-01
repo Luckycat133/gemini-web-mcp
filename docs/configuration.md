@@ -63,14 +63,17 @@
 | `function-full` | 原先 17 个功能工具 | 按需兼容独立媒体、理解、会话和报告派生工具 | 高 |
 | `account-full` | 原先 17 个账号工具 | 按需使用定时计划、Task 写操作、浏览器、Skill、偏好和清理 | 高 |
 | `model` / `chat` | 仅对话和会话工具 | 只调用 Gemini 模型 | 低 |
-| `history` | `gemini_history` 聚合 list/scan/search/read/export + manifest | 只整理或导出对话历史 | 低 |
+| `history` / `history-read` | `gemini_history` + 颗粒只读 list/scan/search/read/export + manifest | 只整理或导出对话历史 | 低 |
 | `history-organize` | `gemini_history` + `gemini_notebooks` + Notebook move | 将选定对话整理进 Gemini 原生 Notebook | 中 |
-| `account-read` | `gemini_account_inventory` 聚合账号只读盘点 | 账号 Web surface 审计 | 低 |
+| `account-read` | `gemini_account_inventory` + 颗粒账号只读盘点 | 账号 Web surface 审计 | 低 |
+| `scheduled-read` | scheduled list/get | 只读定时操作 | 低 |
 | `scheduled-admin` | scheduled list/get/create/delete | 明确授权后管理定时操作 | 中 |
 | `core` | 对话 + 媒体 + 文件/URL + Deep Research | 通用内容工作流 | 中 |
-| `manage` | 聚合入口 + 历史、账号、scheduled、Gems 颗粒工具 | 兼容旧配置；普通 agent 不建议默认使用 | 高 |
+| `admin` | 历史、账号、scheduled、Notebook、Gems、prompts | 明确选择的维护工具面；非普通默认 | 高 |
 | `prompts` | 本地提示词库存取 | 可选附加能力 | 低 |
-| `all` | `core` + `manage` | 完整维护/验证工具面 | 高 |
+| `all` | `core` + `admin` | 完整兼容维护/验证工具面（含 prompts） | 高 |
+
+逗号分隔的兼容组仅合并各自的工具；空项、未知组（包括旧的裸 `manage`）不会退化到 `all`。实际服务器清单报告已注册的工具名，独立诊断仅报告配置估计。
 
 ### 配置示例
 
@@ -89,6 +92,9 @@ GEMINI_TOOLS=core
 
 # 账号只读盘点
 GEMINI_TOOLS=account-read
+
+# 只读定时操作
+GEMINI_TOOLS=scheduled-read
 
 # 明确授权后管理定时操作
 GEMINI_TOOLS=scheduled-admin

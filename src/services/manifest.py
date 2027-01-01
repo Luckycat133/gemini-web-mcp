@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import copy
 import os
+from collections.abc import Collection
 from typing import Any, Literal
 
 from gemini_web_core.infrastructure.rpc_contracts import WEB_FEATURE_PROBES
 from ..surfaces.catalogs import ACCOUNT_FULL_TOOLS, ACCOUNT_TOOLS, FUNCTION_FULL_TOOLS, FUNCTION_TOOLS
 from ..tools.manifest_data import TOOL_MANIFEST, WEB_UI_CAPABILITIES
+from ..surfaces.profiles import (
+    ACCOUNT_READ_TOOLS, AVAILABILITY_PROFILES, GEM_TOOLS, HISTORY_READ_TOOLS,
+    HISTORY_WRITE_TOOLS, LEGACY_INFRASTRUCTURE_TOOLS, LEGACY_PROFILES,
+    NOTEBOOK_READ_TOOLS, NOTEBOOK_WRITE_TOOLS, OPERATION_TOOLS,
+    SCHEDULED_READ_TOOLS, SCHEDULED_WRITE_TOOLS, ToolProfile, entrypoint_profile,
+)
 
 
 ManifestScope = Literal[
@@ -27,91 +34,27 @@ ManifestScope = Literal[
     "prompts",
 ]
 
-TOOL_GROUP_MODULES = {
-    "core": {"core", "media", "files", "research"},
-    "basic": {"core"},
-    "model": {"core"},
-    "chat": {"core"},
-    "invoke": {"core"},
-    "media": {"media"},
-    "image": {"media"},
-    "advanced": {"prompts", "research"},
-    "manage": {"history", "account", "gems"},
-    "history": {"history"},
-    "history-read": {"history"},
-    "history-organize": {"history", "account"},
-    "account-read": {"account"},
-    "scheduled-read": {"account"},
-    "scheduled-admin": {"account"},
-    "gems": {"gems"},
-    "admin": {"history", "account", "gems"},
-    "file": {"files"},
-    "files": {"files"},
-    "research": {"research"},
-    "prompts": {"prompts"},
-    "all": {"core", "media", "files", "research", "history", "account", "gems"},
-}
-
-COOKIE_TOOL_NAMES = {
-    "gemini_doctor",
-    "gemini_get_cookie_status",
-    "gemini_list_browser_cookie_profiles",
-    "gemini_get_cookie_from_browser",
-    "gemini_reset",
-}
 MANIFEST_TOOL_NAMES = {"gemini_get_tool_manifest"}
 HISTORY_FACADE_TOOL_NAMES = {"gemini_history"}
 NOTEBOOKS_FACADE_TOOL_NAMES = {"gemini_notebooks"}
 ACCOUNT_INVENTORY_TOOL_NAMES = {"gemini_account_inventory"}
-CHAT_TOOL_NAMES = {
-    "gemini_chat",
-    "gemini_chat_stream",
-    "gemini_start_chat",
-    "gemini_send_message",
-    "gemini_send_message_stream",
-    "gemini_list_sessions",
-    "gemini_reset_session",
-}
-OPERATION_TOOL_NAMES = {"gemini_get_operation_status", "gemini_get_operation_result"}
+HISTORY_READ_TOOL_NAMES = set(HISTORY_READ_TOOLS) - HISTORY_FACADE_TOOL_NAMES
+HISTORY_WRITE_TOOL_NAMES = set(HISTORY_WRITE_TOOLS) | {"gemini_cleanup_test_artifacts"}
+NOTEBOOKS_READ_TOOL_NAMES = set(NOTEBOOK_READ_TOOLS) - NOTEBOOKS_FACADE_TOOL_NAMES
+NOTEBOOKS_WRITE_TOOL_NAMES = set(NOTEBOOK_WRITE_TOOLS)
+ACCOUNT_READ_TOOL_NAMES = (set(ACCOUNT_READ_TOOLS) - ACCOUNT_INVENTORY_TOOL_NAMES) | NOTEBOOKS_READ_TOOL_NAMES
+SCHEDULED_READ_TOOL_NAMES = set(SCHEDULED_READ_TOOLS)
+SCHEDULED_WRITE_TOOL_NAMES = set(SCHEDULED_WRITE_TOOLS)
+GEMS_TOOL_NAMES = set(GEM_TOOLS)
+OPERATION_TOOL_NAMES = set(OPERATION_TOOLS)
 BUSINESS_PROFILES = {
     "gemini-web-mcp": FUNCTION_TOOLS,
     "gemini-mcp-function": FUNCTION_TOOLS,
+    "function": FUNCTION_TOOLS,
     "gemini-mcp-account": ACCOUNT_TOOLS,
     "function-full": FUNCTION_FULL_TOOLS,
     "account-full": ACCOUNT_FULL_TOOLS,
 }
-BUSINESS_ONLY_TOOL_NAMES = {
-    "ask-gemini", "generate-image", "generate-video", "generate-music",
-    "run-research", "run-task", "get-operation", "check-quota",
-    "gemini_ask", "gemini_understand", "gemini_understand_image", "gemini_research",
-    "gemini_generate_image", "gemini_edit_image", "gemini_generate_video",
-    "gemini_run_task", "gemini_manage_chat", "gemini_tasks", "gemini_task_browser",
-    "gemini_preferences", "gemini_skills", "gemini_manage_notebook", "gemini_cleanup",
-}
-HISTORY_READ_TOOL_NAMES = {
-    "gemini_list_chats",
-    "gemini_scan_chat_history_sources",
-    "gemini_search_chats",
-    "gemini_read_chat",
-    "gemini_export_chat",
-}
-HISTORY_WRITE_TOOL_NAMES = {"gemini_cleanup_test_artifacts", "gemini_delete_chat"}
-NOTEBOOKS_READ_TOOL_NAMES = {"gemini_list_notebooks", "gemini_list_notebook_chats"}
-NOTEBOOKS_WRITE_TOOL_NAMES = {"gemini_move_chat_to_notebook"}
-ACCOUNT_READ_TOOL_NAMES = {
-    "gemini_inspect_account",
-    "gemini_probe_web_features",
-    "gemini_get_web_capabilities",
-    "gemini_list_public_links",
-    "gemini_get_usage_limits",
-    "gemini_list_library_capabilities",
-    "gemini_get_tool_mode_status",
-    "gemini_list_models",
-    *NOTEBOOKS_READ_TOOL_NAMES,
-}
-SCHEDULED_READ_TOOL_NAMES = {"gemini_list_scheduled_actions", "gemini_get_scheduled_action"}
-SCHEDULED_WRITE_TOOL_NAMES = {"gemini_create_scheduled_action", "gemini_delete_scheduled_action"}
-GEMS_TOOL_NAMES = {"gemini_manage_gems"}
 MANAGE_TOOL_LAYER_NAMES = {
     "history-read": HISTORY_FACADE_TOOL_NAMES,
     "history-write": HISTORY_WRITE_TOOL_NAMES,
@@ -168,7 +111,7 @@ TOOL_PROFILE_GUIDE = [
     {
         "name": "history",
         "gemini_tools": "history",
-        "purpose": "Read, search, and export Gemini chat history through the gemini_history facade without delete, scheduled actions, or Gems.",
+        "purpose": "Read, search, and export Gemini chat history with the facade and existing granular reads, without delete or other remote mutations.",
         "writes_remote": False,
     },
     {
@@ -180,7 +123,13 @@ TOOL_PROFILE_GUIDE = [
     {
         "name": "account-read",
         "gemini_tools": "account-read",
-        "purpose": "Read account inventory through the gemini_account_inventory facade.",
+        "purpose": "Read account inventory through the facade and existing granular inventory tools.",
+        "writes_remote": False,
+    },
+    {
+        "name": "scheduled-read",
+        "gemini_tools": "scheduled-read",
+        "purpose": "Read scheduled actions with list/get only.",
         "writes_remote": False,
     },
     {
@@ -198,14 +147,15 @@ TOOL_PROFILE_GUIDE = [
     {
         "name": "all",
         "gemini_tools": "all",
-        "purpose": "Full maintenance and verification surface; not recommended as a default for general agents.",
+        "purpose": "Broad legacy content and explicit maintenance tools; not a default for ordinary agents.",
         "writes_remote": True,
     },
 ]
 
-MANIFEST_WORKFLOWS = [
+MANIFEST_WORKFLOWS: list[dict[str, Any]] = [
     {
         "name": "safe_account_audit",
+        "required_tool_sets": [["gemini_get_tool_manifest", "gemini_get_web_capabilities", "gemini_inspect_account", "gemini_probe_web_features"]],
         "steps": [
             "gemini_get_tool_manifest",
             "gemini_get_web_capabilities",
@@ -216,6 +166,7 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "chat_history_find_and_export",
+        "required_tool_sets": [["gemini_history"]],
         "steps": [
             "gemini_history(action='scan') when completeness matters",
             "gemini_history(action='list'|'search')",
@@ -225,6 +176,7 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "current_pro_generation",
+        "required_tool_sets": [["gemini_list_models", "gemini_chat"]],
         "steps": [
             "gemini_list_models",
             "gemini_chat with model=pro and thinking_level=extended",
@@ -234,6 +186,7 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "web_surface_inventory",
+        "required_tool_sets": [["gemini_account_inventory"]],
         "steps": [
             "gemini_account_inventory(surface='capabilities')",
             "gemini_account_inventory(surface='links'|'usage'|'library'|'notebooks'|'scheduled'|'modes'|'models')",
@@ -242,6 +195,7 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "chat_history_to_native_notebooks",
+        "required_tool_sets": [["gemini_history", "gemini_notebooks", "gemini_manage_chat"], ["gemini_history", "gemini_notebooks", "gemini_move_chat_to_notebook"]],
         "steps": [
             "gemini_history(action='scan'|'list')",
             "gemini_notebooks(action='list', source='gemini')",
@@ -252,6 +206,7 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "scheduled_action_create_and_cleanup",
+        "required_tool_sets": [["gemini_doctor", "gemini_create_scheduled_action", "gemini_get_scheduled_action", "gemini_list_scheduled_actions", "gemini_delete_scheduled_action"]],
         "steps": [
             "gemini_doctor",
             "gemini_create_scheduled_action",
@@ -263,153 +218,73 @@ MANIFEST_WORKFLOWS = [
     },
     {
         "name": "operational_preflight",
+        "required_tool_sets": [["gemini_doctor", "gemini_get_tool_manifest", "gemini_list_browser_cookie_profiles"]],
         "steps": ["gemini_doctor", "gemini_get_tool_manifest", "gemini_list_browser_cookie_profiles"],
         "notes": "Read-only local/profile diagnostics before live account workflows; use validate_browser=true only when account validation is needed.",
     },
     {
         "name": "test_artifact_cleanup",
+        "required_tool_sets": [["gemini_cleanup_test_artifacts"]],
         "steps": [
             "gemini_cleanup_test_artifacts with dry_run=true",
             "review matched IDs",
             "gemini_cleanup_test_artifacts with dry_run=false",
         ],
-        "notes": "Deletes only chats and scheduled actions matching explicit test markers; scan_turns=true reads private chat text and should be used narrowly.",
+        "notes": "Explicit compatibility-adapter registration only (not a GEMINI_TOOLS profile). Deletes only items matching explicit test markers; scan_turns=true reads private chat text and should be used narrowly.",
     },
 ]
 
 
 def resolve_manage_tool_names(layers: list[str] | set[str] | tuple[str, ...] | None = None) -> set[str]:
-    configured = {str(layer).strip() for layer in (layers or ["all"]) if str(layer).strip()}
-    if not configured:
-        configured = {"all"}
+    """Maintain the explicit in-process adapter; do not expand empty input to all."""
+    configured = {str(layer).strip() for layer in (["all"] if layers is None else layers) if str(layer).strip()}
     enabled = set(MANIFEST_TOOL_NAMES)
     for layer in configured:
-        enabled.update(MANAGE_TOOL_LAYER_NAMES.get(layer, {layer}))
+        enabled.update(MANAGE_TOOL_LAYER_NAMES.get(layer, {layer} if layer in ALL_MANAGE_TOOL_NAMES else set()))
     return enabled
 
 
 def _configured_tool_groups() -> list[str]:
-    configured = [item.strip() for item in os.environ.get("GEMINI_TOOLS", "core").split(",") if item.strip()]
-    return configured or ["core"]
-
-
-def _configured_manage_layers(configured: list[str]) -> set[str]:
-    layers: set[str] = set()
-    profile_layers = {
-        "manage": {"all"},
-        "all": {"all"},
-        "admin": {"all"},
-        "history": {"history-read"},
-        "history-read": {"history-read"},
-        "history-organize": {"history-read", "notebooks-read", "notebooks-write"},
-        "account-read": {"account-read"},
-        "scheduled-read": {"scheduled-read"},
-        "scheduled-admin": {"scheduled-read", "scheduled-write"},
-        "gems": {"gems"},
-    }
-    for group in configured:
-        if group.startswith("manage:"):
-            layers.add(group.split(":", 1)[1])
-        else:
-            layers.update(profile_layers.get(group, set()))
-    return layers
-
-
-def _enabled_manifest_tool_names(configured: list[str], enabled_groups: set[str]) -> set[str]:
-    if configured in (["function"], ["functions"]):
-        return set(FUNCTION_TOOLS)
-    if len(configured) == 1 and configured[0] in {"function-full", "account-full"}:
-        return set(BUSINESS_PROFILES[configured[0]])
-
-    enabled_tools = set(MANIFEST_TOOL_NAMES) | set(COOKIE_TOOL_NAMES)
-    if enabled_groups & {"media", "research"}:
-        enabled_tools.update(OPERATION_TOOL_NAMES)
-    manage_layers = _configured_manage_layers(configured)
-    if manage_layers:
-        enabled_tools.update(resolve_manage_tool_names(manage_layers))
-    for item in TOOL_MANIFEST:
-        if item["name"] in BUSINESS_ONLY_TOOL_NAMES:
-            continue
-        group = item["group"]
-        if group == "prompts":
-            if "prompts" in enabled_groups:
-                enabled_tools.add(item["name"])
-            continue
-        if group in {"history", "account", "gems", "cookie"}:
-            continue
-        if item["name"] in CHAT_TOOL_NAMES:
-            if any(name in {"model", "chat", "invoke", "basic"} for name in configured):
-                enabled_tools.add(item["name"])
-            elif group in enabled_groups:
-                enabled_tools.add(item["name"])
-            continue
-        if group in enabled_groups:
-            enabled_tools.add(item["name"])
-    return enabled_tools
+    return list(entrypoint_profile(os.environ.get("GEMINI_TOOLS")).configured_groups)
 
 
 def _legacy_tool_availability(tool: dict[str, Any]) -> list[str]:
-    if tool["name"] == "gemini_get_tool_manifest":
-        return ["always"]
     name = tool["name"]
-    group = tool["group"]
-    if name in OPERATION_TOOL_NAMES:
-        return ["media", "image", "research", "core", "all"]
-    if name in CHAT_TOOL_NAMES:
-        return ["model", "chat", "core", "all"]
-    if group in {"media", "files", "research"}:
-        return ["core", "all"]
-    if name in HISTORY_FACADE_TOOL_NAMES:
-        return ["history", "history-organize", "manage", "all"]
-    if name in NOTEBOOKS_FACADE_TOOL_NAMES:
-        return ["history-organize", "account-read", "manage", "all"]
-    if name in ACCOUNT_INVENTORY_TOOL_NAMES:
-        return ["account-read", "manage", "all"]
-    if name in HISTORY_READ_TOOL_NAMES:
-        return ["manage", "all"]
-    if name in HISTORY_WRITE_TOOL_NAMES:
-        return ["admin", "manage", "all"]
-    if name in NOTEBOOKS_READ_TOOL_NAMES:
-        return ["manage", "all"]
-    if name in NOTEBOOKS_WRITE_TOOL_NAMES:
-        return ["history-organize", "admin", "manage", "all"]
-    if name in SCHEDULED_READ_TOOL_NAMES:
-        return ["scheduled-read", "scheduled-admin", "manage", "all"]
-    if name in SCHEDULED_WRITE_TOOL_NAMES:
-        return ["scheduled-admin", "admin", "manage", "all"]
-    if name in ACCOUNT_READ_TOOL_NAMES:
-        return ["manage", "all"]
-    if name in GEMS_TOOL_NAMES:
-        return ["admin", "manage", "all"]
-    if group == "cookie":
-        return ["always"]
-    if group == "prompts":
-        return ["prompts"]
-    return []
+    if name in LEGACY_INFRASTRUCTURE_TOOLS:
+        return ["legacy"]
+    profiles = [profile for profile in AVAILABILITY_PROFILES if name in LEGACY_PROFILES[profile]]
+    if not profiles and name in ALL_MANAGE_TOOL_NAMES:
+        # This is a registration helper, not a supported GEMINI_TOOLS value.
+        profiles.append("manage-adapter")
+    return profiles
 
 
 def _tool_availability(tool: dict[str, Any]) -> list[str]:
-    name = tool["name"]
-    dedicated = [profile for profile, names in BUSINESS_PROFILES.items() if name in names]
-    return dedicated if name in BUSINESS_ONLY_TOOL_NAMES else _legacy_tool_availability(tool) + dedicated
+    return _legacy_tool_availability(tool) + [profile for profile, names in BUSINESS_PROFILES.items() if tool["name"] in names]
 
 
-def _current_enabled_manifest_groups() -> tuple[list[str], set[str]]:
-    configured = _configured_tool_groups()
-    enabled = {"cookie"}
-    for group in configured:
-        enabled.update(TOOL_GROUP_MODULES.get(group, {group}))
-    enabled.add("manifest")
-    return configured, enabled
+def _current_enabled_manifest_groups(
+    profile: ToolProfile | None = None, *, observed_names: Collection[str] | None = None,
+) -> tuple[list[str], set[str]]:
+    selected = profile if profile is not None else entrypoint_profile(os.environ.get("GEMINI_TOOLS"))
+    names = selected.tool_names if observed_names is None else set(observed_names)
+    groups = {str(item["group"]) for item in TOOL_MANIFEST if item["name"] in names}
+    if names & MANIFEST_TOOL_NAMES:
+        groups.add("manifest")
+    return list(selected.configured_groups), groups
 
 
-def tool_manifest_payload(scope: ManifestScope = "all") -> dict[str, Any]:
-    current_tool_groups, enabled_groups = _current_enabled_manifest_groups()
+def tool_manifest_payload(
+    scope: ManifestScope = "all", *, profile: ToolProfile | None = None,
+    observed_names: Collection[str] | None = None,
+) -> dict[str, Any]:
+    selected = profile if profile is not None else entrypoint_profile(os.environ.get("GEMINI_TOOLS"))
+    enabled_tool_names = set(selected.tool_names if observed_names is None else observed_names)
     filter_scope = "core" if scope == "chat" else scope
-    enabled_tool_names = _enabled_manifest_tool_names(current_tool_groups, enabled_groups)
+    notebooks = NOTEBOOK_READ_TOOLS | NOTEBOOK_WRITE_TOOLS | {"gemini_manage_notebook"}
     tools = [
         {
-            **item,
+            **copy.deepcopy(item),
             "availability": _tool_availability(item),
             "current_enabled": item["name"] in enabled_tool_names,
         }
@@ -417,28 +292,40 @@ def tool_manifest_payload(scope: ManifestScope = "all") -> dict[str, Any]:
         if filter_scope == "all"
         or item["group"] == filter_scope
         or (filter_scope == "media" and item["name"] in OPERATION_TOOL_NAMES)
-        or (filter_scope == "core" and item["group"] == "core")
-        or (filter_scope == "notebooks" and item["name"] in NOTEBOOKS_READ_TOOL_NAMES | NOTEBOOKS_WRITE_TOOL_NAMES)
+        or (filter_scope == "notebooks" and item["name"] in notebooks)
         or (filter_scope == "scheduled" and item["name"] in SCHEDULED_READ_TOOL_NAMES | SCHEDULED_WRITE_TOOL_NAMES)
     ]
     groups: dict[str, int] = {}
     for tool in tools:
         groups[tool["group"]] = groups.get(tool["group"], 0) + 1
+    workflows: list[dict[str, Any]] = []
+    if filter_scope in {"all", "core", "history", "account", "notebooks", "scheduled"}:
+        for workflow in MANIFEST_WORKFLOWS:
+            projected = copy.deepcopy(workflow)
+            projected["current_enabled"] = any(set(required) <= enabled_tool_names for required in workflow["required_tool_sets"])
+            workflows.append(projected)
+    known_names = {item["name"] for item in TOOL_MANIFEST}
     return {
         "server": "gemini_web_mcp",
         "observed_web_ui": WEB_UI_CAPABILITIES["observed_at"],
         "scope": scope,
+        "surface": selected.surface,
+        "availability_source": "registered" if observed_names is not None else "configured",
+        "configured_selection_matches_registration": None if observed_names is None else enabled_tool_names == selected.tool_names,
         "total_count": len(tools),
-        "current_tool_groups": current_tool_groups,
+        "current_tool_groups": list(selected.configured_groups),
+        "unknown_tool_groups": list(selected.unknown_groups),
         "current_enabled_count": sum(1 for item in tools if item["current_enabled"]),
+        "current_surface_tool_count": len(enabled_tool_names),
+        "current_surface_tools": sorted(enabled_tool_names),
+        "unlisted_enabled_tools": sorted(enabled_tool_names - known_names),
         "groups": groups,
-        "profiles": TOOL_PROFILE_GUIDE,
+        "profiles": copy.deepcopy(TOOL_PROFILE_GUIDE),
         "tools": tools,
-        "workflows": MANIFEST_WORKFLOWS
-        if filter_scope in {"all", "core", "history", "account", "notebooks", "scheduled"}
-        else [],
+        "workflows": workflows,
         "safety_notes": [
             "Annotations and manifest metadata are planning hints, not a permission system.",
+            "Availability labels describe canonical profiles; legacy means infrastructure tools on explicitly selected legacy surfaces, not the default function surface. manage-adapter is an explicit in-process compatibility registration, not a GEMINI_TOOLS value. The gemini-mcp-function/account labels identify historical dedicated surfaces; the current installed entrypoints are gemini-web-mcp and gemini-web-cli.",
             "Tools marked privacy=reads_private_chat_text return private Gemini chat content.",
             "Tools marked destructive=true can delete or overwrite remote or local user data.",
             "Probe tools intentionally omit raw response bodies.",
@@ -455,11 +342,20 @@ def format_tool_manifest_markdown(payload: dict[str, Any]) -> str:
             f"Observed Web UI: {payload['observed_web_ui']}"
         ),
         f"Current GEMINI_TOOLS: {', '.join(payload['current_tool_groups'])}",
+        f"Surface: {payload['surface']} · tool count: {payload['current_surface_tool_count']} ({payload['availability_source']})",
         "",
         "### Groups",
     ]
     for group, count in sorted(payload["groups"].items()):
         lines.append(f"- {group}: {count}")
+    if payload.get("unknown_tool_groups"):
+        lines.append(f"Unrecognized groups (not expanded): {', '.join(payload['unknown_tool_groups'])}")
+    if payload["surface"] == "legacy" and not payload["current_tool_groups"]:
+        lines.append("No legacy business group selected; not expanded to a maintenance profile.")
+    if payload.get("configured_selection_matches_registration") is False:
+        lines.append("Actual registration differs from the configured selection; use the observed tools.")
+    if payload.get("unlisted_enabled_tools"):
+        lines.append(f"Current surface tools outside this catalog: {', '.join(payload['unlisted_enabled_tools'])}")
     if payload.get("profiles"):
         lines.extend(["", "### Recommended Profiles"])
         for profile in payload["profiles"]:
@@ -481,7 +377,9 @@ def format_tool_manifest_markdown(payload: dict[str, Any]) -> str:
     if payload["workflows"]:
         lines.extend(["", "### Recommended Workflows"])
         for workflow in payload["workflows"]:
-            lines.append(f"- {workflow['name']}: {' -> '.join(workflow['steps'])}")
+            lines.append(
+                f"- {workflow['name']} (current_enabled={workflow['current_enabled']}): {' -> '.join(workflow['steps'])}"
+            )
             lines.append(f"  {workflow['notes']}")
     lines.extend(["", "### Safety Notes"])
     lines.extend(f"- {note}" for note in payload["safety_notes"])

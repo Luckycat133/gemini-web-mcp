@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import jsonschema
 import pytest
@@ -20,6 +21,17 @@ from scripts.snapshot_mcp_v2_contract import build_snapshot
 from src.adapters.mcp_sdk import ImageContent, MCPServer, TextContent
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mcp_v2_tool_contract.json"
+
+
+@pytest.fixture(autouse=True)
+def _offline_protocol_fixture(monkeypatch):
+    """Schema/transport tests never exercise the real lifecycle maintenance daemon."""
+    from gemini_web_core import client_wrapper
+
+    monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "false")
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_maintenance_hooks", [])
+    monkeypatch.setattr(client_wrapper, "_shutdown_hooks", [])
 
 
 class _BusinessOutput(BaseModel):
@@ -149,7 +161,7 @@ def test_tool_list_and_schema_golden_matches_v2_baseline():
 def test_high_level_clients_list_and_validate_primary_structured_output(monkeypatch, mode):
     srv = _reload_server_full()
     payload = {"scope": "core", "groups": {"model": 1}, "tools": []}
-    monkeypatch.setattr(srv, "_tool_manifest_payload", lambda _scope: payload)
+    monkeypatch.setattr(srv, "_tool_manifest_payload", lambda _scope, **_evidence: payload)
 
     async def run():
         async with Client(srv.mcp, mode=mode, cache=None) as client:

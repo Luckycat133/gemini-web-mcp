@@ -48,7 +48,7 @@ def test_get_tool_manifest_markdown_default(monkeypatch):
     _reload_server()
     captured = {}
 
-    def fake_payload(scope):
+    def fake_payload(scope, **_evidence):
         captured["scope"] = scope
         return {"tools": [{"name": "gemini_chat"}]}
 
@@ -68,7 +68,7 @@ def test_get_tool_manifest_json_format(monkeypatch):
     """response_format=json → json.dumps(payload)（line 98-99 json 分支）。"""
     _reload_server()
     payload = {"tools": [{"name": "gemini_chat"}]}
-    monkeypatch.setattr(server, "_tool_manifest_payload", lambda scope: payload)
+    monkeypatch.setattr(server, "_tool_manifest_payload", lambda scope, **_evidence: payload)
 
     result = asyncio.run(_call_tool("gemini_get_tool_manifest", scope="all", response_format="json"))
     assert len(result) == 1
@@ -79,7 +79,7 @@ def test_get_tool_manifest_passes_scope(monkeypatch):
     """scope 参数透传到 _tool_manifest_payload。"""
     _reload_server()
     captured = {}
-    monkeypatch.setattr(server, "_tool_manifest_payload", lambda scope: captured.setdefault("scope", scope))
+    monkeypatch.setattr(server, "_tool_manifest_payload", lambda scope, **_evidence: captured.setdefault("scope", scope))
     monkeypatch.setattr(server, "_format_tool_manifest_markdown", lambda payload: "")
 
     asyncio.run(_call_tool("gemini_get_tool_manifest", scope="chat"))
@@ -117,7 +117,7 @@ def test_gemini_doctor_markdown_default(monkeypatch):
     _reload_server()
     captured = {}
 
-    def fake_payload(browser, validate_browser):
+    def fake_payload(browser, validate_browser, **_evidence):
         captured["browser"] = browser
         captured["validate_browser"] = validate_browser
         return {"overall_status": "ok"}
@@ -136,7 +136,7 @@ def test_gemini_doctor_json_format(monkeypatch):
     """response_format=json → json.dumps(payload)（line 118-119 json 分支）。"""
     _reload_server()
     payload = {"overall_status": "warn", "checks": []}
-    monkeypatch.setattr(server, "_doctor_payload", lambda browser, validate_browser: payload)
+    monkeypatch.setattr(server, "_doctor_payload", lambda browser, validate_browser, **_evidence: payload)
 
     result = asyncio.run(_call_tool("gemini_doctor", browser="firefox", validate_browser=True, response_format="json"))
     assert len(result) == 1
@@ -149,7 +149,7 @@ def test_gemini_doctor_passes_browser_and_validate(monkeypatch):
     captured = {}
     monkeypatch.setattr(
         server, "_doctor_payload",
-        lambda browser, validate_browser: captured.update(browser=browser, validate_browser=validate_browser) or {},
+        lambda browser, validate_browser, **_evidence: captured.update(browser=browser, validate_browser=validate_browser) or {},
     )
     monkeypatch.setattr(server, "_format_doctor_markdown", lambda payload: "")
 

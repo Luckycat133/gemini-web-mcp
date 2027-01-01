@@ -10,12 +10,15 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.smoke_profiles import _safe_environment  # noqa: E402
 
 
 def _digest(value: object) -> str:
@@ -43,27 +46,17 @@ async def _snapshot_module(module_name: str) -> list[dict[str, Any]]:
     return snapshot
 
 
-def _safe_environment(profile: str) -> dict[str, str]:
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_SKILL_MODE"):
-        environment.pop(name, None)
-    environment["GEMINI_AUTO_REFRESH"] = "false"
-    environment["GEMINI_BROWSER_AUTO_LOAD"] = "false"
-    environment["GEMINI_TOOLS"] = profile
-    return environment
-
-
 def _probe(module_name: str, profile: str) -> list[dict[str, Any]]:
-    completed = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--module", module_name],
-        cwd=PROJECT_ROOT,
-        env=_safe_environment(profile),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
+    with tempfile.TemporaryDirectory(prefix="gemini-schema-smoke-") as directory:
+        completed = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--module", module_name],
+            cwd=directory,
+            env=_safe_environment(profile, Path(directory)),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
     payload = json.loads(completed.stdout)
     if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
         raise TypeError(f"Invalid MCP contract snapshot returned by {module_name}")

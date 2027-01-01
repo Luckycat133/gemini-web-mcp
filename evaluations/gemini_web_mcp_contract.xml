@@ -128,7 +128,7 @@
     <answer>verification.status=verified_absent and data.deleted=true</answer>
   </qa_pair>
   <qa_pair>
-    <question>In an explicitly selected legacy history profile, which workflow can dry-run and review marked test chat or scheduled-action cleanup? Answer with the workflow name.</question>
+    <question>In the explicitly registered historical management adapter, which workflow can dry-run and review marked test chat or scheduled-action cleanup? Answer with the workflow name.</question>
     <answer>test_artifact_cleanup</answer>
   </qa_pair>
   <qa_pair>

@@ -270,14 +270,15 @@ GEMINI_TOOLS=account-full python -m src.server
 | `function-full` | 原先 17 个功能工具和参数 | 已有专用媒体、理解、会话或报告派生调用 | 高 |
 | `account-full` | 原先 17 个账号工具和参数 | Task 写操作、定时计划、浏览器、原生 Skills、偏好或清理 | 高 |
 | `model` / `chat` | 仅对话和会话工具 | 只想调用 Gemini 模型的 AI agent | 低 |
-| `history` | `gemini_history` 聚合 list/scan/search/read/export + manifest | 只整理或导出对话历史，不暴露删除/账号写操作 | 低 |
+| `history` / `history-read` | `gemini_history` + 颗粒只读 list/scan/search/read/export + manifest | 只整理或导出对话历史，不暴露删除/账号写操作 | 低 |
 | `history-organize` | `gemini_history` + `gemini_notebooks` + Notebook move | 把选定对话整理进 Gemini 原生 Notebook | 中 |
-| `account-read` | `gemini_account_inventory` 聚合账号只读盘点 | 账号能力和 Web surface 审计 | 低 |
+| `account-read` | `gemini_account_inventory` + 颗粒账号只读盘点 | 账号能力和 Web surface 审计 | 低 |
+| `scheduled-read` | scheduled list/get | 只读定时操作 | 低 |
 | `scheduled-admin` | scheduled list/get/create/delete | 明确授权后管理定时操作 | 中 |
 | `core` | 对话 + 媒体 + 文件/URL + Deep Research | 通用内容工作流 | 中 |
-| `manage` | 聚合入口 + 历史、账号、scheduled、Gems 颗粒工具 | 兼容旧配置；普通 agent 不建议默认使用 | 高 |
+| `admin` | 历史、账号、scheduled、Notebook、Gems、prompts | 明确选择的维护工具面；非普通默认 | 高 |
 | `prompts` | 本地提示词库存取 | 可选附加能力 | 低 |
-| `all` | `core` + `manage` | 完整维护/验证工具面 | 高 |
+| `all` | `core` + `admin` | 完整兼容维护/验证工具面（含 prompts） | 高 |
 
 日常 MCP 使用统一连接 `gemini-web-mcp`，账号/历史/Notebook/清理管理使用 `gemini-web-cli`；上表中的工具组仅供 `GEMINI_TOOLS=... python -m src.server` 显式兼容或维护验证使用。
 
@@ -305,6 +306,8 @@ GEMINI_TOOLS=account-full python -m src.server
 - `gemini_deep_research`
 - `gemini_list_research_report_actions`
 - `gemini_create_from_research_report`
+- `gemini_get_operation_status`
+- `gemini_get_operation_result`
 - `gemini_get_tool_manifest`
 - `gemini_doctor`
 - `gemini_get_cookie_status`
@@ -319,7 +322,6 @@ GEMINI_TOOLS=account-full python -m src.server
 - `gemini_history`
 - `gemini_account_inventory`
 - `gemini_notebooks`
-- `gemini_cleanup_test_artifacts`
 - `gemini_list_chats`
 - `gemini_scan_chat_history_sources`
 - `gemini_search_chats`
@@ -342,13 +344,15 @@ GEMINI_TOOLS=account-full python -m src.server
 - `gemini_get_tool_mode_status`
 - `gemini_list_models`
 - `gemini_manage_gems`
+- `gemini_manage_prompts`
 
 更窄的常用配置：
 
 - `GEMINI_TOOLS=model`: 只调用模型，不暴露媒体、文件、历史或账号工具
-- `GEMINI_TOOLS=history`: 暴露 `gemini_history`，只读整理历史，不暴露删除、scheduled 写操作或 Gems
-- `GEMINI_TOOLS=history-organize`: 在 `history` 基础上增加 `gemini_notebooks` 和 move 到 native Notebook
+- `GEMINI_TOOLS=history`: 暴露 `gemini_history` 和既有颗粒只读工具，只读整理历史，不暴露删除、scheduled 写操作或 Gems
+- `GEMINI_TOOLS=history-organize`: 增加 Notebook 只读工具及显式 move；仍不暴露聊天删除
 - `GEMINI_TOOLS=account-read`: 暴露 `gemini_account_inventory`，只读盘点账号 Web surface
+- `GEMINI_TOOLS=scheduled-read`: 仅暴露定时操作 list/get
 - `GEMINI_TOOLS=scheduled-admin`: 只暴露定时操作 list/get/create/delete
 
 `GEMINI_TOOLS=prompts` 会额外提供：
@@ -402,7 +406,7 @@ Gemini Web `学习辅导` 输入模式。
 - `gemini_read_chat`: 读取指定历史对话内容
 - `gemini_export_chat`: 将单个历史对话导出为 Markdown 或 JSON
 - `gemini_delete_chat`: 请求删除指定历史对话；只有完整刷新 recent/pinned 历史元数据并确认 ID 不可见时才报告 `verified_absent`，无新鲜回读能力时明确标为未验证
-- `gemini_cleanup_test_artifacts`: dry-run 或删除匹配显式 marker 的测试聊天/定时任务；`scan_turns=true` 时才读取正文。Gemini 自动标题可能不保留 prompt marker，因此测试时还应记录返回的远端 ID
+- `gemini_cleanup_test_artifacts`（仅显式进程内兼容适配器，不是 `all` profile 工具）: dry-run 或删除匹配显式 marker 的测试聊天/定时任务；`scan_turns=true` 时才读取正文。Gemini 自动标题可能不保留 prompt marker，因此测试时还应记录返回的远端 ID
 - `gemini_probe_web_features`: 探测 Library、公开链接、用量、个性化、记忆导入等新版 Web 入口的只读 RPC 可达性
 - `gemini_list_public_links`: 列出“你的公开链接”页面返回的公开链接
 - `gemini_get_usage_limits`: 读取用量限额页面的限额/模型状态结构

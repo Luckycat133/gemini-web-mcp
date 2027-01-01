@@ -29,6 +29,7 @@ from .services.manifest import (
     tool_manifest_payload as _tool_manifest_payload,
 )
 from .tools import groups_enable_manage, register_tools
+from .surfaces.profiles import entrypoint_profile, legacy_profile
 from .tools.annotations import READ_ONLY_LOCAL
 
 ResponseFormat = Literal["markdown", "json"]
@@ -61,7 +62,7 @@ mcp = MCPServer(
 - account-read: 账号 Web surface 只读盘点
 - scheduled-admin: 明确授权后管理定时操作
 - core: 通用内容工作流，包含聊天、媒体、文件/URL、Deep Research
-- manage/all: 完整维护/验证工具面，不建议普通 agent 默认使用
+- all: 完整维护/验证工具面，不建议普通 agent 默认使用
 - prompts: 本地提示词库存取
 
 Cookie 辅助工具始终可用，不依赖额外工具组。
@@ -84,6 +85,7 @@ Cookie 辅助工具始终可用，不依赖额外工具组。
 # 选择性注册工具组 — 默认只加载底座（chat/media/file/research）
 # 若 GEMINI_TOOLS 指定了任何按需工具组，则切换为 full 模式
 _register_mode = "full" if groups_enable_manage(TOOL_GROUPS) else "default"
+_LEGACY_PROFILE = legacy_profile(TOOL_GROUPS, mode=_register_mode)
 register_tools(mcp, TOOL_GROUPS, mode=_register_mode)
 
 
@@ -96,7 +98,8 @@ async def gemini_get_tool_manifest(
     response_format: ResponseFormat = "markdown",
 ) -> list[TextContent]:
     """返回面向 agent 的 Gemini MCP 工具清单。"""
-    payload = _tool_manifest_payload(scope)
+    payload = _tool_manifest_payload(scope, profile=_LEGACY_PROFILE,
+                                     observed_names={tool.name for tool in await mcp.list_tools()})
     if response_format == "json":
         return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=2))]
     return [TextContent(type="text", text=_format_tool_manifest_markdown(payload))]
@@ -124,7 +127,8 @@ async def gemini_doctor(
     response_format: ResponseFormat = "markdown",
 ) -> list[TextContent]:
     """运行安全预检，不输出 Cookie 原值。"""
-    payload = _doctor_payload(browser=browser, validate_browser=validate_browser)
+    payload = _doctor_payload(browser=browser, validate_browser=validate_browser, profile=_LEGACY_PROFILE,
+                              observed_names={tool.name for tool in await mcp.list_tools()})
     if response_format == "json":
         return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=2))]
     return [TextContent(type="text", text=_format_doctor_markdown(payload))]
@@ -219,8 +223,8 @@ async def gemini_get_cookie_from_browser(browser: str = "chrome", profile: str =
 
 def main():
     """Start the selected business surface or an explicit legacy profile."""
-    profile = os.environ.get("GEMINI_TOOLS", "function").strip()
-    if profile in {"", "function", "functions", "function-full"}:
+    profile = entrypoint_profile(os.environ.get("GEMINI_TOOLS")).surface
+    if profile in {"function", "function-full"}:
         from .surfaces.function import main as function_main
 
         function_main(full=profile == "function-full")
@@ -238,7 +242,7 @@ def main():
 
     # 运行健康预检，异常时仅记录日志，不阻塞启动
     try:
-        _doctor_payload(browser="chrome", validate_browser=False)
+        _doctor_payload(browser="chrome", validate_browser=False, profile=_LEGACY_PROFILE)
         logger.info("✅ 基础设施自动化就绪")
     except Exception as exc:  # noqa: BLE001
         logger.warning("⚠️ 基础设施自动化部分失败: %s", exc)

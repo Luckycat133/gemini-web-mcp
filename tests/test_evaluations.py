@@ -76,8 +76,8 @@ def test_gemini_web_mcp_contract_answers_match_static_manifest():
     assert account_tools["gemini_tasks"]["profile_annotations"]["gemini-mcp-account"] == {
         "read_only": True, "destructive": False,
     }
-    assert tools["generate-image"]["availability"] == ["gemini-web-mcp", "gemini-mcp-function"]
-    assert tools["ask-gemini"]["availability"] == ["gemini-web-mcp", "gemini-mcp-function"]
+    assert tools["generate-image"]["availability"] == ["gemini-web-mcp", "gemini-mcp-function", "function"]
+    assert tools["ask-gemini"]["availability"] == ["gemini-web-mcp", "gemini-mcp-function", "function"]
     assert tools["gemini_generate_image"]["availability"] == ["function-full"]
     assert tools["gemini_understand"]["availability"] == ["function-full"]
     assert tools["gemini_get_operation_status"]["read_only"] is True
@@ -85,7 +85,7 @@ def test_gemini_web_mcp_contract_answers_match_static_manifest():
 
     assert "gemini_get_tool_manifest" in tools
     assert pairs["gemini_get_tool_manifest"]
-    assert tools["gemini_doctor"]["availability"] == ["always"]
+    assert tools["gemini_doctor"]["availability"] == ["legacy"]
     assert tools["gemini_doctor"]["read_only"] is True
     assert pairs["gemini_doctor"]
 
@@ -138,7 +138,7 @@ def test_gemini_web_mcp_contract_answers_match_static_manifest():
     assert account_tools["gemini_move_chat_to_notebook"]["privacy"] == "moves_private_chat_metadata"
     assert pairs["gemini_move_chat_to_notebook"]
 
-    assert tools["gemini_manage_prompts"]["availability"] == ["prompts"]
+    assert tools["gemini_manage_prompts"]["availability"] == ["advanced", "prompts", "admin", "all"]
     assert pairs["prompts"]
 
     assert "scheduled_action_create_and_cleanup" in workflow_names

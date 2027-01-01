@@ -139,6 +139,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_canary_evidence_lifecycle.py",
         "tests/test_package_integrity.py",
         "tests/test_function_surface.py",
+        "tests/test_tool_profile_consistency.py",
         "tests/test_account_surface.py",
         "tests/test_protocol_smoke.py",
         "tests/test_onboarding.py",
@@ -173,11 +174,20 @@ def test_representative_profile_snapshots_are_explicit_and_exhaustive() -> None:
         "history",
         "history-organize",
         "account-read",
+        "scheduled-read",
         "scheduled-admin",
+        "manage:notebooks-read",
+        "manage:",
         "all",
     }
     assert all(PRIMARY_PROFILE_TOOLS.values())
     assert len(PRIMARY_PROFILE_TOOLS["all"]) == 48
+    assert "gemini_delete_chat" not in PRIMARY_PROFILE_TOOLS["history"]
+    assert "gemini_delete_chat" not in PRIMARY_PROFILE_TOOLS["history-organize"]
+    assert "gemini_create_scheduled_action" not in PRIMARY_PROFILE_TOOLS["scheduled-read"]
+    assert "gemini_delete_scheduled_action" not in PRIMARY_PROFILE_TOOLS["scheduled-read"]
+    assert "gemini_move_chat_to_notebook" not in PRIMARY_PROFILE_TOOLS["manage:notebooks-read"]
+    assert "gemini_manage_prompts" in PRIMARY_PROFILE_TOOLS["all"]
     assert {"gemini_get_operation_status", "gemini_get_operation_result"} <= PRIMARY_PROFILE_TOOLS["all"]
     assert COMPACT_TOOLS == {
         "chat",

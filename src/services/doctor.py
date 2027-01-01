@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Collection
 from typing import Any, Callable, Literal
 
 from gemini_web_core.client_wrapper import get_cookie_status, list_browser_cookie_profiles
 from .manifest import _current_enabled_manifest_groups, tool_manifest_payload
+from ..surfaces.profiles import ToolProfile, entrypoint_profile
 from .browser_profiles import normalize_browser_profiles, profile_candidates, recommendation_issue, selection_label
 
 
@@ -40,23 +42,43 @@ CookieStatusProvider = Callable[[], dict[str, Any]]
 ProfileProvider = Callable[..., list[dict[str, Any]]]
 
 
-def _static_checks() -> list[dict[str, Any]]:
-    current_tool_groups, enabled_groups = _current_enabled_manifest_groups()
-    manifest = tool_manifest_payload("all")
+def _static_checks(
+    profile: ToolProfile | None = None, observed_names: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    selected = profile if profile is not None else entrypoint_profile(os.environ.get("GEMINI_TOOLS"))
+    current_tool_groups, enabled_groups = _current_enabled_manifest_groups(selected, observed_names=observed_names)
+    manifest = tool_manifest_payload("all", profile=selected, observed_names=observed_names)
     python_check = doctor_check(
         "python_runtime",
         "ok",
         f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         executable=sys.executable,
     )
+    observed = manifest["availability_source"] == "registered"
+    issues = []
+    if manifest["unknown_tool_groups"] or (selected.surface == "legacy" and not selected.configured_groups):
+        issues.append("unknown or empty legacy group selection was not expanded")
+    if manifest["configured_selection_matches_registration"] is False:
+        issues.append("actual registration differs from the configured selection")
+    evidence = "registered" if observed else "configured (not a running-server observation)"
+    message = (f"{manifest['current_enabled_count']} of {manifest['total_count']} manifest tools are enabled; "
+               f"{manifest['current_surface_tool_count']} {evidence} surface tools")
+    if issues:
+        message += "; " + "; ".join(issues)
     surface_check = doctor_check(
         "tool_surface",
-        "ok",
-        f"{manifest['current_enabled_count']} of {manifest['total_count']} manifest tools are enabled",
+        "warn" if issues else "ok",
+        message,
         current_tool_groups=current_tool_groups,
         enabled_groups=sorted(enabled_groups),
         total_count=manifest["total_count"],
         current_enabled_count=manifest["current_enabled_count"],
+        current_surface_tool_count=manifest["current_surface_tool_count"],
+        surface=manifest["surface"],
+        availability_source=manifest["availability_source"],
+        unknown_tool_groups=manifest["unknown_tool_groups"],
+        unlisted_enabled_tools=manifest["unlisted_enabled_tools"],
+        configured_selection_matches_registration=manifest["configured_selection_matches_registration"],
     )
     return [python_check, surface_check]
 
@@ -228,9 +250,11 @@ def doctor_payload(
     *,
     cookie_status_provider: CookieStatusProvider = get_cookie_status,
     profile_provider: ProfileProvider = list_browser_cookie_profiles,
+    profile: ToolProfile | None = None,
+    observed_names: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Build a safe preflight report without exposing cookie values."""
-    checks = _static_checks()
+    checks = _static_checks(profile, observed_names)
 
     cookie_status = cookie_status_provider()
     has_cookie = bool(cookie_status.get("has_cookie"))

@@ -67,6 +67,7 @@ from gemini_web_core.services.history import (
     format_chat_export_markdown,
     paginate_items,
 )
+from ..surfaces.profiles import ToolProfile
 from ..services.manifest import (
     format_tool_manifest_markdown as format_registered_tool_manifest,
     format_web_capabilities_markdown as format_registered_web_capabilities,
@@ -1183,7 +1184,9 @@ def _register_manifest_tools(mcp: MCPServer, enabled_tool_names: set[str], tool_
 
         这是静态只读清单，不访问账号内容。
         """
-        payload = _tool_manifest_payload(scope)
+        profile = ToolProfile("manage-adapter", ("manage-adapter",), frozenset(enabled_tool_names))
+        payload = _tool_manifest_payload(scope, profile=profile,
+                                         observed_names={tool.name for tool in await mcp.list_tools()})
         if response_format == "json":
             return _json_response(payload)
         return [TextContent(type="text", text=_format_tool_manifest_markdown(payload))]

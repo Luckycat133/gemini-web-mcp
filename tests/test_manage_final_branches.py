@@ -39,8 +39,8 @@ from src.tools.manage import (
     _cleanup_test_artifacts_payload,
     _conversation_metadata_payload,
 )
+from src.surfaces.profiles import entrypoint_profile, HISTORY_READ_TOOLS, HISTORY_WRITE_TOOLS, NOTEBOOK_WRITE_TOOLS
 from src.services.manifest import (
-    _configured_manage_layers,
     _configured_tool_groups,
     _tool_availability,
     resolve_manage_tool_names,
@@ -183,64 +183,40 @@ def test_conversation_metadata_payload_uses_compact_separators():
 # ===========================================================================
 
 
-def test_resolve_manage_tool_names_empty_layers_falls_back_to_all():
-    """layers=["", "  "] → 全被 strip 过滤 → configured 为空 → 回退 {"all"}。
-
-    覆盖 line 1426：``if not configured: configured = {"all"}``。
-    """
-    # 所有元素 strip 后为空 → configured 集合为空 → 触发 1426 回退
-    result = resolve_manage_tool_names(["", "  ", "\t"])
-    # {"all"} layer → MANAGE_TOOL_LAYER_NAMES["all"] 包含所有 manage 工具
-    assert "gemini_history" in result  # 来自 HISTORY_FACADE_TOOL_NAMES
-    assert "gemini_manage_gems" in result  # 来自 GEMS_TOOL_NAMES
-    assert "gemini_get_tool_manifest" in result  # 来自 MANIFEST_TOOL_NAMES
+def test_resolve_manage_tool_names_explicit_empty_layers_do_not_expand():
+    assert resolve_manage_tool_names(["", "  ", "\t"]) == {"gemini_get_tool_manifest"}
+    assert resolve_manage_tool_names([]) == {"gemini_get_tool_manifest"}
 
 
 def test_resolve_manage_tool_names_none_layers_falls_back_to_all():
-    """layers=None → (layers or ["all"]) → ["all"] → 直接走 all 分支（不触发 1426）。
-
-    此测试确认 None 输入走的是 ``layers or ["all"]`` 而非 1426 回退，作为对照。
-    """
     result = resolve_manage_tool_names(None)
     assert "gemini_history" in result
-
-
-# ===========================================================================
-# Section E: _configured_manage_layers manage: prefix [1457]
-# ===========================================================================
+    assert "gemini_manage_gems" in result
+    assert "gemini_delete_chat" in result
 
 
 def test_configured_manage_layers_manage_prefix(monkeypatch):
-    """GEMINI_TOOLS=manage:history-read → group.startswith("manage:") →
-    layers.add("history-read")。
-
-    覆盖 line 1457：``layers.add(group.split(":", 1)[1])``。
-    """
     monkeypatch.setenv("GEMINI_TOOLS", "manage:history-read")
-    # _configured_tool_groups 读 GEMINI_TOOLS 环境变量
-    layers = _configured_manage_layers(_configured_tool_groups())
-    assert "history-read" in layers
+    profile = entrypoint_profile("manage:history-read")
+    assert _configured_tool_groups() == ["manage:history-read"]
+    assert HISTORY_READ_TOOLS <= profile.tool_names
+    assert not (HISTORY_WRITE_TOOLS & profile.tool_names)
 
 
 def test_configured_manage_layers_manage_prefix_with_all(monkeypatch):
-    """GEMINI_TOOLS=manage:history-read,all → manage: 分支 + all profile 分支并存。"""
     monkeypatch.setenv("GEMINI_TOOLS", "manage:notebooks-write,all")
-    layers = _configured_manage_layers(_configured_tool_groups())
-    # manage:notebooks-write → 1457 分支
-    assert "notebooks-write" in layers
-    # all → profile_layers["all"] = {"all"}
-    assert "all" in layers
+    profile = entrypoint_profile("manage:notebooks-write,all")
+    assert _configured_tool_groups() == ["manage:notebooks-write", "all"]
+    assert NOTEBOOK_WRITE_TOOLS <= profile.tool_names
+    assert HISTORY_WRITE_TOOLS <= profile.tool_names
 
 
 def test_configured_manage_layers_profile_only(monkeypatch):
-    """GEMINI_TOOLS=history → 走 profile_layers 分支（非 manage: prefix）。
-
-    此测试作为对照，确认非 manage: prefix 走 1458-1459 的 else 分支。
-    """
     monkeypatch.setenv("GEMINI_TOOLS", "history")
-    layers = _configured_manage_layers(_configured_tool_groups())
-    # profile_layers["history"] = {"history-read"}
-    assert "history-read" in layers
+    profile = entrypoint_profile("history")
+    assert _configured_tool_groups() == ["history"]
+    assert HISTORY_READ_TOOLS <= profile.tool_names
+    assert not (HISTORY_WRITE_TOOLS & profile.tool_names)
 
 
 # ===========================================================================

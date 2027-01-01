@@ -70,9 +70,9 @@ In `function-full`, `gemini_list_research_report_actions` and `gemini_create_fro
 | Group | Tools | Intended use |
 |-------|-------|--------------|
 | `core` | Chat, media, file/URL, Deep Research | Broad legacy content profile |
-| `manage` | Chat history, model listing, Gems | Account content management |
+| `admin` | History, account inventory, schedules, Notebooks, Gems, prompts | Explicit legacy maintenance |
 | `prompts` | Local prompt library | Optional local helper |
-| `all` | `core` + `manage` | Complete Gemini workflow without local prompt library |
+| `all` | `core` + `admin` | Broad legacy workflow including local prompts |
 
 The explicitly selected primary compatibility profiles expose authentication helpers and `gemini_reset`.
 
@@ -87,16 +87,16 @@ Use narrow `GEMINI_TOOLS` profiles for agent-facing deployments:
 | `function-full` | Prior 17-tool function catalog with separate media, understanding and session tools and Research derivatives |
 | `account-full` | Prior 17-tool account catalog with Task mutations, schedules, native Skills, Gems, preferences, browser actions and cleanup |
 | `model` / `chat` | Call Gemini models only; no history, media, file, research, or account tools |
-| `history` | One read-only `gemini_history` facade for list/scan/search/read/export, without delete, scheduled actions, or Gems |
-| `history-organize` | `gemini_history`, read-only `gemini_notebooks`, and the explicit Notebook move operation |
-| `account-read` | One read-only `gemini_account_inventory` facade for links, usage, library, notebooks, scheduled entries, modes, and models |
+| `history` / `history-read` | Read-only `gemini_history` facade and granular list/scan/search/read/export, without delete, scheduled actions, or Gems |
+| `history-organize` | History and Notebook reads, plus the explicit Notebook move operation; no chat deletion |
+| `account-read` | Read-only `gemini_account_inventory` facade and granular account inventory tools |
 | `scheduled-read` | Scheduled-action list/get only |
 | `scheduled-admin` | Scheduled-action list/get/create/delete after explicit authorization |
 | `core` | Broad content work: chat, media, file/URL analysis, and Deep Research |
 | `all` | Full maintenance/verification surface; avoid as a default for general agents |
 
 `gemini_get_tool_manifest` reports these profiles in JSON and Markdown output,
-with `availability` and `current_enabled` per tool.
+with `availability` and `current_enabled` per tool. `availability_source=registered` identifies actual server registration, while standalone diagnostics report `configured` expectations. The tool count for the whole surface is separate from the filtered manifest scope. Workflows indicate whether their exact required tool set is registered. Unknown or blank groups do not expand to management; use `admin` or `all` explicitly rather than bare `manage`.
 
 ---
 
@@ -216,7 +216,7 @@ Adds these management tools to `core`:
 | `gemini_read_chat` | Read turns from a specific Gemini Web chat |
 | `gemini_export_chat` | Export one Gemini Web chat as Markdown or JSON |
 | `gemini_delete_chat` | Request deletion of a specific chat and report verified-absent, unverified, still-present, or read-back-error state |
-| `gemini_cleanup_test_artifacts` | Dry-run or delete marked test chats and scheduled actions |
+| `gemini_manage_prompts` | Maintain the local prompt catalog |
 | `gemini_probe_web_features` | Probe observed read-only RPC reachability for newer Web UI surfaces |
 | `gemini_list_public_links` | List public links returned by Gemini Web sharing surface |
 | `gemini_get_usage_limits` | Read usage/quota structures from Gemini Web usage surface |
@@ -246,6 +246,8 @@ optional tools from tools enabled in the current `GEMINI_TOOLS` process.
 service used by the compact server. Their first text block exposes
 `_meta.domain_result`. Search pagination applies to the source page before
 filtering; deletion is only verified when read-back observes absence.
+
+The historical `gemini_cleanup_test_artifacts` handler remains available through explicit in-process compatibility registration, not through a `GEMINI_TOOLS` profile. The dedicated account-full surface exposes the owned-ledger cleanup tool instead.
 
 ### `GEMINI_TOOLS=prompts`
 

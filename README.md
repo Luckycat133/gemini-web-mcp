@@ -234,15 +234,16 @@ Unified replies keep the useful output in one text block. Background starts surf
 | `function-full` | An existing workflow needs the prior function schema | Separate media, understanding and session tools, plus Research derivatives |
 | `account-full` | The task needs advanced account management | Prior account catalog with schedules, browser input, preferences, Skills and cleanup |
 | `model` / `chat` | The agent only needs Gemini model calls | Smallest model-call surface |
-| `history` | The agent is organizing or searching chat history | `gemini_history` facade plus safe helpers |
-| `history-organize` | The agent can move chats into native Gemini notebooks | History facade, notebook facade, explicit move tool |
-| `account-read` | The agent needs read-only account inventory | `gemini_account_inventory` facade |
+| `history` / `history-read` | The agent is searching or exporting chat history | Read-only history facade and granular reads, no delete |
+| `history-organize` | The agent can move chats into native Gemini notebooks | History reads, Notebook reads, explicit move tool; no chat delete |
+| `account-read` | The agent needs read-only account inventory | Account facade and granular inventory reads |
 | `scheduled-read` | The agent only needs to inspect scheduled actions | Read-only scheduled actions |
 | `scheduled-admin` | The user explicitly authorized scheduled-action create/delete | Scheduled mutation tools |
 | `core` | General content workflows | Chat, media, files, research, manifest/cookie helpers |
-| `all` | Maintainers are verifying the full surface | Full maintenance surface |
+| `admin` | Maintainers need explicit management | History, account, schedules, Notebooks, Gems, local prompts |
+| `all` | Maintainers are verifying the full legacy surface | `core` + `admin` |
 
-The function surface is the default for ordinary work; connect the account surface for explicitly requested account operations. Explicit `model`, `core` and other profiles plus the compact server remain compatibility options. `all` is not a general default.
+The function surface is the default for ordinary work; connect the account surface for explicitly requested account operations. Explicit `model`, `core` and other profiles plus the compact server remain compatibility options. `all` is not a general default. Comma-separated legacy groups combine only their named scopes; blank or unknown groups do not expand to management. The old bare `manage` value is not a registered server profile; use an explicit named group instead. The manifest reports actual registered names on the running legacy server (not a newly changed environment variable); a standalone diagnostic labels configuration-only estimates as such.
 
 ## Capabilities
 

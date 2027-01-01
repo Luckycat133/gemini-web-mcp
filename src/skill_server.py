@@ -125,6 +125,7 @@ from .services.history_reads import (
     verified_list_chats as _list_chats_result, verified_read_chat as _read_chat_result,
     verified_search_chats as _search_chats_result,
 )
+from .surfaces.profiles import ToolProfile
 from .services.manifest import (
     format_tool_manifest_markdown as _format_tool_manifest_markdown,
     format_web_capabilities_markdown as _format_web_capabilities_markdown,
@@ -206,6 +207,12 @@ create(prompt="image", type="image")
 SKILL_MODE = os.environ.get("GEMINI_SKILL_MODE", "default")
 DEFAULT_SKILL_TOOLS = {"chat", "create", "edit", "session"}
 ON_DEMAND_SKILL_TOOLS = {"history", "account", "scheduled", "prompts"}
+_SKILL_PROFILE = ToolProfile(
+    "compact",
+    (SKILL_MODE,),
+    frozenset(DEFAULT_SKILL_TOOLS | (ON_DEMAND_SKILL_TOOLS if SKILL_MODE == "full" else set())),
+    () if SKILL_MODE in {"default", "full"} else (SKILL_MODE,),
+)
 # cookie、doctor、cleanup 下沉到服务器后台自动化，不在技能服务器暴露
 
 
@@ -676,7 +683,9 @@ async def _account_manifest() -> list[TextContent]:
     return [
         TextContent(
             type="text",
-            text=_format_tool_manifest_markdown(_tool_manifest_payload("all")),
+            text=_format_tool_manifest_markdown(_tool_manifest_payload(
+                "all", profile=_SKILL_PROFILE, observed_names={tool.name for tool in await mcp.list_tools()},
+            )),
         )
     ]
 
@@ -1842,7 +1851,8 @@ async def doctor(
 ) -> list[TextContent]:
     """Run local preflight diagnostics without exposing cookie values."""
     try:
-        payload = _doctor_payload(browser=browser, validate_browser=validate_browser)
+        payload = _doctor_payload(browser=browser, validate_browser=validate_browser, profile=_SKILL_PROFILE,
+                                  observed_names={tool.name for tool in await mcp.list_tools()})
         return [TextContent(type="text", text=_format_doctor_markdown(payload))]
     except Exception as e:
         return _error_text(e, "Doctor")

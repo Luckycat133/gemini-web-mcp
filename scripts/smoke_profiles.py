@@ -64,7 +64,6 @@ PRIMARY_PROFILE_TOOLS = {
     ),
     "history": frozenset(
         {
-            "gemini_delete_chat",
             "gemini_doctor",
             "gemini_export_chat",
             "gemini_get_cookie_from_browser",
@@ -81,7 +80,6 @@ PRIMARY_PROFILE_TOOLS = {
     ),
     "history-organize": frozenset(
         {
-            "gemini_delete_chat",
             "gemini_doctor",
             "gemini_export_chat",
             "gemini_get_cookie_from_browser",
@@ -119,6 +117,20 @@ PRIMARY_PROFILE_TOOLS = {
             "gemini_reset",
         }
     ),
+    "scheduled-read": frozenset({
+        "gemini_doctor", "gemini_get_cookie_from_browser", "gemini_get_cookie_status",
+        "gemini_get_tool_manifest", "gemini_list_browser_cookie_profiles", "gemini_reset",
+        "gemini_list_scheduled_actions", "gemini_get_scheduled_action",
+    }),
+    "manage:notebooks-read": frozenset({
+        "gemini_doctor", "gemini_get_cookie_from_browser", "gemini_get_cookie_status",
+        "gemini_get_tool_manifest", "gemini_list_browser_cookie_profiles", "gemini_reset",
+        "gemini_notebooks", "gemini_list_notebooks", "gemini_list_notebook_chats",
+    }),
+    "manage:": frozenset({
+        "gemini_doctor", "gemini_get_cookie_from_browser", "gemini_get_cookie_status",
+        "gemini_get_tool_manifest", "gemini_list_browser_cookie_profiles", "gemini_reset",
+    }),
     "scheduled-admin": frozenset(
         {
             "gemini_create_scheduled_action",
@@ -247,14 +259,24 @@ def _probe(module_name: str) -> None:
     print(json.dumps(asyncio.run(_list_module_tools(module_name))))
 
 
-def _safe_environment(profile: str) -> dict[str, str]:
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    for name in ("GEMINI_PSID", "GEMINI_PSIDTS", "GEMINI_PSIDCC", "GEMINI_SKILL_MODE"):
-        environment.pop(name, None)
-    environment["GEMINI_AUTO_REFRESH"] = "false"
-    environment["GEMINI_BROWSER_AUTO_LOAD"] = "false"
-    environment["GEMINI_TOOLS"] = profile
+def _safe_environment(profile: str, directory: Path) -> dict[str, str]:
+    environment = {key: value for key, value in os.environ.items()
+                   if key.upper() in {"PATH", "LANG", "TZ", "TERM", "SYSTEMROOT", "WINDIR"}
+                   or key.startswith("LC_")}
+    home = directory / "home"
+    home.mkdir(mode=0o700)
+    environment.update({
+        "HOME": str(home), "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_CACHE_HOME": str(home / "cache"), "XDG_STATE_HOME": str(home / "state"),
+        "GEMINI_CONFIG_DIR": str(home / "gemini"), "GEMINI_COOKIE_PATH": str(home / "cookies"),
+        "GEMINI_SHARED_COOKIE_CACHE_DIR": str(home / "shared"),
+        "GEMINI_OPERATION_DB_PATH": str(home / "operations.sqlite3"),
+        "GEMINI_CLEANUP_DB_PATH": str(home / "cleanup.sqlite3"),
+        "GEMINI_AUTO_REFRESH": "false", "GEMINI_BROWSER_AUTO_LOAD": "false",
+        "GEMINI_TASK_AUTO_APPROVE": "false", "GEMINI_TASK_WEB_APPROVALS": "false",
+        "GEMINI_MCP_WEB_APPROVAL_WATCHER": "false", "GEMINI_TOOLS": profile,
+    })
     return environment
 
 
@@ -263,7 +285,7 @@ def _installed_surface(module_name: str, profile: str) -> frozenset[str]:
         completed = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "--probe", module_name],
             cwd=directory,
-            env=_safe_environment(profile),
+            env=_safe_environment(profile, Path(directory)),
             capture_output=True,
             text=True,
             timeout=30,

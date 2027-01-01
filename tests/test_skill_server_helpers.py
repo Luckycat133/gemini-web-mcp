@@ -1689,7 +1689,7 @@ def test_account_scheduled_empty(monkeypatch):
 
 def test_account_manifest_renders(monkeypatch):
     """_account_manifest 调 _tool_manifest_payload + _format_tool_manifest_markdown。"""
-    monkeypatch.setattr(skill_server, "_tool_manifest_payload", lambda scope: {"tools": []})
+    monkeypatch.setattr(skill_server, "_tool_manifest_payload", lambda scope, **_evidence: {"tools": []})
     monkeypatch.setattr(skill_server, "_format_tool_manifest_markdown", lambda p: "MANIFEST MARKDOWN")
     result = _run(skill_server.account(action="manifest"))
     assert result[0].text == "MANIFEST MARKDOWN"
@@ -1874,7 +1874,7 @@ def test_session_invalid_action(monkeypatch):
 def test_doctor_happy_path_markdown(monkeypatch):
     """doctor 调 _doctor_payload + _format_doctor_markdown 返回 markdown。"""
     monkeypatch.setattr(skill_server, "_doctor_payload",
-                        lambda browser, validate_browser: {"overall": "ok"})
+                        lambda browser, validate_browser, **_evidence: {"overall": "ok"})
     monkeypatch.setattr(skill_server, "_format_doctor_markdown",
                         lambda p: "DOCTOR REPORT")
     result = _run(skill_server.doctor(browser="chrome", validate_browser=True))
