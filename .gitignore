@@ -9,6 +9,9 @@ cookies.json
 prompts.json
 .prompts.json.*.tmp
 .prompts.json.lock
+# Live diagnostics are generated local receipts, never source fixtures.
+gemini-web-live-canary.json
+.live-canary-*.tmp
 *.log
 .DS_Store
 artifacts/

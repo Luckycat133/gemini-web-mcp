@@ -105,6 +105,7 @@ CONTRACT_TESTS = (
     "tests/test_candidate_attribution.py",
     "tests/test_upstream_compatibility.py",
     "tests/test_live_canary.py",
+    "tests/test_canary_evidence_lifecycle.py",
     "tests/test_package_integrity.py",
     "tests/test_function_surface.py",
     "tests/test_account_surface.py",

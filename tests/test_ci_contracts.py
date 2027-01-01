@@ -135,6 +135,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_candidate_attribution.py",
         "tests/test_upstream_compatibility.py",
         "tests/test_live_canary.py",
+        "tests/test_canary_evidence_lifecycle.py",
         "tests/test_package_integrity.py",
         "tests/test_function_surface.py",
         "tests/test_account_surface.py",
@@ -283,7 +284,21 @@ def test_live_canary_is_opt_in_offline_separated_and_reports_drift_to_one_issue(
     assert "issues.update" in workflow
     assert "raw responses, account content, credentials, and session identifiers are omitted" in workflow
     assert "JSON.stringify(report)" not in workflow
-    assert "steps.canary.outcome == 'failure'" in workflow
+    assert "steps.canary.outcome != 'success'" in workflow
+    assert "steps.publication.outcome != 'success'" in workflow
+    assert "steps.publication.outputs.valid != 'true'" in workflow
+    assert "steps.upload.outcome != 'success'" in workflow
+    assert 'python -m pip install -e ".[dev]"' in workflow
+    assert 'python -m pip install -e ".[all,dev]"' not in workflow
+    assert workflow.index("id: canary") < workflow.index("secrets.GEMINI_PSID") < workflow.index("id: publication")
+    assert "scripts/publish_live_canary_report.py" in workflow
+    ignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "gemini-web-live-canary.json" in ignore
+    assert ".live-canary-*.tmp" in ignore
+    assert "if: always() && steps.publication.outcome == 'success'" in workflow
+    assert "fs.readFileSync" not in workflow
+    assert 'process.env.PUBLICATION_VALID === "true" && process.env.CANARY_OUTCOME === "success"' in workflow
+    assert workflow.index("scripts/publish_live_canary_report.py") < workflow.index("actions/upload-artifact@v7")
     assert 'REPORT_PATH: ${{ github.workspace }}/gemini-web-live-canary.json' in workflow
     assert "${{ runner." not in workflow
     assert "run_live_canary.py" not in offline_workflows

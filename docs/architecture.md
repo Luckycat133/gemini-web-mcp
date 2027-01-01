@@ -523,10 +523,12 @@ client = GeminiClient(psid, psidts, ...)
 envelope、RPC rejection、body parser 和完成状态分开分类。该 service 只构造
 schema allowlist 中的结构诊断，不让 raw response 或账号内容进入持久化结果。
 
-`scripts/run_live_canary.py` 在导入账号 client lifecycle 之前验证 CLI flag、仓库启用变量
-和专用账号确认变量。`.github/workflows/live-canary.yml` 进一步用独立 GitHub environment
-隔离 secrets，并在上传脱敏 artifact 后创建/更新固定 drift issue。日常 CI 与 release
-workflow 不引用这些 secrets，也不调用 live canary。
+`scripts/run_live_canary.py` 在获取和初始化任何账号 client 之前验证 CLI flag、仓库启用变量、
+专用账号确认变量及明确匹配的专用凭据，并要求无 SDK browser 可选依赖的独立运行环境。
+它仅持有本次 canary 的 transport 和临时 cache，实际账号不符则丢弃整组证据，不触发全局 session reset。`.github/workflows/live-canary.yml` 进一步用独立 GitHub environment
+隔离 secrets，并在独立读回校验报告（含 21 个唯一只读 contract、计数、commit、触发方式和实际运行状态）后上传脱敏 artifact，再创建/更新固定 drift issue。
+只有完整、已验证且成功上传的 healthy/degraded canary 才能关闭 issue；历史 cohort 报告不等同于正式 canary。
+日常 CI 与 release workflow 不引用这些 secrets，也不调用 live canary。
 
 ---
 

@@ -31,11 +31,9 @@ jobs:
     timeout-minutes: 15
     env:
       GEMINI_AUTO_REFRESH: "false"
+      GEMINI_BROWSER_AUTO_LOAD: "false"
       GEMINI_LIVE_CANARY_ENABLED: ${{ vars.GEMINI_LIVE_CANARY_ENABLED }}
       GEMINI_LIVE_CANARY_DEDICATED_ACCOUNT: ${{ vars.GEMINI_LIVE_CANARY_DEDICATED_ACCOUNT }}
-      GEMINI_PSID: ${{ secrets.GEMINI_PSID }}
-      GEMINI_PSIDTS: ${{ secrets.GEMINI_PSIDTS }}
-      GEMINI_PSIDCC: ${{ secrets.GEMINI_PSIDCC }}
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       REPORT_PATH: ${{ github.workspace }}/gemini-web-live-canary.json
     steps:
@@ -49,18 +47,34 @@ jobs:
       - name: Install the supported runtime
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[all,dev]"
+          python -m pip install -e ".[dev]"
       - name: Run sanitized read-only capability canary
         id: canary
         continue-on-error: true
+        env:
+          GEMINI_PSID: ${{ secrets.GEMINI_PSID }}
+          GEMINI_PSIDTS: ${{ secrets.GEMINI_PSIDTS }}
+          GEMINI_PSIDCC: ${{ secrets.GEMINI_PSIDCC }}
         run: >-
           python scripts/run_live_canary.py
           --allow-live-account
           --output "$REPORT_PATH"
           --summary "$GITHUB_STEP_SUMMARY"
           --repository-commit "$GITHUB_SHA"
-      - name: Upload sanitized diagnostic report
+      - name: Verify persisted canary evidence before publication
+        id: publication
         if: always()
+        env:
+          CANARY_OUTCOME: ${{ steps.canary.outcome }}
+        run: >-
+          python scripts/publish_live_canary_report.py
+          --report "$REPORT_PATH"
+          --expected-commit "$GITHUB_SHA"
+          --expected-trigger "$GITHUB_EVENT_NAME"
+          --canary-outcome "$CANARY_OUTCOME"
+      - name: Upload sanitized diagnostic report
+        id: upload
+        if: always() && steps.publication.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: gemini-web-live-canary-${{ github.run_id }}
@@ -72,60 +86,40 @@ jobs:
         uses: actions/github-script@v9
         env:
           CANARY_OUTCOME: ${{ steps.canary.outcome }}
+          PUBLICATION_OUTCOME: ${{ steps.publication.outcome }}
+          PUBLICATION_VALID: ${{ steps.publication.outputs.valid }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          CANARY_STATE: ${{ steps.publication.outputs.state }}
         with:
           script: |
-            const fs = require("fs");
             const title = "[live-canary] Gemini Web compatibility drift";
-            let report;
-            try {
-              report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, "utf8"));
-            } catch (error) {
-              report = {
-                status: "failed",
-                repository_commit: context.sha,
-                web: {},
-                dependencies: {},
-                summary: {},
-                capabilities: [],
-                failure: {stage: "report", error_code: "REPORT_UNAVAILABLE"},
-              };
+            const fallback = {
+              status: "failed",
+              body: "## Automated Gemini Web compatibility canary\n\n- Sanitized report publication could not be verified."
+            };
+            let state = fallback;
+            if (process.env.PUBLICATION_OUTCOME === "success" && process.env.UPLOAD_OUTCOME === "success") {
+              try {
+                const candidate = JSON.parse(process.env.CANARY_STATE || "");
+                const completed = ["healthy", "degraded"].includes(candidate.status);
+                if (
+                  ["healthy", "degraded", "drift", "failed", "not_run"].includes(candidate.status) &&
+                  typeof candidate.body === "string" && candidate.body.length <= 32000 &&
+                  (!completed || (process.env.PUBLICATION_VALID === "true" && process.env.CANARY_OUTCOME === "success"))
+                ) {
+                  state = candidate;
+                }
+              } catch (_) {
+                // Never publish arbitrary file content or close an issue on missing evidence.
+              }
             }
 
-            const actionable = ["drift", "failed", "not_run"].includes(report.status);
-            const dependencies = Object.entries(report.dependencies || {}).map(([name, item]) =>
-              `| ${name} | ${item.installed || "unknown"} | ${item.supported || "unknown"} |`
-            );
-            const failedCapabilities = (report.capabilities || [])
-              .filter(item => ["drift", "failed"].includes(item.compatibility))
-              .map(item =>
-                `- ${item.capability} (RPC ${item.rpc_id}): ${item.error_code || item.outcome}; ` +
-                `stage=${item.parser_stage}; HTTP=${item.status_code ?? "n/a"}; reject=${item.reject_code ?? "n/a"}`
-              );
-            const failure = report.failure
-              ? `- Report failure: ${report.failure.error_code} at ${report.failure.stage}`
-              : "- Report failure: none";
+            const actionable = !["healthy", "degraded"].includes(state.status);
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const body = [
-              "## Automated Gemini Web compatibility canary",
-              "",
-              `- Status: **${report.status}**`,
-              `- Commit: \`${report.repository_commit || context.sha}\``,
+              state.body,
               `- Workflow run: [${context.runId}](${runUrl})`,
-              `- Web build: \`${report.web?.build_label || "unavailable"}\``,
-              `- Locale: \`${report.web?.locale || "unavailable"}\``,
-              failure,
-              "",
-              "### Dependency matrix",
-              "",
-              "| Dependency | Installed | Supported |",
-              "|---|---:|---|",
-              ...(dependencies.length ? dependencies : ["| unavailable | unknown | unknown |"]),
-              "",
-              "### Actionable capability failures",
-              "",
-              ...(failedCapabilities.length ? failedCapabilities : ["- None"]),
-              "",
-              "The workflow artifact contains only the schema-bounded sanitized report; raw responses, account content, credentials, and session identifiers are omitted.",
+              "Any uploaded workflow artifact contains only the schema-bounded sanitized report; raw responses, account content, credentials, and session identifiers are omitted.",
             ].join("\n");
 
             const openIssues = await github.paginate(github.rest.issues.listForRepo, {
@@ -157,7 +151,7 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: existing.number,
-                body: `Compatibility recovered in [workflow run ${context.runId}](${runUrl}); status=\`${report.status}\`.`,
+                body: `Compatibility recovered in [workflow run ${context.runId}](${runUrl}); status=\`${state.status}\`.`,
               });
               await github.rest.issues.update({
                 owner: context.repo.owner,
@@ -168,5 +162,5 @@ jobs:
               });
             }
       - name: Enforce canary result after issue reporting
-        if: steps.canary.outcome == 'failure'
+        if: always() && (steps.canary.outcome != 'success' || steps.publication.outcome != 'success' || steps.publication.outputs.valid != 'true' || steps.upload.outcome != 'success')
         run: exit 1

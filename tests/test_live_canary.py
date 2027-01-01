@@ -54,10 +54,13 @@ def test_synthetic_fixture_classifies_transport_envelope_rpc_and_parser_stages(c
     assert "synthetic-body-that-must-not-be-reported" not in json.dumps(result.to_dict())
 
 
-def test_probe_exception_reports_only_sanitized_type_and_code() -> None:
+def test_probe_exception_reports_only_sanitized_type_and_code(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-probe-account")
     secret = "PSID=private-cookie account-message=private-chat"
 
     class FakeClient:
+        cookies = {"__Secure-1PSID": os.environ.get("GEMINI_PSID")}
+
         async def _batch_execute(self, *_args, **_kwargs):
             raise ConnectionError(secret)
 
@@ -133,9 +136,11 @@ def test_rejections_are_degraded_capabilities_while_parser_changes_are_drift() -
         contract,
         SimpleNamespace(status_code=rejected_case["status_code"], text=rejected_case["response_text"]),
     )
+    drift_contract = get_contract("library.assets")
     drift = assess_probe_response(
-        contract,
-        SimpleNamespace(status_code=drift_case["status_code"], text=drift_case["response_text"]),
+        drift_contract,
+        SimpleNamespace(status_code=drift_case["status_code"],
+                        text=drift_case["response_text"].replace(contract.rpc_id, drift_contract.rpc_id)),
     )
 
     degraded_report = build_canary_report(
@@ -247,8 +252,10 @@ def test_cli_without_explicit_opt_in_refuses_network_and_writes_sanitized_report
 
 
 def test_initialization_failure_is_sanitized_and_retires_the_client(monkeypatch) -> None:
-    import gemini_web_core.client_wrapper as client_wrapper
+    from gemini_web_core import client_manager, client_wrapper
 
+    monkeypatch.setenv("GEMINI_PSID", "synthetic-canary-credential")
+    monkeypatch.setattr("scripts.run_live_canary.find_spec", lambda _: None)
     private_message = "private-cookie and private-account-content"
     retired = False
 
@@ -269,9 +276,24 @@ def test_initialization_failure_is_sanitized_and_retires_the_client(monkeypatch)
         retired = True
         return None
 
+    class Manager:
+        async def initialize(self):
+            return await fail_initialize()
+
+        async def reset_async(self):
+            return await retire_client()
+
+    monkeypatch.setattr(client_manager, "ClientManager", Manager)
+    monkeypatch.setattr(client_manager, "get_extra_cookies",
+                        lambda: {"__Secure-1PSID": "synthetic-canary-credential"})
+    # A canary owns no ordinary sessions; using these legacy global paths is an error.
     monkeypatch.setattr(client_wrapper, "get_gemini_client", lambda: client)
     monkeypatch.setattr(client_wrapper, "initialize_client", fail_initialize)
-    monkeypatch.setattr(client_wrapper, "reset_client_async", retire_client)
+
+    async def forbidden_reset():
+        raise AssertionError("global session reset is not transport retirement")
+
+    monkeypatch.setattr(client_wrapper, "reset_client_async", forbidden_reset)
     arguments = SimpleNamespace(
         allow_live_account=True,
         matrix=MATRIX_PATH,
@@ -285,6 +307,7 @@ def test_initialization_failure_is_sanitized_and_retires_the_client(monkeypatch)
                 "GEMINI_LIVE_CANARY_ENABLED": "true",
                 "GEMINI_LIVE_CANARY_DEDICATED_ACCOUNT": "true",
                 "GITHUB_EVENT_NAME": "test",
+                "GEMINI_PSID": "synthetic-canary-credential",
             },
         )
     )
