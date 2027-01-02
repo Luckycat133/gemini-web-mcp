@@ -2445,7 +2445,7 @@ const base = {
   fmtBtn._rect = makeRect(200, 390);
   const tile = env2.makeEl("div", { "data-test-id": "attachment-tile" });
   tile._rect = makeRect(20, 320, 80, 80);
-  const img = env2.makeEl("img", { src: "blob:https://gemini.google.com/abc123" });
+  const img = env2.makeEl("img", { alt: "", "aria-hidden": "true", src: "blob:https://gemini.google.com/abc123" });
   img.currentSrc = "blob:https://gemini.google.com/abc123";
   img.complete = true;
   img.naturalWidth = 1280;
@@ -2453,10 +2453,28 @@ const base = {
   const rmBtn = env2.makeEl("button", { "aria-label": "移除“hero.png”" });
   rmBtn.append("close");
   tile.append(img, rmBtn);
+  const listWrap = env2.makeEl("div", { "data-test-id": "attachment-list" });
+  listWrap.append(tile);
+  const unrelatedBusy = env2.makeEl("div", { "aria-busy": "true" });
+  unrelatedBusy._rect = makeRect(600, 10, 40, 40);
 
   const stylexToken = await fn({ ...base, action: "reference_token" });
   const stylexSendOk = await fn({ ...base, action: "send", reference_token: stylexToken });
   const stylexUnexpectedBlocked = await fn({ ...base, action: "send", reference_required: false, reference_token: null });
+
+  const tileSpinner = env2.makeEl("div", { "aria-busy": "true" });
+  tile.append(tileSpinner);
+  const stylexBusyInTileBlocked = await fn({ ...base, action: "reference_token" });
+  tileSpinner._hidden = true;
+
+  const listSpinner = env2.makeEl("div", { role: "progressbar" });
+  listWrap.append(listSpinner);
+  const stylexBusyInListBlocked = await fn({ ...base, action: "reference_token" });
+  listSpinner._hidden = true;
+
+  tile.attributes["aria-hidden"] = "true";
+  const stylexAriaHiddenTileBlocked = await fn({ ...base, action: "reference_token" });
+  delete tile.attributes["aria-hidden"];
 
   // 3. StyleX model picker (without "4 " prefix) + format menu (with drive_video / gif_box ligatures)
   const env3 = makeEnv();
@@ -2492,6 +2510,9 @@ const base = {
     stylexToken,
     stylexSendOk,
     stylexUnexpectedBlocked,
+    stylexBusyInTileBlocked,
+    stylexBusyInListBlocked,
+    stylexAriaHiddenTileBlocked,
     heliumPick: await fn({ ...base, action: "pick_model", model: "4 Helium" }),
     heliumChecked: await fn({ ...base, action: "model_checked", model: "4 Helium" }),
     neonPick: await fn({ ...base, action: "pick_model", model: "4 Neon" }),
@@ -2510,6 +2531,9 @@ const base = {
     assert data["stylexToken"] == "blob:https://gemini.google.com/abc123\n1280x720"
     assert data["stylexSendOk"] == {"x": 460.0, "y": 516.0}
     assert data["stylexUnexpectedBlocked"] is None
+    assert data["stylexBusyInTileBlocked"] is None
+    assert data["stylexBusyInListBlocked"] is None
+    assert data["stylexAriaHiddenTileBlocked"] is None
     assert data["heliumPick"] == {"x": 340.0, "y": 166.0}
     assert data["heliumChecked"] == "已选模型：Helium"
     assert data["neonPick"] == {"x": 340.0, "y": 206.0}

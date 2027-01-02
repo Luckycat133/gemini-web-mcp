@@ -150,14 +150,28 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
             isStylex = true;
         }
         if (previews.length !== expectedCount) return null;
-        const progress = Array.from(region.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(visible);
+        const busySelector = '[role="progressbar"], [aria-busy="true"]';
+        const progress = region !== document
+            ? Array.from(region.querySelectorAll(busySelector)).some(visible)
+            : previews.some(preview => {
+                if (preview.matches?.(busySelector)) return true;
+                if (Array.from(preview.querySelectorAll(busySelector)).some(visible)) return true;
+                const parent = preview.parentElement;
+                if (parent && parent !== document.body && parent !== document.documentElement) {
+                    if (parent.matches?.(busySelector) && visible(parent)) return true;
+                    if (Array.from(parent.querySelectorAll(busySelector)).some(visible)) return true;
+                }
+                return false;
+            });
         const send = named(["发送消息", "发送", "Send message", "Send"]);
         if (progress || send.length !== 1) return null;
+        const mediaVisible = el => el.getClientRects().length > 0 && !el.closest('[hidden], [inert]')
+            && getComputedStyle(el).visibility === "visible" && getComputedStyle(el).opacity !== "0";
         const tokens = [];
         for (const preview of previews) {
             const close = attachmentCloseButtons(preview, isStylex);
             if (close.length !== 1 || close[0].matches(':disabled, [aria-disabled="true"]')) return null;
-            const images = Array.from(preview.querySelectorAll(isStylex ? 'img' : 'gem-media-attachment img')).filter(visible);
+            const images = Array.from(preview.querySelectorAll(isStylex ? 'img' : 'gem-media-attachment img')).filter(mediaVisible);
             if (images.length === 1) {
                 const img = images[0], source = img.currentSrc || img.getAttribute('src');
                 if (!img.complete || !img.naturalWidth || !img.naturalHeight || !source
@@ -165,7 +179,7 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
                 tokens.push(`${source}\n${img.naturalWidth}x${img.naturalHeight}`);
                 continue;
             }
-            const videos = Array.from(preview.querySelectorAll(isStylex ? 'video' : 'gem-media-attachment video')).filter(visible);
+            const videos = Array.from(preview.querySelectorAll(isStylex ? 'video' : 'gem-media-attachment video')).filter(mediaVisible);
             if (has_video_reference && videos.length === 1) {
                 const vid = videos[0], source = vid.currentSrc || vid.getAttribute('src');
                 if (!source || !/^blob:https:\/\/gemini\.google\.com\//.test(source)) return null;
