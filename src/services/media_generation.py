@@ -8,7 +8,10 @@ import inspect
 from typing import Any, Callable, Literal, TypedDict
 
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
-from .artifacts import response_chat_id
+from .media_reply_evidence import (
+    MediaAccount, MediaFrame, MediaReplyCollector, MediaReplyUnverified, checkpoint_identity,
+)
+from types import SimpleNamespace
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.model_policy import model_policy_scope
 
@@ -135,6 +138,33 @@ class MediaGenerationProgress:
     """Public-safe cleanup evidence retained even when the upstream stream fails."""
     last_chat_id: str | None = None
     registration_failures: dict[str, CleanupObservation] = field(default_factory=dict)
+    account: MediaAccount | None = field(default=None, repr=False)
+
+    def account_matches(self) -> bool:
+        return self.account is None or self.account.matches()
+
+    @property
+    def public_chat_id(self) -> str | None:
+        return self.last_chat_id if self.account_matches() else None
+
+    def check_account(self) -> None:
+        if self.account is not None:
+            self.account.check()
+
+    async def finalize(self, callback: Callable[..., Any], response: Any, **kwargs: Any) -> Any:
+        self.check_account()
+        # Current core accepts an explicit owner. Preserve older injected
+        # callbacks' signatures; the surrounding account fence still applies.
+        if self.account is not None and self.account.owner:
+            try:
+                parameters = dict(inspect.signature(callback).parameters)
+            except (TypeError, ValueError):
+                parameters = {}
+            if "expected_account" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+                kwargs["expected_account"] = self.account.owner
+        result = await callback(response, **kwargs)
+        self.check_account()
+        return result
 
 
 def add_media_cleanup_evidence(
@@ -142,6 +172,8 @@ def add_media_cleanup_evidence(
 ) -> DomainResult[Any]:
     from dataclasses import replace
 
+    if not progress.account_matches():
+        return result
     failures = dict(progress.registration_failures)
     if cleanup is not None and cleanup.upstream_chat_id and cleanup.state not in {
         CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE,
@@ -157,94 +189,6 @@ def add_media_cleanup_evidence(
     return replace(result, warnings=(*result.warnings, warning), meta=replace(
         result.meta, details={**result.meta.details, "cleanup_registration_failures": tuple(failures.values())},
     ))
-
-
-def _identity(response: Any) -> tuple[str, str, str] | None:
-    metadata = getattr(response, "metadata", None)
-    if not isinstance(metadata, (list, tuple)) or len(metadata) < 2:
-        return None
-    cid = response_chat_id(response)
-    rid = metadata[1]
-    try:
-        rcid = getattr(response, "rcid", None)
-    except (IndexError, AttributeError):
-        rcid = None
-    if not rcid and len(metadata) > 2:
-        rcid = metadata[2]
-    if not cid or not isinstance(rid, str) or not rid or not isinstance(rcid, str) or not rcid:
-        return None
-    return cid, rid, rcid
-
-
-def _distinct(items: list[Any], key: Callable[[Any], Any]) -> list[Any]:
-    seen: set[Any] = set()
-    result = []
-    for item in items:
-        identity = key(item)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        result.append(item)
-    return result
-
-
-def _selected_generated_images(response: Any) -> list[Any]:
-    candidates = getattr(response, "candidates", None)
-    chosen = getattr(response, "chosen", 0)
-    if not isinstance(candidates, (list, tuple)) or not isinstance(chosen, int) or not 0 <= chosen < len(candidates):
-        return []
-    return list(getattr(candidates[chosen], "generated_images", None) or ())
-
-
-def _selected_generated_videos(response: Any) -> list[Any]:
-    candidates = getattr(response, "candidates", None)
-    chosen = getattr(response, "chosen", 0)
-    if not isinstance(candidates, (list, tuple)) or not isinstance(chosen, int) or not 0 <= chosen < len(candidates):
-        return []
-    return list(getattr(candidates[chosen], "generated_videos", None) or ())
-
-
-class _CandidateView:
-    def __init__(self, candidate: Any, generated_images: list[Any], generated_videos: list[Any]):
-        self._candidate = candidate
-        self.generated_images = generated_images
-        self.generated_videos = generated_videos
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._candidate, name)
-
-
-class _ResponseView:
-    def __init__(self, final: Any, earlier: list[Any], fallback_metadata: Any):
-        self._final = final
-        self.metadata = getattr(final, "metadata", None) if response_chat_id(final) else fallback_metadata
-        self.media = _distinct(
-            [item for chunk in (*earlier, final) for item in (getattr(chunk, "media", None) or ())],
-            lambda item: (getattr(item, "mp3_url", ""), getattr(item, "url", ""))
-            if getattr(item, "mp3_url", "") or getattr(item, "url", "") else id(item),
-        )
-        self.images = list(getattr(final, "images", None) or ())
-        self.videos = list(getattr(final, "videos", None) or ())
-        self.candidates = getattr(final, "candidates", None)
-        chosen = getattr(final, "chosen", 0)
-        if isinstance(self.candidates, (list, tuple)) and isinstance(chosen, int) and 0 <= chosen < len(self.candidates):
-            selected = self.candidates[chosen]
-            if hasattr(selected, "generated_images") or hasattr(selected, "generated_videos"):
-                generated = _distinct(
-                    [item for chunk in (*earlier, final) for item in _selected_generated_images(chunk)],
-                    lambda item: getattr(item, "url", None) or id(item),
-                )
-                self.images = _distinct([*self.images, *generated], lambda item: getattr(item, "url", None) or id(item))
-                videos = _distinct(
-                    [item for chunk in (*earlier, final) for item in _selected_generated_videos(chunk)],
-                    lambda item: getattr(item, "url", None) or id(item),
-                )
-                self.videos = _distinct([*self.videos, *videos], lambda item: getattr(item, "url", None) or id(item))
-                self.candidates = list(self.candidates)
-                self.candidates[chosen] = _CandidateView(selected, generated, videos)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._final, name)
 
 
 async def generate_media_response(
@@ -267,47 +211,77 @@ async def generate_media_response(
     checkpoint: Callable[[Any], None] | None = None,
 ) -> Any:
     """Keep the CID durable as soon as a stream yields it; do not restart work."""
+    account = MediaAccount.observe(client)
     observed: set[str] = set()
-    seen_cids: set[str] = set()
     progress = progress or MediaGenerationProgress()
-    responses: list[Any] = []
-    last_identified: Any = None
+    progress.account = account
+    collector = MediaReplyCollector()
+    original_cid: str | None = None
+    native_mode = False
+    active = True
 
     def observe(response: Any) -> None:
-        nonlocal last_identified
-        cid = response_chat_id(response)
-        if cid and checkpoint is not None:
-            checkpoint(response)
+        nonlocal original_cid
+        identity = checkpoint_identity(response)
+        cid = identity.cid
+        if not active:
+            if cid and checkpoint is not None and original_cid in (None, cid):
+                # A late protected-worker receipt may still preserve the
+                # opaque original CID; never register cleanup or assets.
+                original_cid = cid
+                checkpoint(SimpleNamespace(cid=cid, metadata=[cid],
+                                           _mcp_native_media=getattr(response, "_mcp_native_media", False)))
+            return
         if cid:
-            last_identified = response
+            if original_cid is not None and cid != original_cid:
+                raise MediaReplyUnverified("The generated media conversation changed.")
+            original_cid = cid
+        # Checkpoint immutable routing rather than a mutable SDK reply.
+        # The original CID is still safe for the existing protected operation
+        # when account/worker ownership is lost, not for a new cleanup queue.
+        routing = SimpleNamespace(
+            cid=cid or "", rid=identity.rid or "", rcid=identity.rcid or "",
+            metadata=[cid, identity.rid, identity.rcid] if identity.rcid else
+                     [cid, identity.rid] if identity.rid else [cid] if cid else [],
+            _mcp_native_media=getattr(response, "_mcp_native_media", False),
+            _mcp_model_selection=getattr(response, "_mcp_model_selection", None),
+        )
+        if not account.matches():
+            if cid and checkpoint is not None:
+                checkpoint(SimpleNamespace(cid=cid, metadata=[cid], _mcp_native_media=routing._mcp_native_media))
+            raise MediaReplyUnverified("The original media account changed.")
+        if cid and checkpoint is not None:
+            checkpoint(routing)
+        if cid:
             progress.last_chat_id = cid
-            seen_cids.add(cid)
         if cid and cid not in observed:
             try:
                 protected_inline = checkpoint is None
                 registration = schedule_cleanup(
-                    response, retain_chat=retain_chat or protected_inline,
+                    routing, retain_chat=retain_chat or protected_inline,
                     delete_after_seconds=(delete_after_seconds if retain_chat or protected_inline else
                                           max(IN_PROGRESS_CLEANUP_SECONDS, delete_after_seconds or 0)),
                     source=f"{source}:in_progress",
                 )
                 observation = getattr(registration, "cleanup_observation", registration)
-                if not isinstance(observation, CleanupObservation) or observation.state in {
-                    CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE,
-                }:
+                if (not isinstance(observation, CleanupObservation)
+                        or observation.upstream_chat_id not in (None, cid)
+                        or observation.state in {CleanupState.FAILED, CleanupState.INVALID_ID, CleanupState.NOT_APPLICABLE}):
                     progress.registration_failures[cid] = (
-                        observation if isinstance(observation, CleanupObservation) else CleanupObservation(
-                            state=CleanupState.FAILED, upstream_chat_id=cid, source=f"{source}:in_progress",
-                        )
+                        observation if isinstance(observation, CleanupObservation) and observation.upstream_chat_id == cid
+                        else CleanupObservation(state=CleanupState.FAILED, upstream_chat_id=cid, source=f"{source}:in_progress")
                     )
-                    return
+                else:
+                    progress.registration_failures.pop(cid, None)
+                    observed.add(cid)
             except Exception:
                 progress.registration_failures[cid] = CleanupObservation(
                     state=CleanupState.FAILED, upstream_chat_id=cid, source=f"{source}:in_progress",
                 )
-                return
-            progress.registration_failures.pop(cid, None)
-            observed.add(cid)
+        if not account.matches():
+            raise MediaReplyUnverified("The original media account changed.")
+        if not native_mode and getattr(response, "candidates", None):
+            collector.observe(MediaFrame.observe(response), terminal=False)
 
     from .native_media_generation import NativeMediaGenerationError, generate_native_media_response, native_media_enabled
 
@@ -324,6 +298,7 @@ async def generate_media_response(
     ):
         raise NativeMediaGenerationError("INVALID_ARGUMENT")
     if native_media_enabled(client, media_type, transport):
+        native_mode = True
         native_kwargs: dict[str, Any] = {
             "arguments": arguments,
             "media_type": media_type,
@@ -334,7 +309,10 @@ async def generate_media_response(
         }
         if output_format is not None:
             native_kwargs["output_format"] = output_format
-        return await generate_native_media_response(client, **native_kwargs)
+        try:
+            return await generate_native_media_response(client, **native_kwargs)
+        finally:
+            active = False
     if music_duration is not None or music_vocals is not None or music_genre is not None:
         raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
 
@@ -395,7 +373,7 @@ async def generate_media_response(
             if callable(stream_method):
                 async for response in stream_method(**arguments):
                     observe(response)
-                    responses.append(response)
+                    collector.observe(MediaFrame.observe(response))
             else:
                 fallback_arguments = arguments
                 try:
@@ -408,7 +386,18 @@ async def generate_media_response(
                     pass
                 response = await client.generate_content(**fallback_arguments)
                 observe(response)
-                responses.append(response)
+                frame = MediaFrame.observe(response)
+                collector.observe(frame)
+                # An older single-response adapter has no native candidate
+                # provenance. Preserve its direct return/saver and cleanup
+                # compatibility; no earlier media is promoted into it.
+                if not frame.selected and frame.identity.rcid is None and checkpoint is None:
+                    account.check()
+                    try:
+                        response._mcp_media_owner = account.owner
+                    except (AttributeError, TypeError, ValueError):
+                        return collector.result()
+                    return response
     except BaseException:
         # Preserve the original failure or cancellation even if the final
         # best-effort observation cannot be durably registered.
@@ -418,12 +407,10 @@ async def generate_media_response(
             except BaseException:
                 pass
         raise
-    if not responses:
-        raise RuntimeError("Media generation returned no response.")
-    final = responses[-1]
-    identity = _identity(final)
-    matches = [response for response in responses[:-1] if identity is not None and _identity(response) == identity]
-    metadata = getattr(last_identified, "metadata", None) if len(seen_cids) == 1 else None
-    if not matches and (response_chat_id(final) or not metadata):
-        return final
-    return _ResponseView(final, matches, metadata)
+    finally:
+        active = False
+    if not account.matches():
+        raise MediaReplyUnverified("The original media account changed.")
+    result = collector.result()
+    account.check()
+    return result

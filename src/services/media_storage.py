@@ -17,6 +17,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Optional, cast
 
 from ..domain import Artifact, ArtifactKind, ArtifactState
+from gemini_web_core.infrastructure.account_identity import current_account_key
 from .artifacts import (artifact_from_local_path, artifact_id, classify_artifact_state, detect_av_mime_type,
                         detect_image_mime_type, probe_playable_av_tracks, response_image_items, reusable_artifact_uri)
 
@@ -520,9 +521,18 @@ async def _save_generated_media(
     can_publish: Callable[[], bool] = lambda: True,
 ) -> "_MediaSaveOutcome":
     """Stage all upstream downloads, verify them and publish only durable local bytes."""
+    expected_owner = getattr(response, "_mcp_media_owner", current_account_key())
+    original_can_publish = can_publish
+
+    def owner_can_publish() -> bool:
+        return current_account_key() == expected_owner and original_can_publish()
+
+    can_publish = owner_can_publish
     media_items = media_items if media_items is not None else _response_media_items(response, media_type)
     if not media_items:
         return _MediaSaveOutcome()
+    if not can_publish():
+        return _MediaSaveOutcome(failures=("media_owner_changed",))
     if not _valid_media_filename(filename):
         return _MediaSaveOutcome(failures=("invalid_filename",))
     original_destination = Path(output_dir or "generated_media").expanduser().absolute()
@@ -883,7 +893,7 @@ def _response_media_items(response, media_type: str) -> list:
             return videos
         return [
             item for item in response_image_items(response, generated_only=True)
-            if type(item).__name__ == "AnimatedGeneratedImage"
+            if getattr(item, "_mcp_asset_type", type(item).__name__) == "AnimatedGeneratedImage"
             or str(getattr(item, "title", "") or "").lower().endswith(".gif")
         ]
     return list(getattr(response, "media", None) or [])

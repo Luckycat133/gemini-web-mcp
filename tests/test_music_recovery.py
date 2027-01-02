@@ -26,7 +26,7 @@ def test_music_readback_filters_to_matching_turn_and_candidate():
 
         async def _batch_execute(self, *_args, **_kwargs):
             self.calls += 1
-            return SimpleNamespace(text=wire)
+            return SimpleNamespace(status_code=200, text=wire)
 
     client = Client()
     media = asyncio.run(fetch_music_media_from_chat(client, "c_chat", rid="r_new", rcid="rc_new"))
@@ -59,7 +59,7 @@ def test_music_readback_never_promotes_empty_or_changed_shape(body):
 
     class Client:
         async def _batch_execute(self, *_args, **_kwargs):
-            return SimpleNamespace(text=wire)
+            return SimpleNamespace(status_code=200, text=wire)
 
     assert asyncio.run(fetch_music_media_from_chat(Client(), "c_a", rid="r_a")) == []
 
@@ -77,7 +77,7 @@ def _strict_music_client(body, *, rejection=False):
     wire = json.dumps([["wrb.fr", rpc_id, json.dumps(body)]]) if not rejection else "invalid envelope"
     class Client:
         async def _batch_execute(self, *_args, **_kwargs):
-            return SimpleNamespace(text=wire)
+            return SimpleNamespace(status_code=200, text=wire)
     return Client()
 
 

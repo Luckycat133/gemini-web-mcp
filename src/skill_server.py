@@ -1257,6 +1257,7 @@ async def create(
         if resolution is not None:
             media_kwargs["resolution"] = resolution
         response = await generate_media_response(client, **media_kwargs)
+        progress.check_account()
         input_artifacts = _skill_input_artifacts(
             safe_image_path,
             requested_model,
@@ -1279,6 +1280,7 @@ async def create(
             effective_backend=effective_backend, observed_backend=observed_backend_from_response(response),
             source_chat_id=response_chat_id(response),
         )
+        progress.check_account()
         data, result = _skill_media_result(
             response,
             input_artifacts,
@@ -1305,8 +1307,8 @@ async def create(
         if saved_media.lines:
             content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
         deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat or deferred,
+        cleanup = await progress.finalize(
+            finalize_remote_chat_cleanup_from_response, response, retain_chat=retain_chat or deferred,
             delete_after_seconds=delete_after_seconds,
             source=f"skill_create:{media_type}" + (":deferred" if deferred else ""),
         )
@@ -1322,9 +1324,9 @@ async def create(
             requested_model=requested_model,
             request_model=request_model,
             effective_backend=effective_backend,
-            input_artifacts=input_artifacts,
+            input_artifacts=input_artifacts if progress.account_matches() else (),
             media_type=media_type,
-            source_chat_id=progress.last_chat_id,
+            source_chat_id=progress.public_chat_id,
         )
         result = artifact_exception_result(
             e,
@@ -1339,7 +1341,7 @@ async def create(
             use_result_data=True,
         )
     finally:
-        if response is not None and not cleanup_finalized:
+        if response is not None and not cleanup_finalized and progress.account_matches():
             try:
                 deferred = is_response_queued(response) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(
@@ -1452,6 +1454,7 @@ async def edit(
         if output_format is not None:
             edit_media_kwargs["output_format"] = output_format
         response = await generate_media_response(client, **edit_media_kwargs)
+        progress.check_account()
         input_artifacts = _skill_input_artifacts(
             safe_image_path or image_path,
             requested_model,
@@ -1465,6 +1468,7 @@ async def edit(
             requested_model=requested_model, request_model=request_model, effective_backend=effective_backend,
             observed_backend=observed_backend_from_response(response), source_chat_id=response_chat_id(response),
         )
+        progress.check_account()
         data, result = _skill_media_result(
             response,
             input_artifacts,
@@ -1484,8 +1488,8 @@ async def edit(
         if saved_media.lines:
             content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
         deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
-        cleanup = await finalize_remote_chat_cleanup_from_response(
-            response, retain_chat=retain_chat or deferred,
+        cleanup = await progress.finalize(
+            finalize_remote_chat_cleanup_from_response, response, retain_chat=retain_chat or deferred,
             delete_after_seconds=delete_after_seconds,
             source="skill_edit" + (":deferred" if deferred else ""),
         )
@@ -1501,9 +1505,9 @@ async def edit(
             requested_model=requested_model,
             request_model=request_model,
             effective_backend=effective_backend,
-            input_artifacts=input_artifacts,
+            input_artifacts=input_artifacts if progress.account_matches() else (),
             media_type="image_edit",
-            source_chat_id=progress.last_chat_id,
+            source_chat_id=progress.public_chat_id,
         )
         result = artifact_exception_result(
             e,
@@ -1518,7 +1522,7 @@ async def edit(
             use_result_data=True,
         )
     finally:
-        if response is not None and not cleanup_finalized:
+        if response is not None and not cleanup_finalized and progress.account_matches():
             try:
                 deferred = is_response_queued(response) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(

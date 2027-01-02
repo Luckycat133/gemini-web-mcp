@@ -9,8 +9,8 @@ import inspect
 import os
 from pathlib import Path
 import re
-from types import SimpleNamespace
-from typing import Any
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, cast
 
 from gemini_web_core.constants import (
     gemini_4_model_family, is_generation_failure_reply, is_music_notation_reply,
@@ -18,10 +18,11 @@ from gemini_web_core.constants import (
 )
 from gemini_web_core.domain.results import classify_exception
 from gemini_web_core.infrastructure.account_identity import current_account_key
-from ..infrastructure.native_media_browser import run_native_media_browser
+from ..infrastructure.native_media_browser import _allowed_media_url, run_native_media_browser
 from gemini_web_core.infrastructure.rpc_contracts import read_completed_empty_media_turn, read_completed_music_failure_turn
 from ..tools.utils import validate_optional_image_path, validate_optional_video_path
 from gemini_web_core.services.client_timeouts import client_readback_scope
+from .media_reply_evidence import MediaReplyUnverified, exact_history_media_response, media_identity
 from .media_generation import MusicDuration, MusicGenre, MusicVocals, music_option_arguments, music_options_error
 from gemini_web_core.services.model_policy import ModelPolicyError, ModelSelection, account_model_tier, membership_restriction, model_policy_family
 
@@ -55,10 +56,27 @@ class _NativeMedia:
     """Expose observed bytes to the existing independent media-storage verifier."""
 
     def __init__(self, asset: dict[str, Any], kind: str, client: Any, account_matches: Callable[[], bool]):
-        self._asset, self._client, self._account_matches = asset, client, account_matches
-        self.url = asset["url"] if kind == "video" else ""
-        self.mp3_url = asset["url"] if kind == "music" else ""
+        try:
+            url, body, size = asset.get("url"), asset.get("content"), asset.get("byte_size")
+            if (asset.get("kind") != kind or not isinstance(url, str) or not _allowed_media_url(url)
+                    or body is None and url.startswith("blob:")
+                    or body is not None and (not isinstance(body, bytes) or not 0 < len(body) <= _MAX_MEDIA_BYTES)
+                    or size is not None and (type(size) is not int or not 0 < size <= _MAX_MEDIA_BYTES
+                                             or body is not None and size != len(body))):
+                raise ValueError
+        except (AttributeError, TypeError, ValueError):
+            raise MediaReplyUnverified("The native media asset could not be verified.") from None
+        self._asset = MappingProxyType({"url": url, "content": body, "byte_size": size})
+        self._client, self._account_matches, self._kind = client, account_matches, kind
         self.title = None
+
+    @property
+    def url(self) -> str:
+        return cast(str, self._asset["url"]) if self._kind == "video" else ""
+
+    @property
+    def mp3_url(self) -> str:
+        return cast(str, self._asset["url"]) if self._kind == "music" else ""
 
     async def save(self, *, path: str, filename: str, download_type: str | None = None, **_: Any) -> dict[str, str]:
         if not self._account_matches():
@@ -83,23 +101,13 @@ class _NativeMedia:
 
 
 def _exact_new_chat_response(history: Any, chat_id: str) -> Any | None:
-    """A fresh native chat must have one observed model turn and one candidate."""
-    outputs = []
-    for turn in getattr(history, "turns", ()) or ():
-        response = getattr(turn, "model_output", None)
-        if getattr(turn, "role", None) != "model" or response is None:
-            continue
-        metadata = getattr(response, "metadata", ())
-        candidates = getattr(response, "candidates", ())
-        if (not isinstance(metadata, (list, tuple)) or len(metadata) < 2 or metadata[0] != chat_id
-                or not isinstance(metadata[1], str) or not metadata[1].startswith("r_")
-                or not isinstance(candidates, (list, tuple)) or len(candidates) != 1
-                or not isinstance(getattr(candidates[0], "rcid", None), str)
-                or not candidates[0].rcid.startswith("rc_")
-                or (len(metadata) > 2 and metadata[2] and metadata[2] != candidates[0].rcid)):
-            return None
-        outputs.append(response)
-    return outputs[0] if len(outputs) == 1 else None
+    return exact_history_media_response(history, chat_id)
+
+
+def _client_psid(client: Any) -> str | None:
+    jar = getattr(client, "cookies", None)
+    value = jar.get("__Secure-1PSID") if jar is not None else None
+    return value if isinstance(value, str) and value else None
 
 
 async def read_native_media_response(
@@ -109,22 +117,39 @@ async def read_native_media_response(
     """Read a unique native-owned turn without selecting another turn or starting work."""
     if not _CHAT_ID.fullmatch(chat_id) or kind not in {"music", "video"}:
         return None
+    owner = current_account_key()
+    try:
+        psid = _client_psid(client)
+        if hasattr(client, "cookies") and psid is None:
+            return None
+    except Exception:
+        return None
+
+    def account_bound() -> bool:
+        try:
+            return (current_account_key() == owner and (psid is None or
+                    os.environ.get("GEMINI_PSID") == psid and _client_psid(client) == psid))
+        except Exception:
+            return False
+
+    if not account_bound():
+        return None
     media_read = getattr(client, "read_chat_for_media", None)
     read = media_read if callable(media_read) else client.read_chat
-    # Keep the timeout in the caller task: a child wait_for can swallow cancel
-    # if the read completes at the same time on Python 3.11.
+    # Preserve the original caller-task cancellation boundary.
     async with asyncio.timeout(timeout):
         history = await read(chat_id)
-    output = _exact_new_chat_response(history, chat_id)
-    if output is None:
+    if not account_bound():
         return None
-    response = SimpleNamespace(metadata=list(output.metadata), rcid=output.candidates[0].rcid,
-        text=getattr(output, "text", ""), images=[], videos=list(getattr(output, "videos", ()) or ()),
-        media=list(getattr(output, "media", ()) or ()), candidates=None,
-        _mcp_model_selection=selection, _mcp_native_media=True)
+    output = _exact_new_chat_response(history, chat_id)
+    if output is None or not account_bound():
+        return None
+    response = SimpleNamespace(metadata=list(output.metadata), rcid=output.rcid,
+        text=output.text, images=[], videos=list(output.videos), media=list(output.media), candidates=None,
+        _mcp_model_selection=selection, _mcp_native_media=True, _mcp_media_owner=owner)
     if observe is not None:
         observe(response)
-    return response
+    return response if account_bound() else None
 
 
 async def _verified_native_failure(client: Any, response: Any, chat_id: str, kind: str, *, timeout: float) -> bool:
@@ -206,6 +231,7 @@ async def generate_native_media_response(
                 raise NativeMediaGenerationError("INVALID_ARGUMENT")
         else:
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
+    owner = current_account_key()
     requested = arguments.get("model") or "flash"
     selected = client._resolve_policy_model(requested)
     tier = account_model_tier(client)
@@ -219,7 +245,6 @@ async def generate_native_media_response(
     label = f"4 {family.title()}" if family else selected.display_name
     if not isinstance(label, str) or not label.strip():
         raise ModelPolicyError("The discovered model has no verified native selector label.")
-    owner = current_account_key()
     try:
         cookies = dict(client.cookies.items())
     except (AttributeError, TypeError, ValueError):
@@ -227,9 +252,12 @@ async def generate_native_media_response(
     psid = cookies.get("__Secure-1PSID")
 
     def account_matches() -> bool:
-        return bool(owner and psid and current_account_key() == owner
-                    and os.environ.get("GEMINI_PSID") == psid
-                    and client.cookies.get("__Secure-1PSID") == psid)
+        try:
+            return bool(owner and psid and current_account_key() == owner
+                        and os.environ.get("GEMINI_PSID") == psid
+                        and client.cookies.get("__Secure-1PSID") == psid)
+        except Exception:
+            return False
 
     if not account_matches():
         raise NativeMediaGenerationError("AUTH_REQUIRED")
@@ -238,30 +266,40 @@ async def generate_native_media_response(
                        if thinking_level != "standard" else None)
     selection = ModelSelection(str(requested), selected.model_name, None, effective_level is not None, effective_level)
 
-    observed_chats: set[str] = set()
+    observed_chat: str | None = None
+    observed_turn: tuple[str, str, str] | None = None
     on_chat_seen = False
     readback_lock = asyncio.Lock()
     readback_rate_limited = False
 
     async def readback(chat_id: str, read_timeout: float) -> Any | None:
-        nonlocal readback_rate_limited
+        nonlocal readback_rate_limited, observed_turn
         async with readback_lock:
             if readback_rate_limited or not account_matches():
                 return None
             try:
-                return await read_native_media_response(client, chat_id, media_type, selection, timeout=read_timeout)
+                response = await read_native_media_response(client, chat_id, media_type, selection, timeout=read_timeout)
             except Exception as error:
                 readback_rate_limited = classify_exception(error).error_code == "RATE_LIMITED"
                 return None
+            if response is None or not account_matches():
+                return None
+            identity = media_identity(response).exact
+            if identity is None or identity[0] != chat_id or observed_turn is not None and identity != observed_turn:
+                raise NativeMediaGenerationError("READBACK_UNVERIFIED", submitted=True, chat_id=observed_chat)
+            observed_turn = identity
+            return response
 
     async def on_chat(chat_id: str) -> None:
-        nonlocal on_chat_seen
+        nonlocal on_chat_seen, observed_chat
         on_chat_seen = True
-        if not _CHAT_ID.fullmatch(chat_id):
-            raise NativeMediaGenerationError("UPSTREAM_CHANGED", submitted=True)
-        if chat_id in observed_chats:
+        if not isinstance(chat_id, str) or not _CHAT_ID.fullmatch(chat_id):
+            raise NativeMediaGenerationError("UPSTREAM_CHANGED", submitted=True, chat_id=observed_chat)
+        if observed_chat is not None:
+            if observed_chat != chat_id:
+                raise NativeMediaGenerationError("UPSTREAM_CHANGED", submitted=True, chat_id=observed_chat)
             return
-        observed_chats.add(chat_id)
+        observed_chat = chat_id
         observe(SimpleNamespace(metadata=[chat_id], rcid="", _mcp_model_selection=selection, _mcp_native_media=True))
         response = await readback(chat_id, 5)
         if response is not None and account_matches():
@@ -303,12 +341,14 @@ async def generate_native_media_response(
                 # DOM observation stays local and wakes this wait immediately when ready.
                 # History is only a slower recovery path, not a per-frame network poll.
                 await asyncio.wait({browser}, timeout=_HISTORY_POLL_SECONDS)
-                if browser.done() or not observed_chats or readback_rate_limited or not account_matches():
+                if browser.done() or observed_chat is None or readback_rate_limited or not account_matches():
                     continue
-                chat_id = next(iter(observed_chats))
+                chat_id = observed_chat
                 recovered = await readback(chat_id, 5.0)
                 if recovered is not None and account_matches():
                     observe(recovered)
+                    if not account_matches():
+                        continue
                     items = getattr(recovered, "media" if media_type == "music" else "videos", ()) or ()
                     try:
                         terminal = bool(items) or await _verified_native_failure(client, recovered, chat_id, media_type,
@@ -328,7 +368,7 @@ async def generate_native_media_response(
                 await browser
         if not (browser_attempt == 0 and result.state == "unverified" and result.error_code == "TIMED_OUT"
                 and result.submitted is False and result.chat_id is None and not result.media
-                and result.stage not in {"send", "observe"} and not on_chat_seen and not observed_chats
+                and result.stage not in {"send", "observe"} and not on_chat_seen and observed_chat is None
                 and not readback_rate_limited and account_matches()):
             break
     if result.chat_id:
@@ -347,6 +387,8 @@ async def generate_native_media_response(
     if response is None or not account_matches():
         raise NativeMediaGenerationError("READBACK_UNVERIFIED", submitted=True, chat_id=result.chat_id)
     observe(response)
+    if not account_matches():
+        raise NativeMediaGenerationError("READBACK_UNVERIFIED", submitted=True, chat_id=observed_chat)
     if result.state != "ready" or not result.media:
         response.native_error_code = result.error_code
         if getattr(result, "error_message", None):
@@ -358,8 +400,15 @@ async def generate_native_media_response(
         response.native_media_submitted = True
         response.native_model_selector_verified = True
         return response
-    assets = [_NativeMedia(asset, media_type, client, account_matches) for asset in result.media]
+    try:
+        assets = [_NativeMedia(asset, media_type, client, account_matches) for asset in result.media]
+        if len({asset.url or asset.mp3_url for asset in assets}) != len(assets):
+            raise MediaReplyUnverified("Duplicate native media asset.")
+    except (MediaReplyUnverified, TypeError):
+        raise NativeMediaGenerationError("READBACK_UNVERIFIED", submitted=True, chat_id=observed_chat) from None
+    if not account_matches():
+        raise NativeMediaGenerationError("READBACK_UNVERIFIED", submitted=True, chat_id=observed_chat)
     return SimpleNamespace(metadata=list(response.metadata), rcid=response.rcid,
         text=getattr(response, "text", ""), images=[], videos=assets if media_type == "video" else [],
         media=assets if media_type == "music" else [], candidates=None, _mcp_model_selection=selection,
-        native_media_submitted=True, native_model_selector_verified=True, _mcp_native_media=True)
+        native_media_submitted=True, native_model_selector_verified=True, _mcp_native_media=True, _mcp_media_owner=owner)

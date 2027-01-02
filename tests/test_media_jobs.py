@@ -1295,7 +1295,7 @@ def test_abc_refusal_uses_real_strict_raw_card_evidence(monkeypatch, complete):
     body = [[[[None, "r_one"], None, None, [[candidate]]]]]
     rpc_id = get_contract("media.music_chat").rpc_id
     wire = json.dumps([["wrb.fr", rpc_id, json.dumps(body)]])
-    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=SimpleNamespace(text=wire)))
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=SimpleNamespace(status_code=200, text=wire)))
     monkeypatch.setattr(wrapper, "finalize_remote_chat_cleanup_from_response", AsyncMock(
         return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one")))
     record = _record()
@@ -1336,7 +1336,7 @@ def test_music_error_card_requires_notice_and_verified_exact_turn(monkeypatch, c
     body = [[[[None, rid], None, None, [[candidate]]]]]
     rpc_id = get_contract("media.music_chat").rpc_id
     wire = json.dumps([["wrb.fr", rpc_id, json.dumps(body)]])
-    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=SimpleNamespace(text=wire)))
+    client = SimpleNamespace(_batch_execute=AsyncMock(return_value=SimpleNamespace(status_code=200, text=wire)))
     monkeypatch.setattr(wrapper, "finalize_remote_chat_cleanup_from_response", AsyncMock(
         return_value=CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_one")))
     record = _record()

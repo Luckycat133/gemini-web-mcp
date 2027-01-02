@@ -38,7 +38,10 @@ from .media_checkpoint import (checkpoint_artifacts, read_pending_media_checkpoi
                                verify_media_checkpoint_ledger, write_pending_media_checkpoint)
 from .media_storage import ImageDecoderUnavailable, _save_generated_media, _valid_media_filename, require_image_decoder
 from gemini_web_core.services.model_policy import model_selection_from_response
-from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat, music_response_identity
+from .music_recovery import MusicErrorCardObserved, fetch_music_media_from_chat
+from .media_reply_evidence import (
+    MediaAccount, MediaReplyUnverified, checkpoint_identity, exact_history_media_response, media_identity,
+)
 from .native_media_generation import NativeMediaGenerationError, native_media_enabled, read_native_media_response
 from gemini_web_core.services.web_context_transport import fetch_workflow_turn
 
@@ -107,15 +110,8 @@ class _LostMediaLease(RuntimeError):
 def _checkpoint(store: Any, operation_id: str, token: str, response: Any) -> None:
     record = store.get(operation_id) if hasattr(store, "get") else None
     account_changed = record is not None and not operation_account_matches(record)
-    cid = response_chat_id(response) or ""
-    metadata: Any = getattr(response, "metadata", ())
-    rid = metadata[1] if isinstance(metadata, (list, tuple)) and len(metadata) > 1 else ""
-    try:
-        rcid = getattr(response, "rcid", "")
-    except (IndexError, AttributeError):
-        rcid = ""
-    if not rcid and isinstance(metadata, (list, tuple)) and len(metadata) > 2:
-        rcid = metadata[2]
+    identity = checkpoint_identity(response)
+    cid, rid, rcid = identity.cid or "", identity.rid or "", identity.rcid or ""
     selection = model_selection_from_response(response)
     selected: dict[str, Any] = {"selected_model": selection.effective_model} if selection is not None else {}
     if getattr(response, "_mcp_native_media", False) is True:
@@ -174,61 +170,12 @@ def _rate_limited_read(error: Exception, record: Any, *, store: Any, token: str)
 
 
 def _matching_response(history: Any, cid: str, rid: str, rcid: str) -> Any | None:
-    for turn in getattr(history, "turns", ()) or ():
-        response = getattr(turn, "model_output", None)
-        if getattr(turn, "role", None) != "model" or response is None:
-            continue
-        metadata: Any = getattr(response, "metadata", ())
-        if len(metadata) < 2 or metadata[0] != cid or metadata[1] != rid:
-            continue
-        for index, candidate in enumerate(getattr(response, "candidates", ()) or ()):
-            if getattr(candidate, "rcid", None) != rcid:
-                continue
-            copy = getattr(response, "model_copy", None)
-            if callable(copy):
-                return copy(update={"chosen": index})
-            return SimpleNamespace(metadata=metadata, candidates=response.candidates, chosen=index, rcid=rcid,
-                                   text=getattr(candidate, "text", ""),
-                                   images=getattr(candidate, "generated_images", ()),
-                                   videos=getattr(candidate, "generated_videos", ()),
-                                   media=getattr(candidate, "generated_media", ()))
-    return None
+    return exact_history_media_response(history, cid, rid, rcid)
 
 
 def _recover_exact_chat_response(history: Any, cid: str, expected_rid: str | None = None) -> Any | None:
-    """Recover a single unambiguous turn (rid, rcid) from read_chat when checkpointing lagged."""
-    outputs = []
-    for turn in getattr(history, "turns", ()) or ():
-        response = getattr(turn, "model_output", None)
-        if getattr(turn, "role", None) != "model" or response is None:
-            continue
-        metadata: Any = getattr(response, "metadata", ())
-        candidates = getattr(response, "candidates", ()) or ()
-        if (not isinstance(metadata, (list, tuple)) or len(metadata) < 2 or metadata[0] != cid
-                or not isinstance(metadata[1], str) or not metadata[1].startswith("r_")
-                or (expected_rid and metadata[1] != expected_rid)
-                or not isinstance(candidates, (list, tuple)) or len(candidates) != 1):
-            continue
-        rcid = getattr(candidates[0], "rcid", None)
-        if not isinstance(rcid, str) or not rcid.startswith("rc_"):
-            continue
-        if len(metadata) > 2 and metadata[2] and metadata[2] != rcid:
-            continue
-        copy = getattr(response, "model_copy", None)
-        if callable(copy):
-            outputs.append(copy(update={"chosen": 0}))
-        else:
-            outputs.append(SimpleNamespace(
-                metadata=metadata,
-                candidates=candidates,
-                chosen=0,
-                rcid=rcid,
-                text=getattr(candidates[0], "text", getattr(response, "text", "")),
-                images=getattr(candidates[0], "generated_images", getattr(response, "images", ())),
-                videos=getattr(candidates[0], "generated_videos", getattr(response, "videos", ())),
-                media=getattr(candidates[0], "generated_media", getattr(response, "media", ())),
-            ))
-    return outputs[0] if len(outputs) == 1 else None
+    """Recover only one independently observed, unambiguous media candidate."""
+    return exact_history_media_response(history, cid, expected_rid)
 
 
 async def _finish_media_rejection(
@@ -287,19 +234,18 @@ async def _save_response(
     if is_response_queued(response):
         _unknown(store, record.operation_id, token, queued=True)
         return
-    cid, rid, rcid = music_response_identity(response)
-    if not cid or not rid or not rcid:
-        has_media = any(getattr(response, name, None) for name in ("images", "videos", "media"))
-        if has_media:
-            get_fn = getattr(store, "get", None)
-            fresh = (get_fn(record.operation_id) if callable(get_fn) else None) or record
-            if not cid or cid == fresh.upstream_chat_id:
-                cid = cid or fresh.upstream_chat_id
-                rid = rid or fresh.upstream_response_id
-                rcid = rcid or fresh.upstream_candidate_id
-    if not cid or not rid or not rcid:
+    try:
+        identity = media_identity(response)
+    except MediaReplyUnverified:
+        _unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
+        return
+    if identity.exact is None:
+        # A persisted tuple is not evidence that an unidentified new asset
+        # belongs to it. The collector can bind a unique same-candidate tail;
+        # otherwise leave the original operation protected for exact recovery.
         _unknown(store, record.operation_id, token, phase="media_identity_incomplete")
         return
+    cid, rid, rcid = identity.exact
     text = getattr(response, "text", None)
     new_no_tool = record.media_type == "music" and (
         is_music_tool_unavailable_reply(text) or is_music_text_blueprint_reply(text)
@@ -670,6 +616,8 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
     except (VideoTransportChanged, VideoModeUnavailable) as error:
         code = "UPSTREAM_CHANGED" if isinstance(error, VideoTransportChanged) else "CAPABILITY_UNAVAILABLE"
         _unknown(store, operation_id, worker_token, phase="video_transport_unverified", code=code)
+    except MediaReplyUnverified:
+        _unknown(store, operation_id, worker_token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
     except WebWorkflowTransportChanged:
         _unknown(store, operation_id, worker_token, phase="media_transport_unverified", code="UPSTREAM_CHANGED")
     except asyncio.CancelledError:
@@ -715,14 +663,18 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
         return
     if not rejection_checkpointed and not native_identity_pending and (not rid or not rcid):
         try:
-            client = get_gemini_client()
             await await_before_deadline(initialize_client(), timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
             if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
                 return
-            read_history = getattr(client, "read_chat_for_media", client.read_chat)
+            client = get_gemini_client()
+            account = MediaAccount.observe(client)
+            if not operation_account_matches(record):
+                return
+            read_history = getattr(client, "read_chat_for_media", None) or client.read_chat
             history = await await_before_deadline(
                 read_history(cid, limit=10), timeout=MEDIA_READBACK_TIMEOUT_SECONDS,
             )
+            account.check()
         except Exception as error:
             if _rate_limited_read(error, record, store=store, token=worker_token):
                 return
@@ -742,7 +694,6 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
                                  readback_timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
         return
     try:
-        client = get_gemini_client()
         try:
             await await_before_deadline(initialize_client(), timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
@@ -750,6 +701,10 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
                 _unknown(store, record.operation_id, worker_token, phase="media_initialize_timeout", code="TIMED_OUT")
             return
         if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
+            return
+        client = get_gemini_client()
+        account = MediaAccount.observe(client)
+        if not operation_account_matches(record):
             return
         if rejection_checkpointed:
             await _finish_media_rejection(client, SimpleNamespace(cid=cid), record, store=store, token=worker_token,
@@ -777,13 +732,14 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
                 await _save_response(client, response, current, store=store, token=worker_token,
                                      readback_timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
             return
-        read_history = getattr(client, "read_chat_for_media", client.read_chat)
+        read_history = getattr(client, "read_chat_for_media", None) or client.read_chat
         matched: Any | None = None
         for attempt in range(MEDIA_READBACK_MAX_ATTEMPTS):
             if not store.is_worker_owner(record.operation_id, worker_token) or not operation_account_matches(record):
                 return
             if reconcile_owned_media_cleanup(store, record):
                 return
+            account.check()
             try:
                 history = await await_before_deadline(
                     read_history(cid, limit=10), timeout=MEDIA_READBACK_TIMEOUT_SECONDS,
@@ -802,6 +758,7 @@ async def recover_media_job(record: Any, *, store: Any, worker_token: str) -> No
                 return
             if not operation_account_matches(record):
                 return
+            account.check()
             if history is None:
                 # Upstream index is still lagging; report readback unverified
                 # without fabricating a match. Maintenance re-runs this job on

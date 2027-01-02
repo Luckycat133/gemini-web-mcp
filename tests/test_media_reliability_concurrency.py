@@ -14,6 +14,8 @@ import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from src.domain import ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus, CleanupState
 from gemini_web_core.domain.artifacts import Artifact
 from gemini_web_core.infrastructure.account_identity import current_account_key
@@ -136,15 +138,37 @@ def _setup_save_response(tmp_path, monkeypatch, checkpointed=True):
     return store, record, phases
 
 
+def _observed_media_tail(metadata, asset):
+    from src.services.media_reply_evidence import MediaFrame, MediaReplyCollector
+    collector = MediaReplyCollector()
+    collector.observe(MediaFrame.observe(SimpleNamespace(
+        metadata=["c_checkpointed", "r_checkpointed"], rcid="rc_checkpointed",
+        images=[], videos=[], media=[],
+    )))
+    collector.observe(MediaFrame.observe(SimpleNamespace(
+        metadata=metadata, rcid="rc_checkpointed", text="", images=[asset], videos=[], media=[],
+    )))
+    return collector.result()
+
+
 def test_save_response_falls_back_to_checkpointed_identity(tmp_path, monkeypatch):
-    """Final stream response carries images; rid/rcid are restored from the checkpoint."""
+    """A unique previously observed candidate can restore its cleared routing."""
     store, record, phases = _setup_save_response(tmp_path, monkeypatch)
-    response = SimpleNamespace(
-        metadata=["c_checkpointed"], text="", images=[object()], videos=[], media=[], candidates=[],
-    )
+    response = _observed_media_tail(["c_checkpointed"], object())
     asyncio.run(media_jobs._save_response(object(), response, record, store=store, token="worker"))
     assert "media_identity_incomplete" not in phases, phases
     assert store.get("op_image").state == "completed"
+
+
+@pytest.mark.parametrize("metadata", [["c_checkpointed"], []])
+def test_unidentified_asset_cannot_borrow_complete_checkpoint_identity(tmp_path, monkeypatch, metadata):
+    store, record, phases = _setup_save_response(tmp_path, monkeypatch)
+    response = SimpleNamespace(metadata=metadata, text="", images=[object()], videos=[], media=[], candidates=[])
+    asyncio.run(media_jobs._save_response(object(), response, record, store=store, token="worker"))
+    assert phases == ["media_identity_incomplete"]
+    assert store.get("op_image").cleanup_protected
+    media_jobs._save_generated_media.assert_not_awaited()
+    client_wrapper.finalize_remote_chat_cleanup_from_response.assert_not_awaited()
 
 
 def test_save_response_text_only_missing_rcid_no_checkpoint_fallback(tmp_path, monkeypatch):
@@ -158,11 +182,9 @@ def test_save_response_text_only_missing_rcid_no_checkpoint_fallback(tmp_path, m
 
 
 def test_save_response_fills_all_identity_from_checkpoint_when_response_cid_missing(tmp_path, monkeypatch):
-    """A response cid of None is populated entirely from the durably checkpointed identity."""
+    """A same-candidate stream receipt restores routing without guessing from storage."""
     store, record, phases = _setup_save_response(tmp_path, monkeypatch)
-    response = SimpleNamespace(
-        metadata=[], text="", images=[SimpleNamespace(url="https://example.com/img.png")], videos=[], media=[], candidates=[],
-    )
+    response = _observed_media_tail([], SimpleNamespace(url="https://example.com/img.png"))
     asyncio.run(media_jobs._save_response(object(), response, record, store=store, token="worker"))
     assert "media_identity_incomplete" not in phases, phases
     assert store.get("op_image").state == "completed"

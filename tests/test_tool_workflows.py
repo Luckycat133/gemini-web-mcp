@@ -2959,6 +2959,7 @@ def test_media_tool_recovers_music_urls_from_raw_chat_card():
     raw = [["wrb.fr", rpc_id, orjson.dumps(body).decode("utf-8")]]
 
     class FakeResponse:
+        status_code = 200
         text = orjson.dumps(raw).decode("utf-8")
 
     class FakeClient:

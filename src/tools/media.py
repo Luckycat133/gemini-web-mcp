@@ -30,6 +30,7 @@ from ..services.media_generation import (
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error, video_options_error,
 )
+from ..services.media_reply_evidence import MediaReplyUnverified
 from ..services.native_media_generation import native_media_enabled
 from ..services.native_media_inline import submit_and_wait_native_media
 from ..services import (
@@ -110,9 +111,9 @@ def _media_failure_response(
         requested_model=job.requested_model,
         request_model=job.request_model,
         effective_backend=job.backend_label,
-        input_artifacts=job.input_artifacts,
+        input_artifacts=job.input_artifacts if progress is None or progress.account_matches() else (),
         media_type=job.media_type,
-        source_chat_id=progress.last_chat_id if progress else None,
+        source_chat_id=progress.public_chat_id if progress else None,
     )
     result = artifact_exception_result(
         error,
@@ -502,13 +503,15 @@ def register_media_tools(mcp: MCPServer):
             )
         cleanup_finalized = False
         try:
+            progress.check_account()
             outcome = await _build_media_outcome(client, response, job, output_dir, filename)
+            progress.check_account()
             content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
             deferred = not retain_chat and (
                 outcome.artifacts_data.state == ArtifactState.QUEUED or bool(outcome.save_outcome.failures)
             )
-            cleanup = await finalize_remote_chat_cleanup_from_response(
-                response,
+            cleanup = await progress.finalize(
+                finalize_remote_chat_cleanup_from_response, response,
                 retain_chat=retain_chat or deferred,
                 delete_after_seconds=delete_after_seconds,
                 source=f"gemini_generate_media:{job.media_type}" + (":deferred" if deferred else ""),
@@ -518,8 +521,10 @@ def register_media_tools(mcp: MCPServer):
             finalized = attach_domain_result(content, result, use_result_data=True)
             cleanup_finalized = True
             return finalized
+        except MediaReplyUnverified as error:
+            return _media_failure_response(error, job, "The original media account could not be verified.", progress)
         finally:
-            if not cleanup_finalized:
+            if not cleanup_finalized and progress.account_matches():
                 try:
                     deferred = is_response_queued(response) and not retain_chat
                     schedule_remote_chat_cleanup_from_response(
