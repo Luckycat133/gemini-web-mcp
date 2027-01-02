@@ -20,13 +20,14 @@ _COOKIE_TOKEN_RE = re.compile(r"(__Secure-1PSID(?:TS|CC)?|SNlM0e|SAPISID|SIDCC)=
 _WIZ_ASSIGN_RE = re.compile(r"window\.WIZ_global_data\s*=\s*(\{.*?\});", re.DOTALL)
 _SENSITIVE_WIZ_KEYS = frozenset({"SNlM0e", "oPEP7c", "S06Grb", "FdrFJe", "cfb2h_secret"})
 _MAX_CAPTURE_READ_BYTES = 20 * 1024 * 1024
+_MAX_CDP_JSON_BYTES = 2 * 1024 * 1024
 
 
-def _core_redact(text: str) -> str:
+def _core_redact(text: str, known_secrets: tuple[str, ...] | list[str] = ()) -> str:
     try:
         from gemini_web_core.infrastructure.redaction import redact_text  # type: ignore[import-not-found]
 
-        return str(redact_text(text))
+        return str(redact_text(text, known_secrets=tuple(known_secrets)))
     except Exception:
         return text
 
@@ -91,21 +92,15 @@ class TwoPassRedactor:
         return "; ".join(kept)
 
     def scrub_text(self, text: str) -> str:
-        result = _core_redact(text)
+        result = _core_redact(text, self._secrets)
         for idx, secret in enumerate(sorted(self._secrets, key=len, reverse=True), start=1):
             placeholder = f"[REDACTED_SECRET_{idx}]"
-            variants = (
-                secret,
-                quote(secret, safe=""),
-                json.dumps(secret)[1:-1],
-            )
-            for variant in variants:
+            for variant in (secret, quote(secret, safe=""), json.dumps(secret)[1:-1]):
                 if variant and variant in result:
                     result = result.replace(variant, placeholder)
         result = _COOKIE_TOKEN_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", result)
         result = _EMAIL_RE.sub("[REDACTED_EMAIL]", result)
-        result = _HOME_PATH_RE.sub("[REDACTED_HOME]", result)
-        return result
+        return _HOME_PATH_RE.sub("[REDACTED_HOME]", result)
 
     def scrub_object(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -158,6 +153,12 @@ def _extract_known_core_protocol() -> tuple[str | None, set[str]]:
             val = getattr(core_constants, attr, None)
             if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9]{4,8}", val) and attr.isupper():
                 known_rpcs.add(val)
+        rpc_enum = getattr(core_constants, "RPC", None)
+        if rpc_enum is not None:
+            for member in rpc_enum:
+                mval = getattr(member, "value", None)
+                if isinstance(mval, str) and re.fullmatch(r"[A-Za-z0-9]{4,8}", mval):
+                    known_rpcs.add(mval)
     except Exception:
         pass
     try:
@@ -322,13 +323,18 @@ def _capture_from_cdp(cdp_url: str, redactor: TwoPassRedactor, *, timeout: float
         raise CliUsageError("--cdp-url must start with http:// or https://.", error_kind="misuse", exit_code=2)
     list_url = base if base.endswith("/json") else f"{base}/json"
     with urlopen(list_url, timeout=timeout) as resp:  # noqa: S310
-        targets = json.loads(resp.read().decode("utf-8"))
+        raw_bytes = resp.read(_MAX_CDP_JSON_BYTES + 1)
+    if len(raw_bytes) > _MAX_CDP_JSON_BYTES:
+        raise ConnectionError(f"CDP /json target list exceeded {_MAX_CDP_JSON_BYTES} bytes.")
+    targets = json.loads(raw_bytes.decode("utf-8"))
     if not isinstance(targets, list):
         raise ConnectionError("Unexpected CDP /json target payload.")
-    gemini_targets = [
-        t for t in targets
-        if isinstance(t, dict) and "gemini.google.com" in str(t.get("url") or "")
-    ]
+
+    def _is_gemini_url(candidate: str) -> bool:
+        host = (urlsplit(candidate).hostname or "").lower()
+        return host == "gemini.google.com" or host.endswith(".gemini.google.com")
+
+    gemini_targets = [t for t in targets if isinstance(t, dict) and _is_gemini_url(str(t.get("url") or ""))]
     for target in gemini_targets:
         redactor.collect_from_url(str(target.get("url") or ""))
     endpoints = sorted({redactor.scrub_text(str(t.get("url") or "")) for t in gemini_targets})
@@ -352,13 +358,10 @@ def write_scrubbed_capture(output_path: Path, payload: dict[str, Any], redactor:
     if redactor.contains_unredacted_secret(serialized):
         raise CliUsageError(
             "Refused to write drift capture because an unredacted secret remained in output.",
-            error_kind="secret_in_output",
-            exit_code=1,
-            code="SECRET_IN_OUTPUT",
+            error_kind="secret_in_output", exit_code=1, code="SECRET_IN_OUTPUT",
         )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(output_path, flags, 0o600)
+    fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         try:
             os.fchmod(fd, 0o600)

@@ -64,7 +64,12 @@ def _purge_directory_files(
 ) -> dict[str, int]:
     """Scan and safely unlink stale regular files with (inode, mtime_ns, size) TOCTOU verification."""
     stats = {"deleted_files": 0, "freed_bytes": 0, "skipped_changed": 0, "preserved": 0}
-    if not directory.is_dir():
+    try:
+        dir_st = os.lstat(directory)
+    except OSError:
+        return stats
+    if stat.S_ISLNK(dir_st.st_mode) or not stat.S_ISDIR(dir_st.st_mode):
+        stats["preserved"] += 1
         return stats
     try:
         entries = sorted(directory.iterdir(), key=lambda item: item.name)
@@ -234,6 +239,17 @@ def run_purge(
             }
 
     resolved_dir = resolve_state_dir(state_dir)
+    try:
+        root_st = os.lstat(resolved_dir)
+        if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
+            raise CliUsageError(
+                f"Refusing to purge non-directory or symlink state_dir: {resolved_dir}",
+                error_kind="misuse",
+                exit_code=2,
+                code="SYMLINK_STATE_DIR",
+            )
+    except FileNotFoundError:
+        pass
     current_time = time.time() if now is None else now
     cutoff_epoch = current_time - (float(max_age_hours) * 3600.0)
 

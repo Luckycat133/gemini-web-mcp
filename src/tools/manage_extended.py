@@ -35,9 +35,9 @@ async def handle_remote_search_conversations(
     response_format: str = "markdown",
 ) -> list[TextContent]:
     """Handle gemini_history(action='remote_search') via qNCTkf."""
-    client = _m().get_gemini_client()
     if (init_err := await _ensure_client("gemini_history")) is not None:
         return init_err
+    client = _m().get_gemini_client()
     if not hasattr(client, "_batch_execute"):
         return [TextContent(type="text", text="❌ 当前客户端不支持远端对话搜索 RPC (qNCTkf)。")]
     try:
@@ -65,9 +65,9 @@ async def handle_extended_inventory_surface(
     """Dispatch Wave 4 read-only extended surfaces on gemini_account_inventory."""
     if surface not in {"devices", "storage_quota", "custom_mcp_servers", "artifact_versions", "artifact_version"}:
         return None
-    client = _m().get_gemini_client()
     if (init_err := await _ensure_client("gemini_account_inventory")) is not None:
         return init_err
+    client = _m().get_gemini_client()
     if not hasattr(client, "_batch_execute"):
         return [TextContent(type="text", text=f"❌ 当前客户端不支持 {surface} RPC。")]
     try:

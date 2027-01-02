@@ -227,22 +227,50 @@ def test_purge_toctou_skips_file_mutated_between_lstat_and_unlink(tmp_path):
     assert target.exists()
 
 
+def test_purge_refuses_symlink_state_dir_and_subdir_symlinks(tmp_path):
+    now = time.time()
+    victim_dir = tmp_path / "victim"
+    victim_dir.mkdir()
+    precious = victim_dir / "precious.txt"
+    precious.write_bytes(b"precious")
+    os.utime(precious, (now - 96 * 3600, now - 96 * 3600))
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "api-media").symlink_to(victim_dir)
+    (state_dir / "locks").symlink_to(victim_dir)
+
+    res = cli_purge.run_purge(yes=True, json_mode=True, max_age_hours=24.0, state_dir=str(state_dir), now=now)
+    assert res["data"]["deleted_files"] == 0
+    assert precious.exists()
+
+    sym_state = tmp_path / "sym-state"
+    sym_state.symlink_to(victim_dir)
+    with pytest.raises(cli_contract.CliUsageError) as exc:
+        cli_purge.run_purge(yes=True, json_mode=True, state_dir=str(sym_state), now=now)
+    assert exc.value.exit_code == 2 and exc.value.error_kind == "misuse"
+    assert precious.exists()
+
+
 # ---------------------------------------------------------------------------
 # Two-pass redacted capture-drift (HAR / WIZ / CDP)
 # ---------------------------------------------------------------------------
 
 
 def test_capture_drift_har_two_pass_redaction_and_0600_output(tmp_path):
+    import base64
+
     secret_tok = "SecretTokenValue987654321"
+    secret_b64 = base64.b64encode(secret_tok.encode("utf-8")).decode("ascii")
     har_path = tmp_path / "sample.har"
     har_payload = {
         "log": {
             "entries": [
                 {
-                    # Entry 1 leaks secret_tok BEFORE entry 2 reveals it in Cookie header!
+                    # Entry 1 leaks secret_tok (raw + base64) BEFORE entry 2 reveals it in Cookie header!
                     "request": {
                         "method": "POST",
-                        "url": f"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=BU8M4c,Zz99Xx&bl=boq_gemini-web-uiserver_20990101.00_p0&note={secret_tok}",
+                        "url": f"https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=BU8M4c,qNCTkf,SFvMZb,Zz99Xx&bl=boq_gemini-web-uiserver_20990101.00_p0&note={secret_tok}&b64={secret_b64}",
                         "headers": [
                             {"name": "X-Debug", "value": "owner=alice.dev@example.org path=/Users/alice/work"},
                         ],
@@ -271,12 +299,16 @@ def test_capture_drift_har_two_pass_redaction_and_0600_output(tmp_path):
     data = res["data"]
     assert data["source"] == "har"
     assert data["build_label_drifted"] is True
+    for expected_known in ("BU8M4c", "NkpXw", "qNCTkf", "SFvMZb"):
+        assert expected_known in data["known_rpcs"]
+        assert expected_known not in data["unknown_rpcs"]
     assert "Zz99Xx" in data["unknown_rpcs"]
     assert data["redacted_secret_count"] >= 3
 
     written = out_file.read_text(encoding="utf-8")
     assert stat.S_IMODE(out_file.stat().st_mode) == 0o600
     assert secret_tok not in written
+    assert secret_b64 not in written
     assert "sidts_secret_value_abc123" not in written
     assert "super_secret_bearer_token_xyz" not in written
     assert "alice.dev@example.org" not in written
@@ -305,7 +337,8 @@ def test_capture_drift_wiz_file_html_is_value_free(tmp_path):
 def test_capture_drift_cdp_and_output_refuses_symlink(tmp_path):
     fake_targets = json.dumps([
         {"id": "tab-1", "type": "page", "url": "https://gemini.google.com/app?token=TopSecretToken12345"},
-        {"id": "tab-2", "type": "page", "url": "https://example.org/other"},
+        {"id": "tab-2", "type": "page", "url": "https://evil.test/?next=gemini.google.com"},
+        {"id": "tab-3", "type": "page", "url": "https://example.org/other"},
     ]).encode("utf-8")
 
     class _FakeResp:
@@ -315,13 +348,14 @@ def test_capture_drift_cdp_and_output_refuses_symlink(tmp_path):
         def __exit__(self, *_a):
             return False
 
-        def read(self):
+        def read(self, _limit=-1):
             return fake_targets
 
     with patch("src.cli_capture_drift.urlopen", return_value=_FakeResp()):
         res = cli_capture_drift.run_capture_drift(cdp_url="http://127.0.0.1:9222")
     assert res["ok"] is True
     assert res["data"]["entry_count"] == 1
+    assert "evil.test" not in json.dumps(res["data"])
     assert "TopSecretToken12345" not in json.dumps(res["data"])
 
     real_target = tmp_path / "real.json"

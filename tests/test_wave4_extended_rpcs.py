@@ -221,3 +221,30 @@ def test_doctor_protocol_readiness_and_bard_error_code_cli_classification(monkey
     assert drift["data"]["build_label_drifted"] is False
     assert isinstance(drift["data"]["wiz_drift_shape"], dict)
     assert drift["data"]["wiz_drift_shape"]["shape_version"] == 1
+
+
+def test_extended_handlers_cold_start_initializes_before_reading_client(monkeypatch):
+    from src.tools import manage_extended
+
+    ready_client = _build_mock_rpc_client({
+        "qNCTkf": [[["c_cold_1", "Cold Title", "Cold snippet"]], None],
+        "yrsZZd": [2048, 4096],
+    })
+    state: dict[str, object] = {"client": None}
+
+    async def fake_ensure(_tool_name: str):
+        state["client"] = ready_client
+        return None
+
+    monkeypatch.setattr(manage, "get_gemini_client", lambda: state["client"])
+    monkeypatch.setattr(manage, "_ensure_manage_client", fake_ensure)
+
+    async def _run():
+        r1 = await manage_extended.handle_remote_search_conversations(query="Cold", response_format="json")
+        state["client"] = None
+        r2 = await manage_extended.handle_extended_inventory_surface("storage_quota", response_format="json")
+        return r1, r2
+
+    r1, r2 = asyncio.run(_run())
+    assert json.loads(r1[0].text)["items"][0]["chat_id"] == "c_cold_1"
+    assert json.loads(r2[0].text)["used_bytes"] == 2048
