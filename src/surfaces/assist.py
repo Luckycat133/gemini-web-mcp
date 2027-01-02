@@ -623,15 +623,14 @@ async def _handle_research_report_action(
     from ..domain import ArtifactResultData, ArtifactState
     from ..services import (
         artifact_exception_result,
-        artifact_from_local_path,
         artifact_result,
         artifact_save_failure_result,
     )
     from ..services.research_reports import resolve_research_report
-    from ..tools.research import (
+    from ..tools.research import _fetch_deep_research_immersive_report
+    from ..services.research_derivatives import (
         _create_research_report_artifact,
-        _fetch_deep_research_immersive_report,
-        _research_artifact_kind,
+        _verify_research_derivative,
         _research_report_actions_payload,
     )
 
@@ -658,7 +657,12 @@ async def _handle_research_report_action(
             use_result_data=True,
         )
     if report_action == "list_actions":
-        payload = _research_report_actions_payload(source.output, source.chat_id)
+        try:
+            payload = _research_report_actions_payload(source.output, source.chat_id)
+        except (ValueError, TypeError, UnicodeError):
+            failure: DomainResult[Any] = DomainResult.failure(DomainErrorCode.VERIFICATION_FAILED,
+                "The report content could not be interpreted for local derivatives.")
+            return domain_text(failure, domain_failure_text(failure), use_result_data=True)
         if source.operation_id:
             payload.update(operation_id=source.operation_id, report_source="verified_local_artifact")
         result = DomainResult.success(payload, verification_status="research_artifact_verified")
@@ -675,6 +679,7 @@ async def _handle_research_report_action(
         )
         if source.operation_id:
             artifact.update(operation_id=source.operation_id, report_source="verified_local_artifact")
+        typed_artifact = _verify_research_derivative(artifact)
     except OSError as error:
         data = ArtifactResultData(
             state=ArtifactState.FAILED,
@@ -708,15 +713,6 @@ async def _handle_research_report_action(
             "Report account changed.",
             use_result_data=True,
         )
-    typed_artifact = artifact_from_local_path(
-        _research_artifact_kind(artifact["path"]),
-        artifact["path"],
-        title=artifact["title"],
-        source_chat_id=chat_id,
-        request_model=report_action,
-        effective_backend="MCP local renderer",
-        observed_backend="filesystem",
-    )
     data = ArtifactResultData(
         state=typed_artifact.state,
         artifacts=(typed_artifact,),
@@ -729,6 +725,7 @@ async def _handle_research_report_action(
     save_failures = ("post_write_verification",) if typed_artifact.state == ArtifactState.FAILED else ()
     artifact_domain_result = artifact_result(data, save_failures=save_failures)
     text = (f"Saved research {report_action} from operation_id={operation_id}."
+            f"\nShowing {artifact['sources_shown']} of {artifact['source_count']} observed source links."
             if artifact_domain_result.ok else domain_failure_text(artifact_domain_result))
     content = domain_text(artifact_domain_result, text, use_result_data=True)
     return append_artifact_block(content, data.artifacts, compact=True)

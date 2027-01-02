@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-import re
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, OperationState
 from gemini_web_core.infrastructure.account_identity import account_matches, current_account_key, operation_account_matches
 from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationStore
 from .research_result_storage import RESEARCH_OPERATIONS, ResearchResultUnavailable, load_research_result
+from .research_markdown import _title_from_markdown, markdown_source_links
 
 
 @dataclass(frozen=True)
@@ -29,22 +28,12 @@ class ResearchReportSource:
 
 
 def _saved_output(text: str) -> Any:
-    sources = []
-    seen: set[str] = set()
-    for title, url in re.findall(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)", text):
-        try:
-            parsed = urlsplit(url)
-            if not parsed.hostname or url in seen:
-                continue
-        except ValueError:
-            continue
-        seen.add(url)
-        sources.append({"url": url, "title": title})
-    heading = re.search(r"^#\s+(.+)$", text, flags=re.MULTILINE)
-    return SimpleNamespace(text=text, report=text, sources=sources,
-        title=heading.group(1) if heading else "Research report", immersive_id="",
+    # Retain exact saved report bytes and label these as observed Markdown
+    # links, not newly attributed or independently fetched sources.
+    return SimpleNamespace(text=text, report=text, markdown=text, sources=markdown_source_links(text),
+        source_evidence="markdown_link_observed",
+        title=_title_from_markdown(text) or "Research report", immersive_id="",
         native_web_menu_observed=False)
-
 
 async def resolve_research_report(
     *, chat_id: str | None, operation_id: str | None,

@@ -523,9 +523,16 @@ chat ID 读取报告。只返回计划且未观察运行证据时不会推断为
 抽认卡为 Markdown，`audio_overview` 为 Markdown 旁白稿，`custom_app` 为 Markdown 应用规格。
 它们由本地渲染器创建，后两项分别是用于制作音频与应用的文档。
 
-写入完成后会重新检查文件存在、非零大小和 MIME；Markdown 模式附带可读 artifact 块，JSON 模式
-保持原 payload 不变并通过 `_meta.domain_result` 返回同一份类型化 artifact。写入异常使用
-`ARTIFACT_SAVE_FAILED` 和 diagnostic ID，不会把原始文件系统错误放入稳定错误消息。
+网页包含明确标注的摘要节和完整原报告的转义文本；信息图、测验、抽认卡、旁白稿及应用规格是
+有界的本地摘录或草稿，不代表 Gemini 原生生成结果。来源区只展示有效、去重的 HTTP(S) 链接，分别记录
+观察到的链接总数和本次显示数；缓存 Markdown 的可见链接与结构化来源分开标注，均不代表独立引用核验。
+
+导出文件先在目标目录私有暂存、同步、进行 SHA-256 及文件身份读回，再以不覆盖现有名称的方式原子发布，
+同步目录并再次核验。重复或并发创建会获得独立文件名（不替换旧文件、符号链接或硬链接）。Markdown 模式
+附带可读 artifact 块，JSON 模式保留历史字段并增加 SHA-256、来源/摘录数量及观察类型；
+`_meta.domain_result` 返回同一份已校验的类型化 artifact。写入或发布读回异常使用
+`ARTIFACT_SAVE_FAILED` 和 diagnostic ID，不返回失效路径或原始文件系统错误。若报告大于本地渲染预算、
+无法解释或输出目录不支持安全发布，本次导出会失败，不悄悄截短完整报告或重写已有文件。
 
 **关键参数：**
 - `chat_id`: str - 仍可访问的 Deep Research 聊天 ID；与 operation_id 二选一
