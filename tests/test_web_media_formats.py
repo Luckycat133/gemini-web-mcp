@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 from mcp import Client
 import pytest
 
-from src import skill_server
 from src.adapters import MCPServer
 from src.domain import CleanupObservation, CleanupState, DomainResult, LongOperationData, OperationState
 from src.onboarding import domain_result_from_call
@@ -144,7 +143,7 @@ def test_image_and_video_output_format_reach_generation_scopes_safely():
     assert events == []
 
 
-def test_output_format_gif_reaches_background_from_function_full_primary_and_compact(monkeypatch):
+def test_output_format_gif_reaches_background_from_function_full_and_primary(monkeypatch):
     handle = "op_" + "c" * 32
     submit = AsyncMock(return_value=DomainResult.success(LongOperationData(
         operation="media", state=OperationState.ACCEPTED, operation_id=handle,
@@ -161,7 +160,6 @@ def test_output_format_gif_reaches_background_from_function_full_primary_and_com
             (function.build_server(full=True), "gemini_generate_image", {"prompt": "Animated icon", "output_format": "gif"}),
             (function.build_server(full=True), "gemini_generate_video", {"prompt": "Looping wave", "output_format": "gif"}),
             (primary, "gemini_generate_media", {"prompt": "Animated icon", "media_type": "image", "output_format": "gif"}),
-            (skill_server.mcp, "create", {"prompt": "Looping wave", "type": "video", "output_format": "gif"}),
         )
         for server, tool_name, payload in cases:
             async with Client(server, mode="auto", cache=None) as client:
@@ -171,53 +169,12 @@ def test_output_format_gif_reaches_background_from_function_full_primary_and_com
                 assert domain_result_from_call(response)["data"]["operation_id"] == handle
 
     asyncio.run(run())
-    assert submit.await_count == 6
+    assert submit.await_count == 5
     assert all(call.args[0]["output_format"] == "gif" for call in submit.await_args_list)
 
 
 # ---------------------------------------------------------------------------
-# 2. music_genre parity on skill_server.create
-# ---------------------------------------------------------------------------
-
-
-def test_skill_server_create_forwards_and_validates_music_genre(monkeypatch):
-    handle = "op_" + "d" * 32
-    submit = AsyncMock(return_value=DomainResult.success(LongOperationData(
-        operation="create", state=OperationState.ACCEPTED, operation_id=handle,
-    )))
-    monkeypatch.setattr(background, "submit_media", submit)
-
-    async def run():
-        async with Client(skill_server.mcp, mode="auto", cache=None) as client:
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            assert "music_genre" in tools["create"].input_schema["properties"]
-
-            ok = await client.call_tool("create", {
-                "prompt": "Warm sunset guitar",
-                "type": "music",
-                "music_duration": "short",
-                "music_vocals": "instrumental",
-                "music_genre": "lofi",
-            })
-            assert domain_result_from_call(ok)["ok"] is True
-
-            bad_media = await client.call_tool("create", {
-                "prompt": "A landscape",
-                "type": "image",
-                "music_genre": "lofi",
-            })
-            assert domain_result_from_call(bad_media)["ok"] is False
-
-    asyncio.run(run())
-    submit.assert_awaited_once()
-    submitted = submit.await_args.args[0]
-    assert submitted["music_duration"] == "short"
-    assert submitted["music_vocals"] == "instrumental"
-    assert submitted["music_genre"] == "lofi"
-
-
-# ---------------------------------------------------------------------------
-# 3. gemini_list_models lists Web models and retired argon -> carbon note
+# 2. gemini_list_models lists Web models and retired argon -> carbon note
 # ---------------------------------------------------------------------------
 
 

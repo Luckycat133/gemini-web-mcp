@@ -25,7 +25,7 @@ BOUNDARIES = (
     ".codex/config.toml",
     ".codex/hooks.json",
 )
-RULES = [(('src/server.py', 'src/skill_server.py', 'src/surfaces/', 'src/adapters/', 'src/tools/manage.py'), '本次改动涉及 `gemini-web-mcp` 入口/适配层：保持各入口为 `src/services/` 的薄适配层；MCP SDK 与协议模型统一经 `src/adapters/mcp_sdk.py` 导入并维持 text/structured 兼容；`src/tools/manage.py` 仅为兼容注册适配器。')]
+RULES = [(('src/server.py', 'src/surfaces/', 'src/adapters/', 'src/tools/manage.py'), '本次改动涉及 `gemini-web-mcp` 入口/适配层：保持各入口为 `src/services/` 的薄适配层；MCP SDK 与协议模型统一经 `src/adapters/mcp_sdk.py` 导入并维持 text/structured 兼容；`src/tools/manage.py` 仅为兼容注册适配器。')]
 
 
 def local_path(relative: str):

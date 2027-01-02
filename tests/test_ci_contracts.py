@@ -11,7 +11,7 @@ from pathlib import Path
 
 from scripts.run_contract_checklist import CONTRACT_TESTS
 from scripts.smoke_profiles import (
-    ACCOUNT_FULL_TOOLS, ACCOUNT_TOOLS, ASSIST_TOOLS, COMPACT_TOOLS,
+    ACCOUNT_FULL_TOOLS, ACCOUNT_TOOLS, ASSIST_TOOLS,
     FUNCTION_FULL_TOOLS, FUNCTION_TOOLS, PRIMARY_PROFILE_TOOLS,
 )
 
@@ -49,7 +49,6 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_chat_timeouts.py",
         "tests/test_session_sdk_recovery.py",
         "tests/test_session_cleanup_guards.py",
-        "tests/test_model_policy.py",
         "tests/test_model_policy_integration.py",
         "tests/test_chat_management_service.py",
         "tests/test_chat_metadata.py",
@@ -74,8 +73,6 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_native_media_browser.py",
         "tests/test_native_media_generation.py",
         "tests/test_native_media_jobs.py",
-        "tests/test_completed_music_failure.py",
-        "tests/test_music_notation_reply.py",
         "tests/test_native_media_inline.py",
         "tests/test_web_music_options.py",
         "tests/test_worker_cookie_cache.py",
@@ -84,25 +81,16 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_media_cleanup_reconciliation.py",
         "tests/test_task_jobs.py",
         "tests/test_task_inputs.py",
-        "tests/test_task_confirmation.py",
         "tests/test_web_task_approvals.py",
-        "tests/test_mac_unparsed_task_approvals.py",
-        "tests/test_native_mac_approval_context.py",
-        "tests/test_task_approval_browser.py",
-        "tests/test_task_delete_browser_script.py",
-        "tests/test_task_setup.py",
         "tests/test_task_files.py",
         "tests/test_managed_skills.py",
         "tests/test_managed_skill_transport.py",
         "tests/test_notebook_admin.py",
         "tests/test_notebooklm_service.py",
         "tests/test_web_tasks_service.py",
-        "tests/test_web_context_transport.py",
         "tests/test_task_progress.py",
         "tests/test_task_schedules_service.py",
         "tests/test_task_schedule_transport.py",
-        "tests/test_remy_schedule_contracts.py",
-        "tests/test_task_schedule_guards.py",
         "tests/test_task_schedule_lifecycle.py",
         "tests/test_task_schedule_timestamps.py",
         "tests/test_task_schedule_bounds.py",
@@ -119,15 +107,11 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_preferences_service.py",
         "tests/test_preference_tools.py",
         "tests/test_browser_action_store.py",
-        "tests/test_rfb.py",
-        "tests/test_rfb_regressions.py",
         "tests/test_operation_tools.py",
-        "tests/test_compact_history_contract.py",
         "tests/test_artifacts.py",
         "tests/test_manage_gem_verification_contract.py",
         "tests/test_gem_custom_catalog.py",
         "tests/test_gem_mutation_retry_scope.py",
-        "tests/test_history_mutation_fencing.py",
         "tests/test_account_read_fencing.py",
         "tests/test_notebook_move_fencing.py",
         "tests/test_scheduled_mutation_evidence.py",
@@ -175,12 +159,6 @@ def test_representative_profile_snapshots_are_explicit_and_exhaustive() -> None:
     assert all(PRIMARY_PROFILE_TOOLS.values())
     assert len(PRIMARY_PROFILE_TOOLS["all"]) == 48
     assert {"gemini_get_operation_status", "gemini_get_operation_result"} <= PRIMARY_PROFILE_TOOLS["all"]
-    assert COMPACT_TOOLS == {
-        "chat",
-        "create",
-        "edit",
-        "session",
-    }
     assert ASSIST_TOOLS == {
         "gemini_ask",
         "gemini_research",

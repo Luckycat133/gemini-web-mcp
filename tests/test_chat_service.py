@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import pytest
 from src.adapters.mcp_sdk import MCPServer, TextContent
 
-import src.skill_server as skill_server
 import src.tools.chat as chat_tools
 from src.domain import CleanupObservation, CleanupState, DomainErrorCode, DomainResult, StreamChunkSemantics, StreamDelivery
 from src.services import (
@@ -592,65 +591,6 @@ def test_session_stream_normalizes_cumulative_chunks_before_returning_once():
     assert result.data.stream.chunk_count == 3
 
 
-def test_compact_cleanup_adapter_forwards_shared_retention_policy(monkeypatch):
-    calls: list[tuple[str, Any, dict[str, Any]]] = []
-
-    def schedule_response(response: Any, **kwargs: Any) -> str:
-        calls.append(("response", response, kwargs))
-        return "c_policy"
-
-    def schedule_chat(chat_id: str, **kwargs: Any) -> None:
-        calls.append(("chat", chat_id, kwargs))
-
-    monkeypatch.setattr(
-        skill_server,
-        "schedule_remote_chat_cleanup_from_response",
-        schedule_response,
-    )
-    monkeypatch.setattr(
-        skill_server,
-        "schedule_remote_chat_cleanup",
-        schedule_chat,
-    )
-    response = SimpleNamespace(metadata=["c_policy"])
-
-    assert skill_server._schedule_compact_response_cleanup(
-        response,
-        retain_chat=True,
-        delete_after_seconds=90,
-        source="compact",
-    ) == "c_policy"
-    skill_server._schedule_compact_chat_cleanup(
-        "c_policy",
-        retain_chat=True,
-        delete_after_seconds=90,
-        source="compact",
-    )
-
-    assert calls == [
-        (
-            "response",
-            response,
-            {
-                "retain_chat": True,
-                "delete_after_seconds": 90,
-                "source": "compact",
-            },
-        ),
-        (
-            "chat",
-            "c_policy",
-            {
-                "retain_chat": True,
-                "delete_after_seconds": 90,
-                "source": "compact",
-                "reschedule_pending": False,
-                "_owner_account": None,
-            },
-        ),
-    ]
-
-
 def _domain_payload(content: TextContent) -> dict[str, Any]:
     assert content.meta is not None
     payload = content.meta["domain_result"]
@@ -658,7 +598,7 @@ def _domain_payload(content: TextContent) -> dict[str, Any]:
     return payload
 
 
-def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypatch):
+def test_primary_chat_adapter_success_contract(monkeypatch):
     upstream_calls: list[dict[str, Any]] = []
     response = SimpleNamespace(
         text="same answer",
@@ -684,21 +624,15 @@ def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypa
     async def finalized(*_args, **_kwargs):
         return CleanupObservation(state=CleanupState.COMPLETED, upstream_chat_id="c_shared", attempts=1)
 
-    for module in (chat_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", initialize_client)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", cleanup_due_remote_chats)
-        monkeypatch.setattr(module, "resolve_model_name", lambda _model: "web-flash")
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", finalized)
+    monkeypatch.setattr(chat_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(chat_tools, "initialize_client", initialize_client)
+    monkeypatch.setattr(chat_tools, "cleanup_due_remote_chats", cleanup_due_remote_chats)
+    monkeypatch.setattr(chat_tools, "resolve_model_name", lambda _model: "web-flash")
+    monkeypatch.setattr(chat_tools, "finalize_remote_chat_cleanup_from_response", finalized)
     monkeypatch.setattr(
         chat_tools,
         "schedule_remote_chat_cleanup_from_response",
         lambda *_args, **_kwargs: "c_shared",
-    )
-    monkeypatch.setattr(
-        skill_server,
-        "schedule_remote_chat_cleanup_from_response",
-        lambda _response, source, **_kwargs: "c_shared",
     )
 
     primary = MCPServer("chat-service-parity")
@@ -709,14 +643,11 @@ def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypa
             "gemini_chat",
             {"message": "hello", "model": "flash"},
         )
-        compact_content = await skill_server.chat(message="hello", model="flash")
-        return primary_result.content, compact_content
+        return primary_result.content
 
-    primary_content, compact_content = asyncio.run(run())
+    primary_content = asyncio.run(run())
     primary_payload = _domain_payload(primary_content[0])
-    compact_payload = _domain_payload(compact_content[0])
 
-    assert primary_content[0].text == compact_content[0].text
     expected_lifecycle = {
         "session_id": None,
         "upstream_chat_id": "c_shared",
@@ -737,18 +668,12 @@ def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypa
         "temporary": False,
         "lifecycle": expected_lifecycle,
     }
-    assert compact_payload["data"] == {
-        "model": "flash",
-        "resolved_model": "web-flash",
-        "lifecycle": expected_lifecycle,
-    }
-    for payload in (primary_payload, compact_payload):
-        assert payload["ok"] is True
-        assert payload["meta"]["requested_backend"] == "flash"
-        assert payload["meta"]["effective_backend"] == "web-flash"
-        assert payload["meta"]["verification_status"] == "upstream_response_received"
-        assert payload["meta"]["details"]["service"] == "chat"
-        assert payload["meta"]["details"]["lifecycle"] == expected_lifecycle
+    assert primary_payload["ok"] is True
+    assert primary_payload["meta"]["requested_backend"] == "flash"
+    assert primary_payload["meta"]["effective_backend"] == "web-flash"
+    assert primary_payload["meta"]["verification_status"] == "upstream_response_received"
+    assert primary_payload["meta"]["details"]["service"] == "chat"
+    assert primary_payload["meta"]["details"]["lifecycle"] == expected_lifecycle
 
     common_kwargs = {
         "prompt": "hello",
@@ -759,11 +684,10 @@ def test_primary_and_compact_chat_adapters_have_success_contract_parity(monkeypa
     }
     assert upstream_calls == [
         {**common_kwargs, "gem": None, "temporary": False},
-        common_kwargs,
     ]
 
 
-def test_both_chat_adapters_delegate_to_the_shared_service(monkeypatch):
+def test_primary_chat_adapter_delegates_to_the_shared_service(monkeypatch):
     requests: list[ChatRequest] = []
 
     async def fake_generate(_service: ChatService, request: ChatRequest):
@@ -787,15 +711,12 @@ def test_both_chat_adapters_delegate_to_the_shared_service(monkeypatch):
 
     async def run():
         await primary.call_tool("gemini_chat", {"message": "primary"})
-        await skill_server.chat(message="compact")
 
     asyncio.run(run())
 
-    assert [request.message for request in requests] == ["primary", "compact"]
+    assert [request.message for request in requests] == ["primary"]
     assert requests[0].include_gem_argument is True
     assert requests[0].include_temporary_argument is True
-    assert requests[1].include_gem_argument is False
-    assert requests[1].include_temporary_argument is False
 
 
 def test_chat_tool_argument_schemas_remain_compatible():
@@ -804,11 +725,10 @@ def test_chat_tool_argument_schemas_remain_compatible():
 
     async def schemas():
         primary_tools = {tool.name: tool for tool in await primary.list_tools()}
-        compact_tools = {tool.name: tool for tool in await skill_server.mcp.list_tools()}
         return {
             name: set(tool.input_schema.get("properties", {}))
-            for name, tool in {**primary_tools, **compact_tools}.items()
-            if name in {"gemini_chat", "gemini_start_chat", "gemini_send_message", "chat", "session"}
+            for name, tool in primary_tools.items()
+            if name in {"gemini_chat", "gemini_start_chat", "gemini_send_message"}
         }
 
     assert asyncio.run(schemas()) == {
@@ -841,26 +761,6 @@ def test_chat_tool_argument_schemas_remain_compatible():
             "temporary",
             "retain_chat",
             "delete_after_seconds",
-        },
-        "chat": {
-            "message",
-            "model",
-            "thinking_level",
-            "learning_mode",
-            "image_path",
-            "session_id",
-            "retain_chat",
-            "delete_after_seconds",
-        },
-        "session": {
-            "action",
-            "session_id",
-            "message",
-            "model",
-            "thinking_level",
-            "learning_mode",
-            "image_path",
-            "include_text",
         },
     }
 

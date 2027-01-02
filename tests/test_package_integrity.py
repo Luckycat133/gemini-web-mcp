@@ -12,7 +12,6 @@ from scripts.dependency_contract import (
     discover_runtime_imports,
 )
 from scripts.smoke_installed_wheel import EXPECTED_ENTRY_POINTS
-from src import skill_server
 from src.resources import default_prompts_resource, read_default_prompts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -55,17 +54,6 @@ def test_default_prompts_are_package_internal_and_readable():
     assert resource.is_file()
     assert len(payload["prompts"]) >= 8
     assert not (PROJECT_ROOT / "prompts_default.json").exists()
-
-
-def test_compact_server_initializes_defaults_from_package_data(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    prompts_file = config_dir / "prompts.json"
-    monkeypatch.setattr(skill_server, "CONFIG_DIR", config_dir)
-    monkeypatch.setattr(skill_server, "PROMPTS_FILE", prompts_file)
-
-    skill_server._init_default_prompts()
-
-    assert json.loads(prompts_file.read_text(encoding="utf-8")) == json.loads(read_default_prompts())
 
 
 def test_package_data_and_all_console_entrypoints_are_explicit():

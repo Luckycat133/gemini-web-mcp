@@ -104,8 +104,7 @@ def test_media_generation_enters_only_the_matching_native_scope(media_type):
     assert events == [("enter", media_type), ("generate", media_type), ("exit", media_type)]
 
 
-def test_web_video_options_have_primary_full_and_compact_parity(monkeypatch):
-    from src import skill_server
+def test_web_video_options_have_primary_and_function_parity(monkeypatch):
     from src.adapters import MCPServer
     from src.services import background
     from src.surfaces import function
@@ -124,7 +123,6 @@ def test_web_video_options_have_primary_full_and_compact_parity(monkeypatch):
             (function.mcp, "generate-video", {"wait_seconds": 0}, False),
             (function.build_server(full=True), "gemini_generate_video", {"wait_seconds": 0}, True),
             (primary, "gemini_generate_media", {"media_type": "video"}, True),
-            (skill_server.mcp, "create", {"type": "video"}, True),
         ):
             async with Client(server, mode="auto", cache=None) as client:
                 registered = {item.name: item for item in (await client.list_tools()).tools}[tool]
@@ -144,7 +142,7 @@ def test_web_video_options_have_primary_full_and_compact_parity(monkeypatch):
                 assert domain_result_from_call(response)["data"]["operation_id"] == handle
 
     asyncio.run(run())
-    assert submit.await_count == 4
+    assert submit.await_count == 3
     for call in submit.await_args_list:
         assert call.args[0]["duration_seconds"] == 15
         assert call.args[0]["aspect_ratio"] == "9:16"

@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 import pytest
 from mcp import Client
 
-from src import skill_server
 from src.adapters import MCPServer
 from src.domain import DomainResult, LongOperationData, OperationState
 from src.onboarding import domain_result_from_call
@@ -65,7 +64,6 @@ def test_music_options_are_optional_and_forwarded_by_every_registered_surface(pr
             (function.build_server(full=True), "gemini_generate_music", {"wait_seconds": 0}),
             (primary, "gemini_generate_media", {"media_type": "music"}),
             (primary, "gemini_generate_music", {}),
-            (skill_server.mcp, "create", {"type": "music"}),
         )
         for server, tool, kind in surfaces:
             async with Client(server, mode="auto", cache=None) as client:
@@ -85,14 +83,13 @@ def test_music_options_are_optional_and_forwarded_by_every_registered_surface(pr
                     assert {field: request[field] for field in _ENUMS if field in request} == options
 
     asyncio.run(run())
-    assert submit.await_count == 15
+    assert submit.await_count == 12
 
 
 def test_music_options_on_another_media_kind_fail_before_dispatch(primary, submit):
     async def run():
         surfaces = (
             (primary, "gemini_generate_media", "media_type"),
-            (skill_server.mcp, "create", "type"),
         )
         for server, tool, kind in surfaces:
             async with Client(server, mode="auto", cache=None) as client:
@@ -107,17 +104,15 @@ def test_music_options_on_another_media_kind_fail_before_dispatch(primary, submi
 
 def test_synchronous_music_forwards_only_explicit_options(monkeypatch, primary):
     generate = AsyncMock(side_effect=TimeoutError("synthetic generation stopped"))
-    for adapter in (media, skill_server):
-        monkeypatch.setattr(adapter, "get_gemini_client", SimpleNamespace)
-        monkeypatch.setattr(adapter, "initialize_client", AsyncMock())
-        monkeypatch.setattr(adapter, "cleanup_due_remote_chats", AsyncMock())
-        monkeypatch.setattr(adapter, "generate_media_response", generate)
+    monkeypatch.setattr(media, "get_gemini_client", SimpleNamespace)
+    monkeypatch.setattr(media, "initialize_client", AsyncMock())
+    monkeypatch.setattr(media, "cleanup_due_remote_chats", AsyncMock())
+    monkeypatch.setattr(media, "generate_media_response", generate)
 
     async def run():
         surfaces = (
             (primary, "gemini_generate_media", {"media_type": "music"}),
             (primary, "gemini_generate_music", {}),
-            (skill_server.mcp, "create", {"type": "music"}),
         )
         for server, tool, kind in surfaces:
             for options in (_MUSIC_OPTIONS, {}):
@@ -128,4 +123,4 @@ def test_synchronous_music_forwards_only_explicit_options(monkeypatch, primary):
                 assert {field: dispatched[field] for field in _ENUMS if field in dispatched} == options
 
     asyncio.run(run())
-    assert generate.await_count == 6
+    assert generate.await_count == 4

@@ -8,7 +8,6 @@ import wave
 import pytest
 from mcp import Client
 
-from src import skill_server
 from src.adapters import MCPServer
 from src.domain import Artifact, ArtifactKind, ArtifactState, DomainResult, OperationState
 from gemini_web_core.domain.operations import OperationReadData
@@ -43,22 +42,16 @@ def _save_audio(store, operation_id, token, request):
     store.retire_worker(operation_id, token)
 
 
-@pytest.fixture(params=["primary", "compact"])
-def surface(request, monkeypatch):
+@pytest.fixture
+def surface(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-native-inline")
     monkeypatch.setenv("GEMINI_WEB_MEDIA_TRANSPORT", "native")
-    if request.param == "primary":
-        adapter = media
-        server = MCPServer("protected native media")
-        media.register_media_tools(server)
-        register_operation_tools(server)
-        create = "gemini_generate_music", {}
-        read = "gemini_get_operation_result", lambda handle: {"operation_id": handle}
-    else:
-        adapter = skill_server
-        server = skill_server.mcp
-        create = "create", {"type": "music"}
-        read = "session", lambda handle: {"action": "operation_result", "session_id": handle}
+    adapter = media
+    server = MCPServer("protected native media")
+    media.register_media_tools(server)
+    register_operation_tools(server)
+    create = "gemini_generate_music", {}
+    read = "gemini_get_operation_result", lambda handle: {"operation_id": handle}
     monkeypatch.setattr(adapter, "get_gemini_client", _NativeClient)
     for method in ("initialize_client", "cleanup_due_remote_chats", "generate_media_response",
                    "finalize_remote_chat_cleanup_from_response"):
@@ -160,7 +153,7 @@ def test_native_inline_uses_one_protected_generation_and_recovers_the_same_handl
 
 def test_explicit_sdk_transport_keeps_the_existing_synchronous_route(surface, monkeypatch):
     server, (tool, options), _ = surface
-    adapter = media if tool == "gemini_generate_music" else skill_server
+    adapter = media
     monkeypatch.setenv("GEMINI_WEB_MEDIA_TRANSPORT", "sdk")
     monkeypatch.setattr(adapter, "initialize_client", AsyncMock())
     monkeypatch.setattr(adapter, "cleanup_due_remote_chats", AsyncMock())

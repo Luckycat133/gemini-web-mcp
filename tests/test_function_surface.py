@@ -139,7 +139,6 @@ def test_invalid_creation_input_does_not_dispatch(monkeypatch, tool_name, argume
 
 
 def test_image_workflow_fields_reach_the_same_worker_from_each_tool_surface(monkeypatch):
-    from src import skill_server
     from src.adapters import MCPServer
     from src.services import background
     from src.tools.media import register_media_tools
@@ -161,19 +160,18 @@ def test_image_workflow_fields_reach_the_same_worker_from_each_tool_surface(monk
             (function.mcp, "generate-image", {}),
             (function.build_server(full=True), "gemini_edit_image", {}),
             (primary, "gemini_generate_media", {"media_type": "image"}),
-            (skill_server.mcp, "create", {"type": "image"}),
         ):
             async with Client(server, mode="auto", cache=None) as client:
                 registered = {item.name: item for item in (await client.list_tools()).tools}[tool]
                 assert registered.annotations.read_only_hint is False
                 response = await client.call_tool(tool, {**arguments, **extra})
                 assert domain_result_from_call(response)["data"]["operation_id"] == handle
-                if server is primary or server is skill_server.mcp:
+                if server is primary:
                     sync = await client.call_tool(tool, {**arguments, **extra, "background": False})
                     assert domain_result_from_call(sync)["error"]["code"] == "INVALID_ARGUMENT"
 
     asyncio.run(run())
-    assert submit.await_count == 4
+    assert submit.await_count == 3
     for call in submit.await_args_list:
         assert call.args[0]["media_type"] == "image"
         assert all(call.args[0][key] == value for key, value in arguments.items())

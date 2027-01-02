@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-from types import SimpleNamespace
 
-import src.skill_server as skill_server
 from src.adapters import attach_domain_result, domain_failure_text, domain_text
 from src.adapters.mcp_sdk import TextContent
 from src.adapters.mcp_results import exception_text
@@ -94,28 +91,3 @@ def test_legacy_message_hint_never_returns_private_exception_details(caplog) -> 
     assert secret not in content[0].text
     assert secret not in json.dumps(payload)
     assert secret not in caplog.text
-
-
-def test_compact_session_chat_does_not_mislabel_auth_failure_as_missing_session(monkeypatch) -> None:
-    async def fail_send(_request):
-        return _auth_failure()
-
-    monkeypatch.setattr(
-        skill_server,
-        "_chat_service",
-        SimpleNamespace(send_session=fail_send),
-    )
-
-    content = asyncio.run(
-        skill_server.chat(
-            message="continue",
-            session_id="sess_existing",
-        )
-    )
-
-    assert content[0].text.startswith("AUTH_REQUIRED:")
-    assert "SESSION_NOT_FOUND" not in content[0].text
-    payload = _payload(content[0])
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "AUTH_REQUIRED"
-    assert payload["meta"]["operation_state"] == "failed"

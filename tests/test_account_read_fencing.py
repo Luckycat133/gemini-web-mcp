@@ -7,7 +7,6 @@ from mcp import Client
 from src.adapters.mcp_sdk import MCPServer
 from src.onboarding import domain_result_from_call
 from src.tools import manage
-from src import skill_server
 
 
 def _server():
@@ -52,19 +51,6 @@ def test_notebook_catalog_switch_stops_before_next_page_and_scrubs(monkeypatch):
     parsed = domain_result_from_call(result)
     assert parsed["ok"] is False and parsed["error"]["code"] == "AUTH_REQUIRED"
     assert "old-account-private-marker" not in str(result) and fake._batch_execute.await_count == 1
-
-
-def test_compact_history_switch_returns_auth_required_without_private_content(monkeypatch):
-    monkeypatch.setenv("GEMINI_PSID", "synthetic-a")
-    async def read(_cid, **_kwargs):
-        monkeypatch.setenv("GEMINI_PSID", "synthetic-b")
-        return SimpleNamespace(cid="c_one", turns=[SimpleNamespace(role="model", text="old-account-private-marker")])
-    fake = SimpleNamespace(read_chat=AsyncMock(side_effect=read))
-    monkeypatch.setattr(skill_server, "initialize_client", AsyncMock())
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: fake)
-    content = asyncio.run(skill_server.history(action="read", chat_id="c_one"))
-    assert content[0].meta["domain_result"]["error"]["code"] == "AUTH_REQUIRED"
-    assert "old-account-private-marker" not in str(content)
 
 
 def test_three_blank_targets_are_typed_and_do_not_initialize(monkeypatch):

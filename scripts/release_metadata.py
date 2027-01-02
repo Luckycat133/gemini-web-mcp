@@ -11,14 +11,22 @@ from __future__ import annotations
 import json
 import os
 import re
-import tarfile
 import tomllib
-import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
-from email.parser import Parser
 from pathlib import Path
+
+try:
+    from .release_metadata_artifacts import (
+        collect_release_artifact_errors,
+        expected_release_artifacts,
+    )
+except ImportError:  # pragma: no cover - direct script execution
+    from release_metadata_artifacts import (  # type: ignore[import-not-found,no-redef]
+        collect_release_artifact_errors,
+        expected_release_artifacts,
+    )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SKILL_ASSET_BASENAME = "gemini-web-mcp-skill"
@@ -60,7 +68,6 @@ _PUBLIC_SOURCE_INSTALL_PATHS = (
 _RUNTIME_VERSION_FILES = (
     Path("src/__init__.py"),
     Path("src/server.py"),
-    Path("src/skill_server.py"),
 )
 _SKILL_VERSION_FILES = (
     Path(".agents/skills/gemini-web-mcp/SKILL.md"),
@@ -303,7 +310,7 @@ def repository_version_errors(
         if re.search(r"__version__\s*=\s*['\"]v?[0-9]+\.[0-9]+", init_source):
             errors.append("src/__init__.py: __version__ must not be a persisted release literal")
 
-    for relative_path in (Path("src/server.py"), Path("src/skill_server.py")):
+    for relative_path in (Path("src/server.py"),):
         absolute_path = project_root / relative_path
         if not absolute_path.is_file():
             continue
@@ -386,76 +393,6 @@ def require_repository_version_consistency(
         raise ReleaseMetadataError(f"Version consistency check failed:\n{details}")
 
 
-def _wheel_metadata_errors(wheel_path: Path, metadata: ReleaseMetadata) -> list[str]:
-    errors: list[str] = []
-    license_contents: bytes | None = None
-    try:
-        with zipfile.ZipFile(wheel_path) as archive:
-            metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
-            if len(metadata_files) != 1:
-                return [f"{wheel_path.name}: expected one .dist-info/METADATA, found {len(metadata_files)}"]
-            message = Parser().parsestr(archive.read(metadata_files[0]).decode("utf-8"))
-            license_files = [
-                name
-                for name in archive.namelist()
-                if name.endswith(f".dist-info/licenses/{PROJECT_LICENSE_FILENAME}")
-            ]
-            if len(license_files) == 1:
-                license_contents = archive.read(license_files[0])
-            else:
-                errors.append(
-                    f"{wheel_path.name}: expected one embedded {PROJECT_LICENSE_FILENAME}, "
-                    f"found {len(license_files)}"
-                )
-    except (OSError, UnicodeDecodeError, zipfile.BadZipFile) as exc:
-        return [f"{wheel_path.name}: cannot read wheel metadata: {exc}"]
-
-    if message.get("Name") != metadata.project_name:
-        errors.append(
-            f"{wheel_path.name}: wheel Name={message.get('Name')!r}, expected {metadata.project_name!r}"
-        )
-    if message.get("Version") != metadata.version:
-        errors.append(
-            f"{wheel_path.name}: wheel Version={message.get('Version')!r}, expected {metadata.version!r}"
-        )
-    if message.get("License-Expression") != PROJECT_LICENSE_EXPRESSION:
-        errors.append(
-            f"{wheel_path.name}: wheel License-Expression={message.get('License-Expression')!r}, "
-            f"expected {PROJECT_LICENSE_EXPRESSION!r}"
-        )
-    license_metadata = message.get_all("License-File", [])
-    if PROJECT_LICENSE_FILENAME not in license_metadata:
-        errors.append(
-            f"{wheel_path.name}: wheel License-File={license_metadata!r}, "
-            f"expected {PROJECT_LICENSE_FILENAME!r}"
-        )
-    expected_license = PROJECT_ROOT.joinpath(PROJECT_LICENSE_FILENAME).read_bytes()
-    if license_contents is not None and license_contents != expected_license:
-        errors.append(f"{wheel_path.name}: embedded {PROJECT_LICENSE_FILENAME} differs from repository source")
-    return errors
-
-
-def _sdist_license_errors(sdist_path: Path, metadata: ReleaseMetadata) -> list[str]:
-    expected_member = f"{metadata.distribution_basename}-{metadata.version}/{PROJECT_LICENSE_FILENAME}"
-    try:
-        with tarfile.open(sdist_path, "r:gz") as archive:
-            try:
-                member = archive.getmember(expected_member)
-            except KeyError:
-                return [f"{sdist_path.name}: missing {expected_member}"]
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                return [f"{sdist_path.name}: {expected_member} is not a regular file"]
-            license_contents = extracted.read()
-    except (OSError, tarfile.TarError) as exc:
-        return [f"{sdist_path.name}: cannot read source distribution: {exc}"]
-
-    expected_license = PROJECT_ROOT.joinpath(PROJECT_LICENSE_FILENAME).read_bytes()
-    if license_contents != expected_license:
-        return [f"{sdist_path.name}: embedded {PROJECT_LICENSE_FILENAME} differs from repository source"]
-    return []
-
-
 def release_artifact_errors(
     outdir: Path,
     metadata: ReleaseMetadata,
@@ -464,32 +401,14 @@ def release_artifact_errors(
 ) -> list[str]:
     """Validate release asset names and the built wheel's internal metadata."""
 
-    expected_all = {
-        metadata.wheel_filename,
-        metadata.sdist_filename,
-        metadata.skill_filename,
-        metadata.assist_skill_filename,
-    }
-    required = {metadata.skill_filename, metadata.assist_skill_filename}
-    if require_python:
-        required.update({metadata.wheel_filename, metadata.sdist_filename})
-
-    files = {path.name: path for path in outdir.iterdir() if path.is_file()} if outdir.is_dir() else {}
-    errors = [f"{outdir}: missing release artifact {name}" for name in sorted(required - files.keys())]
-
-    known_asset = re.compile(
-        r"(?:gemini_mcp_server-.+\.(?:whl|tar\.gz)|gemini-web-mcp-skill-.+\.zip|gemini-assist-skill-.+\.zip)"
+    return collect_release_artifact_errors(
+        outdir,
+        metadata,
+        require_python=require_python,
+        project_root=PROJECT_ROOT,
+        license_expression=PROJECT_LICENSE_EXPRESSION,
+        license_filename=PROJECT_LICENSE_FILENAME,
     )
-    stale_assets = sorted(name for name in files if known_asset.fullmatch(name) and name not in expected_all)
-    errors.extend(f"{outdir}: stale or mismatched release artifact {name}" for name in stale_assets)
-
-    wheel_path = files.get(metadata.wheel_filename)
-    if wheel_path is not None:
-        errors.extend(_wheel_metadata_errors(wheel_path, metadata))
-    sdist_path = files.get(metadata.sdist_filename)
-    if sdist_path is not None:
-        errors.extend(_sdist_license_errors(sdist_path, metadata))
-    return errors
 
 
 def require_release_artifacts(
@@ -506,12 +425,19 @@ def require_release_artifacts(
         raise ReleaseMetadataError(f"Release artifact check failed:\n{details}")
 
 
-def expected_release_artifacts(metadata: ReleaseMetadata) -> Sequence[str]:
-    """Return deterministic release asset names for display and tests."""
-
-    return (
-        metadata.wheel_filename,
-        metadata.sdist_filename,
-        metadata.skill_filename,
-        metadata.assist_skill_filename,
-    )
+__all__ = [
+    "ASSIST_SKILL_ASSET_BASENAME",
+    "CANONICAL_GIT_SOURCE",
+    "PROJECT_LICENSE_EXPRESSION",
+    "PROJECT_LICENSE_FILENAME",
+    "PROJECT_ROOT",
+    "ReleaseMetadata",
+    "ReleaseMetadataError",
+    "SKILL_ASSET_BASENAME",
+    "expected_release_artifacts",
+    "load_release_metadata",
+    "release_artifact_errors",
+    "repository_version_errors",
+    "require_release_artifacts",
+    "require_repository_version_consistency",
+]

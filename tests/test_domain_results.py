@@ -15,7 +15,6 @@ from src.adapters.mcp_sdk import MCPServer, TextContent
 
 import gemini_web_core.client_wrapper as client_wrapper
 import src.server as server
-import src.skill_server as skill_server
 import src.tools.chat as chat_tools
 from src.adapters import attach_domain_result, domain_text
 from src.domain import (
@@ -276,7 +275,7 @@ def test_mcp_adapter_preserves_text_and_embeds_serializable_result():
     json.dumps(_payload(attached[0]))
 
 
-def test_unknown_session_has_identical_domain_code_across_adapters(monkeypatch):
+def test_unknown_session_has_typed_domain_code_at_primary_adapter(monkeypatch):
     service = SessionService()
     monkeypatch.setattr(client_wrapper, "_session_manager", service)
     primary = MCPServer("domain-parity")
@@ -289,34 +288,29 @@ def test_unknown_session_has_identical_domain_code_across_adapters(monkeypatch):
             session_id="sess_domain_missing",
             message="hello",
         )
-        compact_content = await skill_server.session(
-            "reset",
-            session_id="sess_domain_missing",
-        )
-        return _payload(primary_content[0]), _payload(compact_content[0])
+        return _payload(primary_content[0])
 
-    primary_payload, compact_payload = _run(run())
+    payload = _run(run())
 
-    for payload in (primary_payload, compact_payload):
-        assert payload["ok"] is False
-        assert payload["error"]["code"] == "SESSION_NOT_FOUND"
-        assert payload["error"]["retryable"] is False
-        assert payload["error"]["suggested_action"]
-        assert payload["meta"]["operation_state"] == "failed"
-        assert payload["meta"]["details"]["lifecycle"] == {
-            "session_id": "sess_domain_missing",
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "SESSION_NOT_FOUND"
+    assert payload["error"]["retryable"] is False
+    assert payload["error"]["suggested_action"]
+    assert payload["meta"]["operation_state"] == "failed"
+    assert payload["meta"]["details"]["lifecycle"] == {
+        "session_id": "sess_domain_missing",
+        "upstream_chat_id": None,
+        "session_state": "absent",
+        "retain_chat": False,
+        "delete_after_seconds": None,
+        "cleanup": {
+            "state": "not_applicable",
             "upstream_chat_id": None,
-            "session_state": "absent",
-            "retain_chat": False,
-            "delete_after_seconds": None,
-            "cleanup": {
-                "state": "not_applicable",
-                "upstream_chat_id": None,
-                "attempts": 0,
-                "diagnostic_id": None,
-                "idempotent": False,
-            },
-        }
+            "attempts": 0,
+            "diagnostic_id": None,
+            "idempotent": False,
+        },
+    }
 
 
 def test_invalid_image_is_typed_without_matching_legacy_emoji(monkeypatch):
@@ -422,7 +416,7 @@ def test_auth_failure_is_typed_at_primary_chat_boundary(monkeypatch):
     assert payload["meta"]["diagnostic_id"].startswith("diag_")
 
 
-def test_timeout_has_identical_retryable_state_across_chat_adapters(monkeypatch):
+def test_timeout_has_retryable_state_at_chat_adapter(monkeypatch):
     monkeypatch.setenv("GEMINI_PSID", "synthetic-test-account")
     class TimeoutClient:
         async def generate_content(self, **_kwargs):
@@ -436,25 +430,22 @@ def test_timeout_has_identical_retryable_state_across_chat_adapters(monkeypatch)
     async def noop_cleanup(_client):
         return 0
 
-    for module in (chat_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", noop_initialize)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", noop_cleanup)
+    monkeypatch.setattr(chat_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(chat_tools, "initialize_client", noop_initialize)
+    monkeypatch.setattr(chat_tools, "cleanup_due_remote_chats", noop_cleanup)
 
     primary = MCPServer("timeout-parity")
     chat_tools.register_chat_tools(primary)
 
     async def run():
         primary_content = await _call_primary(primary, "gemini_chat", message="hello")
-        compact_content = await skill_server.chat(message="hello")
-        return _payload(primary_content[0]), _payload(compact_content[0])
+        return _payload(primary_content[0])
 
-    primary_payload, compact_payload = _run(run())
+    payload = _run(run())
 
-    for payload in (primary_payload, compact_payload):
-        assert payload["error"]["code"] == "TIMED_OUT"
-        assert payload["error"]["retryable"] is True
-        assert payload["meta"]["operation_state"] == "timed_out"
+    assert payload["error"]["code"] == "TIMED_OUT"
+    assert payload["error"]["retryable"] is True
+    assert payload["meta"]["operation_state"] == "timed_out"
 
 
 def test_client_reset_exposes_typed_completed_state(monkeypatch):

@@ -20,7 +20,38 @@ from src.services.artifacts import artifact_from_remote, artifact_id, extract_re
 from src.services.media_generation import generate_media_response, music_option_arguments, music_options_error
 from src.services.media_storage import _save_generated_media
 from gemini_web_core.services.model_policy import ModelPolicyError, model_selection_from_response
-from tests.test_web_model_selection import discovered_client
+from gemini_webapi.constants import AccountStatus
+from gemini_webapi.types import AvailableModel
+from gemini_web_core.thinking_client import ThinkingLevelGeminiClient
+
+
+def discovered_client(*, old_flash=False):
+    """Observed public registry identities with deliberately distinct test numbers."""
+    rows = [
+        ("1d44b34bcaa1c04d", "gemini-自动", "自动", ["自动"], 21),
+        ("56fdd199312815e2", "gemini-4-hydrogen", "日常帮助", ["4 hydrogen"], 22),
+        ("797f3d0293f288ad", "gemini-neon", "更深入的分析", ["neon"], 23),
+        ("95a4c0abcba24364", "gemini-carbon", "代码和复杂工作", ["carbon"], 24),
+    ]
+    if old_flash:
+        rows.append(("synthetic-legacy-flash-id", "gemini-flash", "Flash", ["flash"], 25))
+    client = ThinkingLevelGeminiClient()
+    client._running = True
+    client.account_status = AccountStatus.AVAILABLE
+    client._usage_info = {"tier": {"id": 6, "label": "ULTRA"}}
+    client._model_registry = {
+        model_id: AvailableModel(
+            model_id=model_id,
+            model_name=name,
+            display_name=display,
+            aliases=aliases,
+            description="",
+            capacity=2,
+            model_number=number,
+        )
+        for model_id, name, display, aliases, number in rows
+    }
+    return client
 
 # monkeypatch asyncio.sleep 时用来让出控制权的原始实现。
 # 不能写 await asyncio.sleep(0)：被 monkeypatch 替换掉的就是全局 asyncio.sleep，会递归调用自己。

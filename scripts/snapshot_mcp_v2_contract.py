@@ -78,7 +78,6 @@ def build_snapshot() -> dict[str, object]:
         "sdk_major": 2,
         "surfaces": {
             "primary:model": _probe("src.server", "model"),
-            "compact": _probe("src.skill_server", "model"),
             "account": _probe("src.surfaces.account", "account"),
             "function": _probe("src.surfaces.function", "function"),
             "account-full": _probe("src.surfaces.account", "account-full"),

@@ -87,10 +87,10 @@ def test_pyproject_is_the_runtime_and_distribution_version_source():
     assert distribution_version(metadata.project_name) == metadata.version
 
     server = import_module("src.server")
-    skill_server = import_module("src.skill_server")
+    function_surface = import_module("src.surfaces.function")
 
     assert f"(v{metadata.version})" in server.mcp.instructions
-    assert f"(v{metadata.version})" in skill_server.mcp.instructions
+    assert function_surface.mcp.version == metadata.version
 
 
 def test_repository_version_consumers_are_consistent():
@@ -119,7 +119,7 @@ def test_public_onboarding_surfaces_use_the_canonical_source_install(tmp_path):
         target.write_bytes(source.read_bytes())
     (tmp_path / "pyproject.toml").write_bytes((PROJECT_ROOT / "pyproject.toml").read_bytes())
     _write_active_version_consumers(tmp_path, metadata)
-    for relative_path in ("src/__init__.py", "src/server.py", "src/skill_server.py"):
+    for relative_path in ("src/__init__.py", "src/server.py"):
         source = PROJECT_ROOT / relative_path
         target = tmp_path / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +155,7 @@ def test_versioned_wheel_url_is_optional_but_must_match_when_present(tmp_path):
         target.write_text(CANONICAL_GIT_SOURCE, encoding="utf-8")
     (tmp_path / "pyproject.toml").write_bytes((PROJECT_ROOT / "pyproject.toml").read_bytes())
     _write_active_version_consumers(tmp_path, metadata)
-    for relative_path in ("src/__init__.py", "src/server.py", "src/skill_server.py"):
+    for relative_path in ("src/__init__.py", "src/server.py"):
         source = PROJECT_ROOT / relative_path
         target = tmp_path / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +201,7 @@ def test_skill_and_changelog_versions_must_match_package(tmp_path):
         target.write_text(CANONICAL_GIT_SOURCE, encoding="utf-8")
     (tmp_path / "pyproject.toml").write_bytes((PROJECT_ROOT / "pyproject.toml").read_bytes())
     _write_active_version_consumers(tmp_path, metadata)
-    for relative_path in ("src/__init__.py", "src/server.py", "src/skill_server.py"):
+    for relative_path in ("src/__init__.py", "src/server.py"):
         source = PROJECT_ROOT / relative_path
         target = tmp_path / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)

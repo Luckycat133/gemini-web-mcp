@@ -1,4 +1,4 @@
-"""Snapshot representative primary and compact tool surfaces without live calls."""
+"""Snapshot representative primary and surface tool catalogs without live calls."""
 
 from __future__ import annotations
 
@@ -187,15 +187,6 @@ PRIMARY_PROFILE_TOOLS = {
     ),
 }
 
-COMPACT_TOOLS = frozenset(
-    {
-        "chat",
-        "create",
-        "edit",
-        "session",
-    }
-)
-
 ASSIST_TOOLS = frozenset(
     {"gemini_ask", "gemini_research", "gemini_search", "gemini_understand", "gemini_understand_image"}
 )
@@ -304,7 +295,6 @@ def main() -> None:
     ]
     jobs.extend(
         [
-            ("compact", "src.skill_server", "model", COMPACT_TOOLS),
             ("assist", "src.surfaces.assist", "model", ASSIST_TOOLS),
             ("function", "src.surfaces.function", "function", FUNCTION_TOOLS),
             ("account", "src.surfaces.account", "account", ACCOUNT_TOOLS),

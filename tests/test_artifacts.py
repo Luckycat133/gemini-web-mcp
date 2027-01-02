@@ -1,7 +1,6 @@
 """Unified artifact domain and cross-adapter contract tests."""
 
 import asyncio
-import base64
 import logging
 from contextlib import nullcontext
 from pathlib import Path
@@ -15,7 +14,6 @@ from gemini_webapi.types.video import GeneratedVideo
 
 from src.adapters.mcp_sdk import MCPServer
 
-import src.skill_server as skill_server
 import src.tools.media as media_tools
 import src.services.media_storage as media_storage
 from src.adapters import format_artifact_block
@@ -309,27 +307,10 @@ def test_primary_and_compact_media_adapters_return_same_artifact_identity(monkey
 
     primary_content = asyncio.run(call_primary())
 
-    compact_client = _ParityClient(response)
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: compact_client)
-    monkeypatch.setattr(skill_server, "initialize_client", _no_op_async)
-    monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", _no_op_async)
-    monkeypatch.setattr(skill_server, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-    monkeypatch.setattr(
-        skill_server,
-        "validate_optional_image_path",
-        lambda _path: (True, None, None),
-    )
-    monkeypatch.setattr(skill_server, "_schedule_skill_response_cleanup", lambda *_args: None)
-    compact_content = asyncio.run(skill_server.create(background=False, prompt="shared", type="image", model="flash"))
-
     primary_data = _domain_payload(primary_content)["data"]
-    compact_data = _domain_payload(compact_content)["data"]
-    assert primary_data["artifacts"][0]["id"] == compact_data["artifacts"][0]["id"]
     assert primary_data["artifacts"][0]["uri"] == uri
-    assert compact_data["artifacts"][0]["uri"] == uri
     assert primary_data["observed_backend"] == "observed-image-backend"
-    assert compact_data["observed_backend"] == "observed-image-backend"
-    assert primary_data["effective_backend"] == compact_data["effective_backend"] == "Gemini Web image mode"
+    assert primary_data["effective_backend"] == "Gemini Web image mode"
 
 
 def test_generated_image_extraction_uses_selected_candidate_provenance():
@@ -349,7 +330,7 @@ def test_generated_image_extraction_uses_selected_candidate_provenance():
     assert [item.uri for item in extract_response_artifacts(response, media_type="image")] == [generated.url]
 
 
-def test_web_images_do_not_prove_generated_image_on_either_surface(monkeypatch):
+def test_web_images_do_not_prove_generated_image_on_primary_surface(monkeypatch):
     web = WebImage(url="https://example.test/search.png")
     response = ModelOutput(
         metadata=[],
@@ -360,10 +341,6 @@ def test_web_images_do_not_prove_generated_image_on_either_surface(monkeypatch):
     monkeypatch.setattr(media_tools, "initialize_client", _no_op_async)
     monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", _no_op_async)
     monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: client)
-    monkeypatch.setattr(skill_server, "initialize_client", _no_op_async)
-    monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", _no_op_async)
-    monkeypatch.setattr(skill_server, "finalize_remote_chat_cleanup_from_response", _no_op_async)
     mcp = MCPServer("web-image-parity")
     media_tools.register_media_tools(mcp)
 
@@ -371,37 +348,14 @@ def test_web_images_do_not_prove_generated_image_on_either_surface(monkeypatch):
         return (await mcp.call_tool("gemini_generate_media", {"background": False, "prompt": "mug", "media_type": "image"})).content
 
     primary = asyncio.run(call_primary())
-    compact = asyncio.run(skill_server.create(background=False, prompt="mug", type="image"))
-    for content in (primary, compact):
-        payload = _domain_payload(content)
-        assert payload["ok"] is False
-        assert payload["error"]["code"] == "ARTIFACT_NOT_RETURNED"
-        assert not payload["data"]["artifacts"]
-        assert web.url not in content[0].text
-    assert web.url in skill_server._format_response(response)[0].text
+    payload = _domain_payload(primary)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "ARTIFACT_NOT_RETURNED"
+    assert not payload["data"]["artifacts"]
+    assert web.url not in primary[0].text
 
 
-def test_compact_music_recovers_the_observed_turn(monkeypatch):
-    response = SimpleNamespace(text="pending", images=[], videos=[], media=[], metadata=["c_1", "r_1", "rc_1"])
-    client = _ParityClient(response)
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: client)
-    monkeypatch.setattr(skill_server, "initialize_client", _no_op_async)
-    monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", _no_op_async)
-    monkeypatch.setattr(skill_server, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-    monkeypatch.setattr(skill_server, "_schedule_skill_response_cleanup", lambda *_a, **_kw: None)
-
-    async def recover(got_client, cid, *, rid, rcid):
-        assert (got_client, cid, rid, rcid) == (client, "c_1", "r_1", "rc_1")
-        return [SimpleNamespace(mp3_url="https://example.test/song.mp3", url="", title="song")]
-
-    monkeypatch.setattr(skill_server, "fetch_music_media_from_chat", recover)
-    content = asyncio.run(skill_server.create(background=False, prompt="piano", type="music"))
-    payload = _domain_payload(content)
-    assert payload["ok"] is True
-    assert payload["data"]["artifacts"][0]["uri"] == "https://example.test/song.mp3"
-
-
-def test_primary_and_compact_music_share_verified_local_saving(monkeypatch, tmp_path):
+def test_primary_music_verified_local_saving_runs_before_cleanup(monkeypatch, tmp_path):
     events = []
     payload_bytes = b"\xff\xfb\x90\x64" + b"\0" * 20
 
@@ -423,36 +377,31 @@ def test_primary_and_compact_music_share_verified_local_saving(monkeypatch, tmp_
     async def finalize(*_args, **_kwargs):
         events.append("cleanup")
 
-    for module in (media_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", _no_op_async)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", _no_op_async)
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", finalize)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "initialize_client", _no_op_async)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", _no_op_async)
+    monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", finalize)
     monkeypatch.setattr(media_tools, "probe_playable_av_tracks", lambda path: frozenset({"audio"}))
     monkeypatch.setattr(media_storage, "probe_playable_av_tracks", lambda path: frozenset({"audio"}))
     mcp = MCPServer("music-local-parity")
     media_tools.register_media_tools(mcp)
 
     async def run():
-        primary = (await mcp.call_tool("gemini_generate_media", {"background": False,
+        return (await mcp.call_tool("gemini_generate_media", {"background": False,
             "prompt": "piano", "media_type": "music", "output_dir": str(tmp_path / "primary"),
             "filename": "song.mp3",
         })).content
-        compact = await skill_server.create(background=False, prompt="piano", type="music", output_dir=str(tmp_path / "compact"),
-                                            filename="song.mp3")
-        return primary, compact
 
-    primary, compact = asyncio.run(run())
-    assert events == ["save", "cleanup", "save", "cleanup"]
-    for content in (primary, compact):
-        result = _domain_payload(content)
-        artifact = result["data"]["artifacts"][0]
-        assert result["ok"] and artifact["state"] == "local"
-        assert artifact["mime_type"] == "audio/mpeg"
-        assert Path(artifact["local_path"]).read_bytes() == payload_bytes
+    primary = asyncio.run(run())
+    assert events == ["save", "cleanup"]
+    result = _domain_payload(primary)
+    artifact = result["data"]["artifacts"][0]
+    assert result["ok"] and artifact["state"] == "local"
+    assert artifact["mime_type"] == "audio/mpeg"
+    assert Path(artifact["local_path"]).read_bytes() == payload_bytes
 
 
-def test_thumbnail_only_video_fails_on_both_surfaces(monkeypatch, tmp_path):
+def test_thumbnail_only_video_fails_on_primary_surface(monkeypatch, tmp_path):
     jpeg = b"\xff\xd8\xff\xe0" + b"jpeg preview"
 
     class Video:
@@ -469,35 +418,30 @@ def test_thumbnail_only_video_fails_on_both_surfaces(monkeypatch, tmp_path):
 
     response = SimpleNamespace(text="done", images=[], videos=[Video()], media=[], metadata=["c_shared", "r_1"])
     client = _ParityClient(response)
-    for module in (media_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", _no_op_async)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", _no_op_async)
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-        monkeypatch.setattr(module, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "initialize_client", _no_op_async)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", _no_op_async)
+    monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", _no_op_async)
+    monkeypatch.setattr(media_tools, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
     mcp = MCPServer("video-preview-parity")
     media_tools.register_media_tools(mcp)
 
     async def run():
-        primary = (await mcp.call_tool("gemini_generate_media", {"background": False,
+        return (await mcp.call_tool("gemini_generate_media", {"background": False,
             "prompt": "ball", "media_type": "video", "output_dir": str(tmp_path / "primary"),
             "filename": "clip.mp4",
         })).content
-        compact = await skill_server.create(background=False, prompt="ball", type="video", output_dir=str(tmp_path / "compact"),
-                                            filename="clip.mp4")
-        return primary, compact
 
-    for content in asyncio.run(run()):
-        result = _domain_payload(content)
-        assert not result["ok"]
-        assert result["error"]["code"] == "ARTIFACT_SAVE_FAILED"
-        assert result["data"]["state"] == "failed"
-        assert any(item["kind"] == "image" and item["mime_type"] == "image/jpeg" and item["state"] == "local"
-                   for item in result["data"]["artifacts"])
-        assert not any(item["kind"] == "video" and item["state"] == "local" for item in result["data"]["artifacts"])
+    result = _domain_payload(asyncio.run(run()))
+    assert not result["ok"]
+    assert result["error"]["code"] == "ARTIFACT_SAVE_FAILED"
+    assert result["data"]["state"] == "failed"
+    assert any(item["kind"] == "image" and item["mime_type"] == "image/jpeg" and item["state"] == "local"
+               for item in result["data"]["artifacts"])
+    assert not any(item["kind"] == "video" and item["state"] == "local" for item in result["data"]["artifacts"])
 
 
-def test_video_and_thumbnail_stay_distinct_on_both_surfaces(monkeypatch, tmp_path):
+def test_video_and_thumbnail_stay_distinct_on_primary_surface(monkeypatch, tmp_path):
     mp4 = b"\x00\x00\x00\x18ftypisom" + b"\0" * 12
     jpeg = b"\xff\xd8\xff\xe0" + b"jpeg preview"
 
@@ -517,36 +461,32 @@ def test_video_and_thumbnail_stay_distinct_on_both_surfaces(monkeypatch, tmp_pat
 
     response = SimpleNamespace(text="done", images=[], videos=[Video()], media=[], metadata=["c_shared", "r_1"])
     client = _ParityClient(response)
-    for module in (media_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", _no_op_async)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", _no_op_async)
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-        monkeypatch.setattr(module, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "initialize_client", _no_op_async)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", _no_op_async)
+    monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", _no_op_async)
+    monkeypatch.setattr(media_tools, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
     monkeypatch.setattr(media_tools, "probe_playable_av_tracks", lambda path: frozenset({"video"}))
     monkeypatch.setattr(media_storage, "probe_playable_av_tracks", lambda path: frozenset({"video"}))
     mcp = MCPServer("video-main-and-preview")
     media_tools.register_media_tools(mcp)
 
     async def run():
-        primary = (await mcp.call_tool("gemini_generate_media", {"background": False,
+        return (await mcp.call_tool("gemini_generate_media", {"background": False,
             "prompt": "ball", "media_type": "video", "output_dir": str(tmp_path / "primary"),
         })).content
-        compact = await skill_server.create(background=False, prompt="ball", type="video", output_dir=str(tmp_path / "compact"))
-        return primary, compact
 
-    for content in asyncio.run(run()):
-        result = _domain_payload(content)
-        assert result["ok"] and result["data"]["state"] == "local"
-        items = {item["kind"]: item for item in result["data"]["artifacts"]}
-        assert items["video"]["mime_type"] == "video/mp4"
-        assert items["image"]["mime_type"] == "image/jpeg"
-        assert Path(items["video"]["local_path"]).read_bytes() == mp4
-        assert Path(items["image"]["local_path"]).read_bytes() == jpeg
-        assert items["video"]["id"] != items["image"]["id"]
+    result = _domain_payload(asyncio.run(run()))
+    assert result["ok"] and result["data"]["state"] == "local"
+    items = {item["kind"]: item for item in result["data"]["artifacts"]}
+    assert items["video"]["mime_type"] == "video/mp4"
+    assert items["image"]["mime_type"] == "image/jpeg"
+    assert Path(items["video"]["local_path"]).read_bytes() == mp4
+    assert Path(items["image"]["local_path"]).read_bytes() == jpeg
+    assert items["video"]["id"] != items["image"]["id"]
 
 
-def test_primary_and_compact_preserve_video_seen_only_in_earlier_stream_frame(monkeypatch, tmp_path):
+def test_primary_preserves_video_seen_only_in_earlier_stream_frame(monkeypatch, tmp_path):
     url = "https://example.test/current.mp4"
     video = GeneratedVideo(url=url)
     early = ModelOutput(metadata=["c_video", "r_one"], candidates=[Candidate(
@@ -570,83 +510,32 @@ def test_primary_and_compact_preserve_video_seen_only_in_earlier_stream_frame(mo
 
     monkeypatch.setattr(GeneratedVideo, "save", save)
     client = Client(None)
-    for module in (media_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", _no_op_async)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", _no_op_async)
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", _no_op_async)
-        monkeypatch.setattr(module, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "initialize_client", _no_op_async)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", _no_op_async)
+    monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", _no_op_async)
+    monkeypatch.setattr(media_tools, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw: None)
     monkeypatch.setattr(media_tools, "probe_playable_av_tracks", lambda path: frozenset({"video"}))
     monkeypatch.setattr(media_storage, "probe_playable_av_tracks", lambda path: frozenset({"video"}))
     mcp = MCPServer("video-frame-parity")
     media_tools.register_media_tools(mcp)
 
     async def run():
-        primary = (await mcp.call_tool("gemini_generate_media", {"background": False,
+        return (await mcp.call_tool("gemini_generate_media", {"background": False,
             "prompt": "a blue ball", "media_type": "video", "output_dir": str(tmp_path / "primary"),
         })).content
-        compact = await skill_server.create(background=False, prompt="a blue ball", type="video", output_dir=str(tmp_path / "compact"))
-        return primary, compact
 
-    for content in asyncio.run(run()):
-        result = _domain_payload(content)
-        assert result["ok"] and result["data"]["state"] == "local"
-        artifact = result["data"]["artifacts"][0]
-        assert artifact["kind"] == "video" and artifact["uri"] == url
-    assert calls[0]["prompt"] == calls[1]["prompt"]
-    assert calls[0]["timeout"] == calls[1]["timeout"] == 0
+    result = _domain_payload(asyncio.run(run()))
+    assert result["ok"] and result["data"]["state"] == "local"
+    artifact = result["data"]["artifacts"][0]
+    assert artifact["kind"] == "video" and artifact["uri"] == url
+    assert calls[0]["timeout"] == 0
 
 
 def test_music_local_evidence_supersedes_wrong_remote_url_extension():
     remote = artifact_from_remote(ArtifactKind.AUDIO, "https://example.test/audio.mp3")
     local = SimpleNamespace(uri=remote.uri, kind=ArtifactKind.VIDEO, state=ArtifactState.LOCAL)
     assert not media_storage.reconcile_remote_media_types((remote,), (local,))
-
-
-def test_compact_create_and_edit_save_images_before_cleanup(monkeypatch, tmp_path):
-    events = []
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQMAAADO7O3JAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURf8AAP///0EdNBEAAAABYktHRAH/Ai3eAAAAB3RJTUUH6ggDByA1n7aAbwAAAApJREFUCNdjYAAAAAIAAeIhvDMAAAAASUVORK5CYII="
-    )
-
-    class Image:
-        url = "https://example.test/image.png"
-        title = "image"
-        alt = "image"
-
-        async def save(self, *, path, filename, verbose):
-            events.append("save")
-            dest = Path(path)
-            dest.mkdir(parents=True, exist_ok=True)
-            output = dest / filename
-            output.write_bytes(png)
-            return str(output)
-
-    response = SimpleNamespace(text="done", images=[Image()], videos=[], media=[], metadata=["c_shared", "r_1"])
-    client = _ParityClient(response)
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: client)
-    monkeypatch.setattr(skill_server, "initialize_client", _no_op_async)
-    monkeypatch.setattr(skill_server, "cleanup_due_remote_chats", _no_op_async)
-
-    async def finalize(*_args, **_kwargs):
-        events.append("cleanup")
-
-    monkeypatch.setattr(skill_server, "finalize_remote_chat_cleanup_from_response", finalize)
-    reference = tmp_path / "reference.png"
-    reference.write_bytes(png)
-
-    async def run():
-        created = await skill_server.create(background=False, prompt="image", output_dir=str(tmp_path / "create"), filename="out.png")
-        edited = await skill_server.edit(background=False, image_path=str(reference), prompt="edit", output_dir=str(tmp_path / "edit"),
-                                         filename="out.png")
-        return created, edited
-
-    created, edited = asyncio.run(run())
-    assert events == ["save", "cleanup", "save", "cleanup"]
-    for content in (created, edited):
-        result = _domain_payload(content)
-        assert result["data"]["artifacts"][0]["state"] == "local"
-        assert Path(result["data"]["artifacts"][0]["local_path"]).read_bytes() == png
 
 
 @pytest.mark.parametrize("bad_duration", [float("inf"), float("-inf"), float("nan"), 0.0, -3.5, True])

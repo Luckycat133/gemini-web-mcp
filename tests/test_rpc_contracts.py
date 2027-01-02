@@ -139,9 +139,9 @@ def test_rpc_envelope_preserves_rejection_evidence_without_raw_handler_logic():
     assert parsed.bodies == ([[]],)
 
 
-def test_compact_server_import_does_not_load_management_monolith():
+def test_function_server_import_does_not_load_management_monolith():
     script = (
-        "import sys; import src.skill_server; "
+        "import sys; import src.surfaces.function; "
         "assert 'src.tools.manage' not in sys.modules, sorted(k for k in sys.modules if k.startswith('src.tools'))"
     )
     completed = subprocess.run(

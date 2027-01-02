@@ -17,7 +17,6 @@ from src.services.media_generation import (
 from gemini_web_core.client_wrapper import ScheduledCleanupChatId
 from src.domain import CleanupObservation, CleanupState
 from src.adapters.mcp_sdk import MCPServer
-import src.skill_server as skill_server
 import src.tools.media as media_tools
 
 
@@ -171,7 +170,7 @@ def test_media_prompt_composition_is_idempotent(kind):
 
 
 @pytest.mark.parametrize("cancel_first", [False, True])
-def test_overlapping_main_and_compact_generation_do_not_mutate_shared_timeout(monkeypatch, cancel_first):
+def test_overlapping_generation_calls_do_not_mutate_shared_timeout(monkeypatch, cancel_first):
     class Client:
         timeout = 30.0
         watchdog_timeout = 30.0
@@ -194,18 +193,17 @@ def test_overlapping_main_and_compact_generation_do_not_mutate_shared_timeout(mo
     async def noop(*_args, **_kwargs):
         return None
 
-    for module in (media_tools, skill_server):
-        monkeypatch.setattr(module, "get_gemini_client", lambda: client)
-        monkeypatch.setattr(module, "initialize_client", noop)
-        monkeypatch.setattr(module, "cleanup_due_remote_chats", noop)
-        monkeypatch.setattr(module, "finalize_remote_chat_cleanup_from_response", noop)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "initialize_client", noop)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", noop)
+    monkeypatch.setattr(media_tools, "finalize_remote_chat_cleanup_from_response", noop)
     server = MCPServer("timeout-lease-overlap")
     media_tools.register_media_tools(server)
 
     async def run():
         first = asyncio.create_task(server.call_tool("gemini_generate_music", {"background": False, "prompt": "a"}))
         await client.entered[0].wait()
-        second = asyncio.create_task(skill_server.create(background=False, prompt="b", type="music"))
+        second = asyncio.create_task(server.call_tool("gemini_generate_music", {"background": False, "prompt": "b"}))
         await client.entered[1].wait()
         assert (client.timeout, client.watchdog_timeout) == (30.0, 30.0)
         if cancel_first:
@@ -268,8 +266,7 @@ def test_cleanup_storage_exception_does_not_mask_stream_cancellation():
     assert progress.registration_failures["c_live"].state is CleanupState.FAILED
 
 
-@pytest.mark.parametrize("surface", ["primary", "compact"])
-def test_media_timeout_reports_cid_and_failed_cleanup_without_masking_timeout(monkeypatch, surface):
+def test_media_timeout_reports_cid_and_failed_cleanup_without_masking_timeout(monkeypatch):
     class Client:
         timeout = 30.0
         watchdog_timeout = 30.0
@@ -279,20 +276,17 @@ def test_media_timeout_reports_cid_and_failed_cleanup_without_masking_timeout(mo
             raise asyncio.TimeoutError()
 
     client = Client()
-    module = media_tools if surface == "primary" else skill_server
-    monkeypatch.setattr(module, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
 
     async def noop(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(module, "initialize_client", noop)
-    monkeypatch.setattr(module, "cleanup_due_remote_chats", noop)
-    monkeypatch.setattr(module, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw:
+    monkeypatch.setattr(media_tools, "initialize_client", noop)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", noop)
+    monkeypatch.setattr(media_tools, "schedule_remote_chat_cleanup_from_response", lambda *_a, **_kw:
         ScheduledCleanupChatId("c_live", CleanupObservation(state=CleanupState.FAILED, upstream_chat_id="c_live")))
 
     async def run():
-        if surface == "compact":
-            return await skill_server.create(background=False, prompt="music", type="music")
         server = MCPServer("media-timeout-cleanup-failure")
         media_tools.register_media_tools(server)
         return (await server.call_tool("gemini_generate_music", {"background": False, "prompt": "music"})).content
@@ -304,9 +298,8 @@ def test_media_timeout_reports_cid_and_failed_cleanup_without_masking_timeout(mo
     assert result["warnings"][0]["code"] == "cleanup_registration_unverified"
 
 
-@pytest.mark.parametrize("surface", ["primary", "compact"])
-def test_both_media_surfaces_record_cid_before_cancel(monkeypatch, tmp_path, surface):
-    db = tmp_path / f"{surface}.sqlite"
+def test_primary_media_surface_records_cid_before_cancel(monkeypatch, tmp_path):
+    db = tmp_path / "primary.sqlite"
     manager = RemoteChatCleanupManager(store_path=db, account_key_provider=lambda: "test-account")
 
     class Client:
@@ -318,19 +311,16 @@ def test_both_media_surfaces_record_cid_before_cancel(monkeypatch, tmp_path, sur
             raise asyncio.CancelledError()
 
     client = Client()
-    module = media_tools if surface == "primary" else skill_server
-    monkeypatch.setattr(module, "get_gemini_client", lambda: client)
+    monkeypatch.setattr(media_tools, "get_gemini_client", lambda: client)
 
     async def noop(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(module, "initialize_client", noop)
-    monkeypatch.setattr(module, "cleanup_due_remote_chats", noop)
-    monkeypatch.setattr(module, "schedule_remote_chat_cleanup_from_response", manager.schedule_cleanup_from_response)
+    monkeypatch.setattr(media_tools, "initialize_client", noop)
+    monkeypatch.setattr(media_tools, "cleanup_due_remote_chats", noop)
+    monkeypatch.setattr(media_tools, "schedule_remote_chat_cleanup_from_response", manager.schedule_cleanup_from_response)
 
     async def run():
-        if surface == "compact":
-            return await skill_server.create(background=False, prompt="music", type="music")
         server = MCPServer("media-stream-cancel")
         media_tools.register_media_tools(server)
         return await server.call_tool("gemini_generate_music", {"background": False, "prompt": "music"})

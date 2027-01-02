@@ -117,21 +117,9 @@ def _reload_server_full():
     return srv
 
 
-def _reload_skill_server_full():
-    """重新加载 src.skill_server 并在 full 工具表面下运行。"""
-    os.environ["GEMINI_SKILL_MODE"] = "full"
-    if "src.skill_server" in sys.modules:
-        del sys.modules["src.skill_server"]
-    importlib.import_module("src.skill_server")
-    import src.skill_server as skl
-    return skl
-
-
 def test_runtime_uses_one_project_owned_sdk_adapter():
     srv = _reload_server_full()
-    skl = _reload_skill_server_full()
     assert type(srv.mcp) is MCPServer
-    assert type(skl.mcp) is MCPServer
 
     service_sources = "\n".join(
         path.read_text(encoding="utf-8") for path in sorted((Path("src") / "services").glob("*.py"))

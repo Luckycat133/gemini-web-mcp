@@ -176,32 +176,6 @@
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }
     ],
-    "compact": [
-      {
-        "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "b1cf81817246951556e1d3830641b32d843729d68336d57b0c613660ca22cd13",
-        "name": "chat",
-        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
-      },
-      {
-        "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "e0f9f2b4b1c16cf7962bd47b6970a1fc0268f6c7015a74f5bcb6ce2f1abb280b",
-        "name": "create",
-        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
-      },
-      {
-        "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",
-        "input_schema_sha256": "299296601a1c6bba7262be96604e46d2e3e975c77fe6772f05ef0ca317c39e0d",
-        "name": "edit",
-        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
-      },
-      {
-        "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "f29e0c5dd7197c551f1e3704ff2459a79cc243a3e65801f1408d9a2a262fce2f",
-        "name": "session",
-        "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
-      }
-    ],
     "function": [
       {
         "annotations_sha256": "99300d9e2937ba92c763822593cb3ba8ec634d1813f3ab37fad3d6d0432268f9",

@@ -11,7 +11,6 @@ from src.services import background
 from src.services import operations
 from src.tools import media, research
 from src.surfaces import assist
-from src import skill_server
 
 
 def accepted():
@@ -32,21 +31,6 @@ def test_primary_media_defaults_to_background_without_client_initialization(monk
     assert result.content[0].meta["domain_result"]["data"]["operation_id"].startswith("op_")
     assert submit.await_args.args[0]["media_type"] == "video"
     assert submit.await_args.kwargs["operation"] == "gemini_generate_media"
-
-
-def test_compact_media_routes_defaults_and_input_paths(monkeypatch, tmp_path):
-    submit = AsyncMock(return_value=accepted())
-    monkeypatch.setattr(background, "submit_media", submit)
-    path = tmp_path / "input.png"
-    path.write_bytes(b"synthetic")
-    async def run():
-        await skill_server.create(prompt="image", type="image")
-        await skill_server.edit(image_path=str(path), prompt="edit")
-    asyncio.run(run())
-    assert submit.await_count == 2
-    assert submit.await_args_list[0].args[0]["edit"] is False
-    assert submit.await_args_list[1].args[0]["edit"] is True
-    assert submit.await_args_list[1].args[0]["image_path"] == str(path)
 
 
 def test_research_surfaces_default_background_and_status_action(monkeypatch):
@@ -70,13 +54,12 @@ def test_research_surfaces_default_background_and_status_action(monkeypatch):
         primary = await server.call_tool("gemini_deep_research", {"query": "synthetic"})
         focused = await assist.mcp.call_tool("gemini_research", {"query": "synthetic"})
         status = await assist.mcp.call_tool("gemini_research", {"action": "result", "operation_id": handle})
-        compact = await skill_server.session("operation_result", session_id=handle)
-        return primary, focused, status, compact
-    primary, focused, status, compact = asyncio.run(run())
+        return primary, focused, status
+    primary, focused, status = asyncio.run(run())
     assert primary.content[0].meta["domain_result"]["ok"]
     assert focused.content[0].meta["domain_result"]["ok"]
-    assert "Synthetic report" in status.content[0].text and "Synthetic report" in compact[0].text
-    assert "/tmp/result.png" in status.content[0].text and "/tmp/result.png" in compact[0].text
+    assert "Synthetic report" in status.content[0].text
+    assert "/tmp/result.png" in status.content[0].text
     assert submit.await_count == 2
 
 
@@ -116,7 +99,6 @@ def test_sync_media_rejects_operation_handle_before_client_or_dispatch(monkeypat
     submit = AsyncMock(return_value=accepted())
     monkeypatch.setattr(background, "submit_media", submit)
     monkeypatch.setattr(media, "get_gemini_client", lambda: (_ for _ in ()).throw(AssertionError("client")))
-    monkeypatch.setattr(skill_server, "get_gemini_client", lambda: (_ for _ in ()).throw(AssertionError("client")))
     server = MCPServer("test")
     media.register_media_tools(server)
     handle = "op_" + "a" * 32
@@ -127,9 +109,7 @@ def test_sync_media_rejects_operation_handle_before_client_or_dispatch(monkeypat
         music = await server.call_tool("gemini_generate_music", {
             "prompt": "p", "background": False, "operation_id": handle,
         })
-        compact_create = await skill_server.create(prompt="p", background=False, operation_id=handle)
-        compact_edit = await skill_server.edit(image_path="missing", prompt="p", background=False, operation_id=handle)
-        return primary.content, music.content, compact_create, compact_edit
+        return primary.content, music.content
     for content in asyncio.run(run()):
         assert content[0].meta["domain_result"]["error"]["code"] == "INVALID_ARGUMENT"
     submit.assert_not_awaited()

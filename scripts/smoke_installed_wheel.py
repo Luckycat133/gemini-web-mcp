@@ -66,23 +66,20 @@ def _check_entry_point_metadata() -> None:
 async def _check_tool_surfaces() -> tuple[int, int, int]:
     os.environ["GEMINI_TOOLS"] = "model"
     from src.server import mcp as primary_mcp
-    from src.skill_server import mcp as compact_mcp
     from src.surfaces.assist import mcp as assist_mcp
     from src.surfaces.function import mcp as function_mcp
     from src.surfaces.account import mcp as account_mcp
     from src.surfaces.catalogs import FUNCTION_TOOLS, ACCOUNT_TOOLS
 
     primary_tools = {tool.name for tool in await primary_mcp.list_tools()}
-    compact_tools = {tool.name for tool in await compact_mcp.list_tools()}
+    function_tools = {tool.name for tool in await function_mcp.list_tools()}
     assist_tools = {tool.name for tool in await assist_mcp.list_tools()}
-    if {tool.name for tool in await function_mcp.list_tools()} != FUNCTION_TOOLS:
+    if function_tools != FUNCTION_TOOLS:
         raise RuntimeError("Installed function catalog drifted")
     if {tool.name for tool in await account_mcp.list_tools()} != ACCOUNT_TOOLS:
         raise RuntimeError("Installed account catalog drifted")
     if not {"gemini_chat", "gemini_doctor", "gemini_get_tool_manifest"} <= primary_tools:
         raise RuntimeError(f"Primary installed surface is incomplete: {sorted(primary_tools)}")
-    if compact_tools != {"chat", "create", "edit", "session"}:
-        raise RuntimeError(f"Compact installed surface is incomplete: {sorted(compact_tools)}")
     if not {"gemini_ask", "gemini_search", "gemini_understand", "gemini_understand_image"} <= assist_tools:
         raise RuntimeError(f"Assist installed surface is incomplete: {sorted(assist_tools)}")
     from src.adapters.mcp_sdk import MCPServer
@@ -98,7 +95,7 @@ async def _check_tool_surfaces() -> tuple[int, int, int]:
     media_tools = {tool.name for tool in await media_mcp.list_tools()}
     if media_tools != {"gemini_generate_media", "gemini_generate_music", "gemini_get_operation_status", "gemini_get_operation_result"}:
         raise RuntimeError("Installed media profile is missing operation recovery")
-    return len(primary_tools), len(compact_tools), len(assist_tools)
+    return len(primary_tools), len(function_tools), len(assist_tools)
 
 
 def _start_console_entrypoints() -> None:

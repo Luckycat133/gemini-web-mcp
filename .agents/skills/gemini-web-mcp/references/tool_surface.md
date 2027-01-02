@@ -104,22 +104,7 @@ Default `gemini_tasks` only exposes list, get and bounded progress. `account-ful
 | `gemini_get_cookie_from_browser` | cookie | With explicit user approval already given for this task or earlier in the conversation, caches sensitive account-authentication material locally; restrict file access and never log, back up, or share it |
 | `gemini_reset` | always | Resets the local Gemini client connection; it does not delete agent memory or instructions |
 
-## Low-token skill server facade (`src.skill_server`)
-
-Fewer, broader tools with `action` parameters. Same safety tiers apply.
-
-| Tool | Annotations | Notes |
-|---|---|---|
-| `chat` | `MUTATES_REMOTE` | text/image chat; sends user content to Gemini |
-| `account` | `READS_PRIVATE_REMOTE` | `action="manifest\|capabilities"` are auth-free; other actions read private inventory |
-| `history` | `DESTRUCTIVE_REMOTE` | `action="list\|search\|read\|export"` read-only; `action="delete"` destructive |
-| `scheduled` | `DESTRUCTIVE_REMOTE` | `action="list\|get"` read-only; `action="create\|delete"` mutate/destroy |
-| `create` | `MUTATES_REMOTE` | image/video/music generation; previews do not substitute for playable media artifacts |
-| `edit` | `MUTATES_REMOTE` | image editing |
-| `session` | `DESTRUCTIVE_REMOTE` | create/send/list/reset actions; reset affects Gemini conversation state |
-| `prompts` | `DESTRUCTIVE_LOCAL` | local prompt list/get/create/delete |
-
-History list/search/read/export/delete share typed domain data across primary and compact surfaces. For deletion,
+History list/search/read/export/delete share typed domain data across primary and account surfaces. For deletion,
 `verified_absent` is the only positive deletion proof; `not_available` is accepted/unverified, while `still_present` and
 `read_back_error` are `VERIFICATION_FAILED` outcomes. Positive absence requires a complete fresh recent/pinned metadata
 read-back; `read_chat(None)` is inconclusive. Record returned test-chat IDs because Gemini-generated titles may omit prompt
