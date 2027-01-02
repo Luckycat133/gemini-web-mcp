@@ -92,12 +92,16 @@ class _ComposerOptionsMixin:
 
     async def attach_reference_image(self, paths: str | list[str], cookies: Mapping[str, str]) -> str:
         file_list = [paths] if isinstance(paths, str) else list(paths)
-        await self.open_tools_for("reference_input")
+        matched_selector = await self.open_tools_for("reference_input")
         document = await self.call("DOM.getDocument", {"depth": 0}, page=True)
         selector = (
-            _browser_setting("_MUSIC_REFERENCE_INPUT", _DEFAULT_MUSIC_REFERENCE_INPUT)
-            if self.kind == "music"
-            else _browser_setting("_VIDEO_REFERENCE_INPUT", _DEFAULT_VIDEO_REFERENCE_INPUT)
+            matched_selector
+            if isinstance(matched_selector, str) and matched_selector
+            else (
+                _browser_setting("_MUSIC_REFERENCE_INPUT", _DEFAULT_MUSIC_REFERENCE_INPUT)
+                if self.kind == "music"
+                else _browser_setting("_VIDEO_REFERENCE_INPUT", _DEFAULT_VIDEO_REFERENCE_INPUT)
+            )
         )
         selected = await self.call("DOM.querySelectorAll", {
             "nodeId": document["root"]["nodeId"], "selector": selector,

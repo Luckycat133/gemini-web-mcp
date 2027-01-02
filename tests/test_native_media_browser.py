@@ -2237,6 +2237,289 @@ def test_adaptive_poll_delay_ramps_fast_and_preserves_small_test_intervals():
         assert helper(0, 0.0) == 0.0
 
 
+def test_bundled_dom_script_supports_stylex_video_inputs_attachments_models_and_format():
+    if _NODE is None:
+        pytest.skip("Node.js is needed to execute the bundled JavaScript fixture")
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const scriptPath = process.argv[1];
+const source = fs.readFileSync(scriptPath, "utf8");
+const fn = vm.runInThisContext(`(${source})`, { filename: scriptPath });
+
+function makeRect(x, y, w = 80, h = 32) {
+  return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+}
+
+function makeEnv() {
+  const elements = [];
+  const matchSimple = (el, sel) => {
+    const cleaned = sel.replace(/:not\(([^)]+)\)/g, (_, inner) => {
+      if (matchSimple(el, inner)) return "__NEG_FAIL__";
+      return "";
+    });
+    if (cleaned.includes("__NEG_FAIL__")) return false;
+    const tagMatch = /^([a-z0-9_-]+)/i.exec(cleaned);
+    if (tagMatch && el.localName !== tagMatch[1].toLowerCase()) return false;
+    const clsRe = /\.([a-z0-9_-]+)/gi;
+    let m;
+    while ((m = clsRe.exec(cleaned.replace(/\[[^\]]*\]/g, "")))) {
+      if (!el.classList.contains(m[1])) return false;
+    }
+    const attrRe = /\[([a-z0-9_-]+)(?:([\^*]?=)"([^"]*)")?\]/gi;
+    while ((m = attrRe.exec(cleaned))) {
+      const [, attr, op, val] = m;
+      const actual = el.getAttribute(attr);
+      if (!op) {
+        if (!el.hasAttribute(attr)) return false;
+      } else if (op === "=") {
+        if (actual !== val) return false;
+      } else if (op === "*=") {
+        if (actual === null || !actual.includes(val)) return false;
+      } else if (op === "^=") {
+        if (actual === null || !actual.startsWith(val)) return false;
+      }
+    }
+    return true;
+  };
+  const querySelectorAllFrom = (nodes, selector) => {
+    const parts = [];
+    let cur = "", depth = 0;
+    for (const ch of selector) {
+      if (ch === "[") depth += 1;
+      else if (ch === "]") depth -= 1;
+      if (ch === "," && depth === 0) { parts.push(cur.trim()); cur = ""; }
+      else cur += ch;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return nodes.filter(el => parts.some(p => matchSimple(el, p)));
+  };
+  const makeEl = (tag, attrs = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      attributes: { ...attrs },
+      children: [],
+      parentElement: null,
+      disabled: Boolean(attrs.disabled),
+      classList: { contains: c => (el.attributes.class || "").split(/\s+/).includes(c) },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
+      matches(selector) {
+        return selector.split(",").map(s => s.trim()).some(sel => {
+          if (sel === ":disabled") return Boolean(this.disabled || this.hasAttribute("disabled"));
+          if (sel.includes('[aria-disabled="true"]')) return this.getAttribute("aria-disabled") === "true";
+          if (sel.includes('[aria-hidden="true"]')) return this.getAttribute("aria-hidden") === "true";
+          if (sel.includes("[hidden]")) return this.hasAttribute("hidden");
+          if (sel.includes("[inert]")) return this.hasAttribute("inert");
+          return matchSimple(this, sel);
+        });
+      },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(selector) {
+        const acc = [];
+        const collect = node => {
+          for (const c of (node.children || [])) {
+            if (c.nodeType === 1) { acc.push(c); collect(c); }
+          }
+        };
+        collect(this);
+        return querySelectorAllFrom(acc, selector);
+      },
+      scrollIntoView() {},
+      getBoundingClientRect() { return this._rect || makeRect(10, 10); },
+      getClientRects() { return this._hidden ? [] : [this.getBoundingClientRect()]; },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n === "string") this.children.push({ nodeType: 3, nodeValue: n, parentElement: this });
+          else { n.parentElement = this; this.children.push(n); }
+        }
+      },
+    };
+    Object.defineProperty(el, "innerText", {
+      get() {
+        const walk = n => (n.nodeType === 3 ? n.nodeValue || "" : (n.children || []).map(walk).join("\n"));
+        return walk(this);
+      },
+    });
+    elements.push(el);
+    return el;
+  };
+  const doc = {
+    elements,
+    getElementById: () => null,
+    querySelectorAll: selector => querySelectorAllFrom(elements, selector),
+    elementFromPoint(x, y) {
+      for (let i = elements.length - 1; i >= 0; i--) {
+        const el = elements[i];
+        if (el._hidden) continue;
+        const r = el.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+      return null;
+    },
+    createTreeWalker(root, whatToShow, filter) {
+      const list = [];
+      const walk = n => {
+        if (n !== root) {
+          const show = (n.nodeType === 1 && (whatToShow & 1)) || (n.nodeType === 3 && (whatToShow & 4));
+          if (show) {
+            const verdict = filter ? filter.acceptNode(n) : 1;
+            if (verdict === 1) list.push(n);
+            if (verdict === 2) return;
+          }
+        }
+        for (const c of (n.children || [])) walk(c);
+      };
+      walk(root);
+      let idx = -1;
+      return { nextNode() { idx += 1; return idx < list.length ? list[idx] : null; } };
+    },
+  };
+  const win = {
+    location: { origin: "https://gemini.google.com", pathname: "/app" },
+    getComputedStyle: () => ({ visibility: "visible", opacity: "1" }),
+  };
+  win.window = win;
+  win.top = win;
+  global.window = win;
+  global.location = win.location;
+  global.document = doc;
+  global.getComputedStyle = win.getComputedStyle;
+  global.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
+  global.HTMLElement = function HTMLElement() {};
+  global.HTMLTextAreaElement = function HTMLTextAreaElement() {};
+  global.Blob = class Blob {};
+  return { doc, makeEl };
+}
+
+const base = {
+  kind: "video", model: "4 Helium", model_token: "已选模型：Helium", prompt: "Rainy city", url: "", offset: 0, size: 0,
+  option: "format", duration_seconds: 10, aspect_ratio: "16:9", output_format: "video",
+  thinking_level: "medium", music_duration: null, music_vocals: null, music_genre: null,
+  music_tokens: {}, reference_required: true, reference_count: 1, has_video_reference: false, reference_token: null,
+};
+
+(async () => {
+  // 1. StyleX file input selectors
+  const env1 = makeEnv();
+  env1.makeEl("input", { type: "file", accept: "image/*" });
+  env1.makeEl("input", { type: "file", multiple: "" });
+  const singleImgSel = await fn({ ...base, action: "reference_input", reference_count: 1, has_video_reference: false });
+  const multiImgSel = await fn({ ...base, action: "reference_input", reference_count: 2, has_video_reference: false });
+  const videoRefSel = await fn({ ...base, action: "reference_input", reference_count: 1, has_video_reference: true });
+
+  // 2. StyleX attachment-tile referenceToken + send verification + unexpected tile block
+  const env2 = makeEnv();
+  const editor = env2.makeEl("div", { contenteditable: "true", "data-test-id": "prompt-input", "aria-label": "描述视频" });
+  editor.append("Rainy city");
+  editor._rect = makeRect(100, 500, 300, 60);
+  const sendBtn = env2.makeEl("button", { "aria-label": "发送消息" });
+  sendBtn._rect = makeRect(420, 500);
+  const chip = env2.makeEl("button", { "aria-label": "取消选择“生成视频”" });
+  chip._rect = makeRect(20, 440);
+  const modeBtn = env2.makeEl("button", { "data-test-id": "bard-mode-menu-button", "aria-label": "已选模型：Helium" });
+  modeBtn._rect = makeRect(300, 440);
+  const durBtn = env2.makeEl("button", { "aria-label": "时长，10 秒" });
+  durBtn._rect = makeRect(20, 390);
+  const aspBtn = env2.makeEl("button", { "aria-label": "宽高比，横向 (16:9)" });
+  aspBtn._rect = makeRect(110, 390);
+  const fmtBtn = env2.makeEl("button", { "aria-expanded": "false" });
+  fmtBtn.append("drive_video", "视频", "keyboard_arrow_down");
+  fmtBtn._rect = makeRect(200, 390);
+  const tile = env2.makeEl("div", { "data-test-id": "attachment-tile" });
+  tile._rect = makeRect(20, 320, 80, 80);
+  const img = env2.makeEl("img", { src: "blob:https://gemini.google.com/abc123" });
+  img.currentSrc = "blob:https://gemini.google.com/abc123";
+  img.complete = true;
+  img.naturalWidth = 1280;
+  img.naturalHeight = 720;
+  const rmBtn = env2.makeEl("button", { "aria-label": "移除“hero.png”" });
+  rmBtn.append("close");
+  tile.append(img, rmBtn);
+
+  const stylexToken = await fn({ ...base, action: "reference_token" });
+  const stylexSendOk = await fn({ ...base, action: "send", reference_token: stylexToken });
+  const stylexUnexpectedBlocked = await fn({ ...base, action: "send", reference_required: false, reference_token: null });
+
+  // 3. StyleX model picker (without "4 " prefix) + format menu (with drive_video / gif_box ligatures)
+  const env3 = makeEnv();
+  const mode3 = env3.makeEl("button", { "data-test-id": "bard-mode-menu-button", "aria-label": "已选模型：Helium", "aria-expanded": "true" });
+  mode3._rect = makeRect(300, 100);
+  const rHelium = env3.makeEl("div", { role: "menuitemradio", "aria-checked": "true" });
+  rHelium.append("日常帮助", "Helium");
+  rHelium._rect = makeRect(300, 150);
+  const rNeon = env3.makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  rNeon.append("更深入的分析", "Neon");
+  rNeon._rect = makeRect(300, 190);
+  const rCarbon = env3.makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  rCarbon.append("check_small", "代码和复杂工作", "Carbon");
+  rCarbon._rect = makeRect(300, 230);
+
+  const fmtBtn3 = env3.makeEl("button", { "aria-expanded": "true" });
+  fmtBtn3.append("drive_video", "视频");
+  fmtBtn3._rect = makeRect(50, 100);
+  const fmtMenu = env3.makeEl("div", { role: "menu" });
+  fmtMenu._rect = makeRect(50, 140, 120, 100);
+  const fmtVid = env3.makeEl("div", { role: "menuitemradio", "aria-checked": "true" });
+  fmtVid.append("drive_video", "视频");
+  fmtVid._rect = makeRect(50, 150);
+  const fmtGif = env3.makeEl("div", { role: "menuitemradio", "aria-checked": "false" });
+  fmtGif.append("gif_box", "GIF");
+  fmtGif._rect = makeRect(50, 190);
+  fmtMenu.append(fmtVid, fmtGif);
+
+  console.log(JSON.stringify({
+    singleImgSel,
+    multiImgSel,
+    videoRefSel,
+    stylexToken,
+    stylexSendOk,
+    stylexUnexpectedBlocked,
+    heliumPick: await fn({ ...base, action: "pick_model", model: "4 Helium" }),
+    heliumChecked: await fn({ ...base, action: "model_checked", model: "4 Helium" }),
+    neonPick: await fn({ ...base, action: "pick_model", model: "4 Neon" }),
+    carbonPick: await fn({ ...base, action: "pick_model", model: "4 Carbon" }),
+    fmtVideoOpen: await fn({ ...base, action: "video_option_open", option: "format", output_format: "video" }),
+    fmtVideoChecked: await fn({ ...base, action: "video_option_checked", option: "format", output_format: "video" }),
+    fmtGifTarget: await fn({ ...base, action: "video_option_target", option: "format", output_format: "gif" }),
+  }));
+})();
+"""
+    completed = subprocess.run([_NODE, "-e", harness, str(_SCRIPT)], capture_output=True, check=True, timeout=10)
+    data = json.loads(completed.stdout)
+    assert data["singleImgSel"] == 'input[type="file"][accept="image/*"]'
+    assert data["multiImgSel"] == 'input[type="file"][multiple]'
+    assert data["videoRefSel"] == 'input[type="file"][multiple]'
+    assert data["stylexToken"] == "blob:https://gemini.google.com/abc123\n1280x720"
+    assert data["stylexSendOk"] == {"x": 460.0, "y": 516.0}
+    assert data["stylexUnexpectedBlocked"] is None
+    assert data["heliumPick"] == {"x": 340.0, "y": 166.0}
+    assert data["heliumChecked"] == "已选模型：Helium"
+    assert data["neonPick"] == {"x": 340.0, "y": 206.0}
+    assert data["carbonPick"] == {"x": 340.0, "y": 246.0}
+    assert data["fmtVideoOpen"] is True
+    assert data["fmtVideoChecked"] is True
+    assert data["fmtGifTarget"] == {"x": 90.0, "y": 206.0}
+
+
+
 
 
 

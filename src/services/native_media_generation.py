@@ -207,6 +207,24 @@ async def generate_native_media_response(
         else:
             raise NativeMediaGenerationError("CAPABILITY_UNAVAILABLE")
     requested = arguments.get("model") or "flash"
+    if not getattr(client, "_model_registry", None) and callable(getattr(client, "init", None)):
+        init_sig = inspect.signature(client.init)
+        init_kwargs: dict[str, Any] = {}
+        for attr in ("timeout", "auto_close", "close_delay", "auto_refresh", "refresh_interval", "verbose", "watchdog_timeout"):
+            if attr in init_sig.parameters and hasattr(client, attr):
+                init_kwargs[attr] = getattr(client, attr)
+        if "use_bootstrap_cache" in init_sig.parameters:
+            init_kwargs["use_bootstrap_cache"] = False
+        was_running = bool(getattr(client, "_running", False))
+        if was_running:
+            with suppress(Exception):
+                client._running = False
+        try:
+            await client.init(**init_kwargs)
+        finally:
+            if was_running and not getattr(client, "_running", False):
+                with suppress(Exception):
+                    client._running = True
     selected = client._resolve_policy_model(requested)
     tier = account_model_tier(client)
     if tier is None:

@@ -938,3 +938,23 @@ def test_unstructured_browser_timeout_cannot_prove_presubmit_and_is_not_retried(
     with pytest.raises(TimeoutError):
         asyncio.run(_generate_with_retry(client))
     failed.assert_awaited_once()
+
+
+def test_native_generation_hydrates_empty_model_registry_from_warm_bootstrap(setup, monkeypatch):
+    client, _ = setup
+    populated_registry = dict(client._model_registry)
+    client._model_registry = {}
+    init_calls = []
+
+    async def fake_init(*, use_bootstrap_cache=True, **_kwargs):
+        init_calls.append((use_bootstrap_cache, client._running))
+        client._model_registry = populated_registry
+        client._running = True
+
+    monkeypatch.setattr(client, "init", fake_init)
+    calls = driver(monkeypatch, ready("video"))
+    response = asyncio.run(generate(client, kind="video", model="hydrogen"))
+    assert init_calls == [(False, False)]
+    assert calls == [("video", "A synthetic public-domain motif", "4 Helium")]
+    assert response.native_media_submitted and response.native_model_selector_verified
+
