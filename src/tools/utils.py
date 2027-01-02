@@ -36,12 +36,17 @@ def validate_local_file_path(
     *,
     allowed_extensions: Optional[set[str]] = None,
     max_bytes: Optional[int] = None,
+    preserve_whitespace: bool = False,
 ) -> tuple[bool, str]:
-    """Normalize and validate a local file path before sending it to Gemini."""
+    """Normalize and validate a local file path before sending it to Gemini.
+
+    Typed exact paths may contain significant edge whitespace. Other legacy
+    callers keep their established surrounding-padding behavior.
+    """
     if not file_path or not str(file_path).strip():
         return False, "文件路径不能为空"
 
-    raw_path = str(file_path).strip()
+    raw_path = str(file_path) if preserve_whitespace else str(file_path).strip()
     if any(part == ".." for part in Path(raw_path).parts):
         return False, "检测到路径遍历尝试，不允许使用 '..' 路径段"
 

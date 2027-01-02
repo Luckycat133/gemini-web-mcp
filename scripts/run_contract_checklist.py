@@ -121,6 +121,7 @@ CONTRACT_TESTS = (
     "tests/test_candidate_attribution.py",
     "tests/test_source_projection.py",
     "tests/test_reply_media_projection.py",
+    "tests/test_understanding_input_projection.py",
     "tests/test_upstream_compatibility.py",
     "tests/test_live_canary.py",
     "tests/test_canary_evidence_lifecycle.py",

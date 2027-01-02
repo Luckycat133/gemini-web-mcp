@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from gemini_web_core.constants import is_generation_failure_reply
+from ..adapters.literal_text import literal_observed_label
 from ..domain import (
     Artifact,
     ArtifactKind,
@@ -37,6 +38,11 @@ from .search import (
     response_evidence, source_warnings,
 )
 from .web_urls import is_http_url, looks_like_http_uri
+from .source_evidence import _suggestion_suffix_start
+from .understanding_evidence import (
+    InputAcknowledgment, contains_label_controls, frame_inline_text, is_utf8_text,
+    observed_input_markers, reportable_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +109,7 @@ class UnderstandRequest:
     cleanup_source: str = UNDERSTAND_CLEANUP_SOURCE
     retain_chat: bool = False
     delete_after_seconds: int | None = None
+    compact_answer: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,6 +121,7 @@ class UnderstandInputOutcome:
     outcome: UnderstandingOutcome
     detail: str = ""
     artifact: Artifact | None = None
+    acknowledgment: InputAcknowledgment | None = None
 
 
 @dataclass(frozen=True)
@@ -201,24 +209,31 @@ def normalize_understand_inputs(items: Sequence[str | UnderstandInput]) -> tuple
         # Relative shorthand remains compatible for simple path-like strings,
         # but ordinary prose such as "CI/CD is useful" must stay text. Explicit
         # typed inputs can disambiguate paths with spaces and literal filenames.
-        path_like = bool(raw and (raw.startswith(("/", "\\", "~", ".")) or re.match(r"^[A-Za-z]:[\\/]", raw)))
+        path_like = bool(raw and (
+            raw.startswith(("/", "\\", "./", "../", "~/", ".\\", "..\\"))
+            or re.match(r"^(?:[A-Za-z]:[\\/]|~[^/\\\s]+[\\/])", raw)
+        ))
+        simple = bool(raw and raw == item and not any(ch.isspace() for ch in raw) and not contains_label_controls(raw))
+        suffix = Path(raw).suffix.lower() if raw else ""
         try:
-            exists = Path(raw).expanduser().exists() if raw.strip() and "\x00" not in raw and "\n" not in raw else False
+            # Only a simple filename with an extension participates in the
+            # existing-file shorthand. A plain word/prose is data even if a
+            # same-named local file exists; explicit paths still work.
+            exists = Path(raw).expanduser().exists() if simple and suffix and is_utf8_text(raw) else False
         except (OSError, RuntimeError, ValueError):
             exists = False
-        suffix = Path(raw).suffix.lower() if raw else ""
-        if not any(ch.isspace() for ch in raw):
+        if simple:
             path_like = path_like or bool("/" in raw or "\\" in raw or suffix in _IMAGE_URI_EXTENSIONS)
         if path_like or exists:
             kind = UnderstandInputKind.IMAGE if suffix in _IMAGE_URI_EXTENSIONS else UnderstandInputKind.FILE
-            normalized.append(UnderstandInput(id=input_id, kind=kind, path=raw))
+            normalized.append(UnderstandInput(id=input_id, kind=kind, path=item))
         else:
-            normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=raw))
+            normalized.append(UnderstandInput(id=input_id, kind=UnderstandInputKind.TEXT, text=item))
     return tuple(normalized)
 
 
 def prepare_understand_inputs(
-    inputs: Sequence[UnderstandInput], *, requested_model: str, local_session: bool = False,
+    inputs: Sequence[UnderstandInput], *, requested_model: str | None, local_session: bool = False,
 ) -> PreparedUnderstandInputs:
     """Validate each input and bind upload order to its caller-visible label."""
     outcomes: list[UnderstandInputOutcome] = []
@@ -232,7 +247,8 @@ def prepare_understand_inputs(
         if contribution is not None:
             if contribution.file_path is not None:
                 attachment_number += 1
-                name = json.dumps(Path(contribution.file_path).name, ensure_ascii=False)
+                basename = Path(contribution.file_path).name
+                name = json.dumps(basename, ensure_ascii=contains_label_controls(basename))
                 contribution = replace(contribution, reference=(
                     f"{contribution.reference} (attachment #{attachment_number}: {name})"
                 ))
@@ -257,12 +273,15 @@ class UnderstandService:
         self._chat_service = chat_service
 
     async def understand_image(self, request: UnderstandImageRequest) -> DomainResult[UnderstandOperationData]:
-        image = request.image.strip(" ")
-        if not image:
+        if not is_utf8_text(request.image):
+            return _input_rejected("image must be valid UTF-8 text.")
+        image = request.image
+        if not image.strip():
             return _input_rejected("image must not be blank.")
+        remote = image.strip(" ")
         single_input = (
-            UnderstandInput(id=DEFAULT_IMAGE_INPUT_ID, kind=UnderstandInputKind.IMAGE, url=image)
-            if looks_like_http_uri(image)
+            UnderstandInput(id=DEFAULT_IMAGE_INPUT_ID, kind=UnderstandInputKind.IMAGE, url=remote)
+            if looks_like_http_uri(remote)
             else UnderstandInput(id=DEFAULT_IMAGE_INPUT_ID, kind=UnderstandInputKind.IMAGE, path=image)
         )
         task = (request.task or "").strip() or DEFAULT_UNDERSTAND_IMAGE_TASK
@@ -277,6 +296,8 @@ class UnderstandService:
         )
 
     async def understand(self, request: UnderstandRequest) -> DomainResult[UnderstandOperationData]:
+        if not is_utf8_text(request.task):
+            return _input_rejected("task must be valid UTF-8 text.")
         task = request.task.strip()
         if not task:
             return _input_rejected("task must not be blank.")
@@ -336,9 +357,11 @@ class UnderstandService:
             return _understand_failure(task, outcomes, invalid_reply_result(chat_result), requested_model=request.model)
         evidence = response_evidence(
             chat_data.reply_frames, reply, answer_override=chat_data.answer_text,
-            observed_at=chat_result.meta.observed_at,
+            observed_at=chat_result.meta.observed_at, strip_followups=request.compact_answer,
         )
         analysis = evidence.answer
+        if not is_utf8_text(analysis):
+            return _understand_failure(task, outcomes, invalid_reply_result(chat_result), requested_model=request.model)
         if is_generation_failure_reply(analysis):
             failed = DomainResult.failure(
                 DomainErrorCode.UPSTREAM_REJECTED, "Gemini did not analyze the submitted inputs.",
@@ -350,9 +373,11 @@ class UnderstandService:
             failed = replace(failed, meta=replace(failed.meta, observed_at=chat_result.meta.observed_at))
             return _understand_failure(task, outcomes, failed, requested_model=request.model)
         complete = chat_result.meta.operation_state is OperationState.COMPLETED
-        final_outcomes = _with_final_outcomes(outcomes, evidence=evidence, complete=complete)
+        final_outcomes, acknowledgment_warnings = project_input_acknowledgments(
+            prepared, outcomes, evidence=evidence, complete=complete,
+        )
         warnings = (*chat_result.warnings, *_skip_warnings(final_outcomes), *source_warnings(evidence.sources),
-                    *_acknowledgment_warnings(final_outcomes, evidence=evidence, complete=complete))
+                    *acknowledgment_warnings)
         if files_changed:
             warnings = (*warnings, DomainWarning(
                 code="input_local_changed", message="A local attachment changed; its association with the analysis is unverified.",
@@ -400,17 +425,19 @@ def _prepare_input(
     *,
     ordinal: int,
     seen_ids: set[str],
-    requested_model: str,
+    requested_model: str | None,
     local_session: bool = False,
 ) -> tuple[UnderstandInputOutcome, _PreparedInput | None]:
     """Validate one typed input into an outcome plus its chat contribution."""
 
-    input_id = (raw_input.id or "").strip()
     kind_label = _kind_label(raw_input.kind)
+    if not isinstance(raw_input.id, str):
+        return _skipped_outcome(raw_input, "input id must be text."), None
+    input_id = raw_input.id.strip()
     if not input_id:
         return _skipped_outcome(raw_input, "input id must not be blank."), None
-    if not _valid_input_id(input_id) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_input.id):
-        return _skipped_outcome(raw_input, "input id must be a bounded bracket-free label without controls."), None
+    if not _valid_input_id(input_id) or contains_label_controls(raw_input.id):
+        return _skipped_outcome(raw_input, "input id must be a bounded bracket-free UTF-8 label without controls."), None
     if input_id in seen_ids:
         return (
             _skipped_outcome(
@@ -425,21 +452,24 @@ def _prepare_input(
 
     try:
         kind = UnderstandInputKind(raw_input.kind)
-    except ValueError:
+    except (TypeError, ValueError):
         return _skipped_outcome(raw_input, f"unsupported input kind {kind_label!r}."), None
 
-    # Exactly one kind-appropriate payload may be supplied. In particular a
-    # URL field is never an alternative spelling for a local upload path.
-    path = (raw_input.path or "").strip()
-    url = (raw_input.url or "").strip(" ")
-    text = (raw_input.text or "").strip()
-    if ((kind is UnderstandInputKind.TEXT and (path or url))
-            or (kind is UnderstandInputKind.URL and (path or text))
-            or (kind in {UnderstandInputKind.IMAGE, UnderstandInputKind.FILE} and (text or (path and url)))):
+    # Exactly one kind-appropriate supplied field. None, not a silently
+    # discarded explicitly empty field, represents absence.
+    if ((kind is UnderstandInputKind.TEXT and (raw_input.path is not None or raw_input.url is not None))
+            or (kind is UnderstandInputKind.URL and (raw_input.path is not None or raw_input.text is not None))
+            or (kind in {UnderstandInputKind.IMAGE, UnderstandInputKind.FILE} and (
+                raw_input.text is not None or (raw_input.path is not None and raw_input.url is not None)))):
         return _skipped_outcome(raw_input, "conflicting payload fields for this input kind."), None
+    if any(value is not None and not is_utf8_text(value) for value in (raw_input.path, raw_input.url, raw_input.text)):
+        return _skipped_outcome(raw_input, "input payload must be valid UTF-8 text."), None
+    path = raw_input.path or ""
+    url = (raw_input.url or "").strip(" ")
+    text = raw_input.text or ""
 
     if kind is UnderstandInputKind.TEXT:
-        if not text:
+        if not text.strip():
             return _skipped_outcome(raw_input, "text input must not be blank."), None
         return (
             _accepted_outcome(raw_input, input_id, kind_label, detail=""),
@@ -450,9 +480,9 @@ def _prepare_input(
             ),
         )
 
-    path_is_uri = looks_like_http_uri(path)
-    if kind is UnderstandInputKind.URL or url or path_is_uri:
-        location = url if kind is UnderstandInputKind.URL or url else (raw_input.path or "").strip(" ")
+    path_is_uri = looks_like_http_uri(path.strip(" "))
+    if kind is UnderstandInputKind.URL or raw_input.url is not None or path_is_uri:
+        location = url if kind is UnderstandInputKind.URL or raw_input.url is not None else path.strip(" ")
         if not is_http_url(location):
             return _skipped_outcome(raw_input, "remote input must be a credential-free absolute http(s) URL."), None
         if local_session:
@@ -469,7 +499,7 @@ def _prepare_input(
             _PreparedInput(input_id=input_id, reference=f"{reference} (use the URL as the content source)"),
         )
     location = path
-    if not location:
+    if not location.strip():
         return _skipped_outcome(raw_input, f"{kind.value} input requires a path or url."), None
 
     try:
@@ -477,6 +507,7 @@ def _prepare_input(
             location,
             allowed_extensions=IMAGE_ATTACHMENT_EXTENSIONS if kind is UnderstandInputKind.IMAGE else None,
             max_bytes=MAX_IMAGE_ATTACHMENT_BYTES if local_session or kind is UnderstandInputKind.IMAGE else None,
+            preserve_whitespace=True,
         )
         if not valid:
             return _skipped_outcome(raw_input, f"local {kind.value} rejected: {value}"), None
@@ -510,6 +541,7 @@ def _compose_understand_message(task: str, prepared: Sequence[_PreparedInput]) -
     ]
     lines.extend(f"- {item.reference}" for item in prepared)
     has_inline = any(item.inline_text for item in prepared)
+    framed_inline = False
     if has_inline:
         lines.append("")
         lines.append("Inline text:")
@@ -521,9 +553,13 @@ def _compose_understand_message(task: str, prepared: Sequence[_PreparedInput]) -
             if block_index:
                 lines.append("")
             lines.append(f"[{item.input_id}]")
-            lines.append(inline_text)
+            framed = frame_inline_text(inline_text)
+            framed_inline = framed_inline or framed != inline_text
+            lines.append(framed)
             block_index += 1
     lines.append("")
+    if framed_inline:
+        lines.append("Decode each Literal text (JSON string) as the exact data for its marked input.")
     lines.append("Refer to every input by its [id] so each observation stays tied to its source.")
     return "\n".join(lines)
 
@@ -547,54 +583,94 @@ def _accepted_outcome(
 
 def _skipped_outcome(raw_input: UnderstandInput, reason: str) -> UnderstandInputOutcome:
     return UnderstandInputOutcome(
-        id=(raw_input.id or "").strip(),
+        id=reportable_text(raw_input.id if raw_input.id.strip() and contains_label_controls(raw_input.id)
+                           else raw_input.id.strip()) if isinstance(raw_input.id, str) else "",
         kind=_kind_label(raw_input.kind),
         outcome=UnderstandingOutcome.SKIPPED,
-        detail=reason,
+        detail=reportable_text(reason),
     )
 
 
 def _valid_input_id(value: str) -> bool:
     return bool(value and len(value) <= MAX_INPUT_ID_LENGTH and "[" not in value and "]" not in value
-                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value))
+                and not contains_label_controls(value))
+
+
+_PLAIN_INPUT_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*")
 
 
 def input_id_label(value: str) -> str:
-    """Keep invalid raw IDs in structured data, not executable label syntax."""
-    return value if _valid_input_id(value) else "(invalid id)" if value else "(missing id)"
+    """Keep exact ordinary labels copyable, invalid/formatting syntax literal."""
+    if not _valid_input_id(value):
+        return "(invalid id)" if value else "(missing id)"
+    if _PLAIN_INPUT_LABEL.fullmatch(value):
+        return value
+    return literal_observed_label(value, limit=MAX_INPUT_ID_LENGTH, shortened=" … [id shortened]")
+
+
+def input_detail_label(value: str) -> str:
+    return literal_observed_label(value, limit=1024, shortened=" … [detail shortened]")
+
+
+def _remote_source_role(outcome: UnderstandInputOutcome, evidence: ResponseEvidence) -> str | None:
+    artifact = outcome.artifact
+    if artifact is None or artifact.state is not ArtifactState.REMOTE:
+        return None
+    return next((source.role for source in evidence.sources
+                 if source.url == artifact.uri and source.role in {"citation", "source_attribution"}), None)
 
 
 def _remote_support(outcome: UnderstandInputOutcome, evidence: ResponseEvidence) -> bool:
     artifact = outcome.artifact
-    if artifact is None or artifact.state is not ArtifactState.REMOTE:
-        return True
-    return any(source.url == artifact.uri and source.role in {"citation", "source_attribution"}
-               for source in evidence.sources)
+    return artifact is None or artifact.state is not ArtifactState.REMOTE or _remote_source_role(outcome, evidence) is not None
+
+
+def _analysis_present(answer: str) -> bool:
+    suffix = _suggestion_suffix_start(answer)
+    return bool((answer if suffix is None else answer[:suffix]).strip())
 
 
 def _with_final_outcomes(
     outcomes: Sequence[UnderstandInputOutcome], *, evidence: ResponseEvidence, complete: bool,
+    submitted_count: int, allow_implicit: bool = True,
 ) -> tuple[UnderstandInputOutcome, ...]:
-    """Do not promote mere remote locator references or incomplete analysis."""
-    if not complete or not evidence.answer:
+    """Bind observed markers only to identities included in the original request."""
+    if not complete or not _analysis_present(evidence.answer):
         return tuple(outcomes)
-    accepted = [outcome for outcome in outcomes if outcome.outcome is UnderstandingOutcome.ACCEPTED]
-    sole_accepted = len(accepted) == 1
-    return tuple(
-        replace(outcome, outcome=UnderstandingOutcome.ANALYZED)
-        if outcome.outcome is UnderstandingOutcome.ACCEPTED
-        and (sole_accepted or f"[{outcome.id}]" in evidence.answer)
-        and _remote_support(outcome, evidence)
-        else outcome
-        for outcome in outcomes
-    )
+    markers = observed_input_markers(evidence.answer, (
+        outcome.id for outcome in outcomes if outcome.outcome is UnderstandingOutcome.ACCEPTED
+    ))
+    projected = []
+    for outcome in outcomes:
+        if outcome.outcome is not UnderstandingOutcome.ACCEPTED or not _remote_support(outcome, evidence):
+            projected.append(outcome)
+            continue
+        span = markers.get(outcome.id)
+        if span is not None:
+            receipt = InputAcknowledgment("explicit_marker", span, _remote_source_role(outcome, evidence))
+        elif submitted_count == 1 and allow_implicit:
+            receipt = InputAcknowledgment("sole_submitted_input", source_role=_remote_source_role(outcome, evidence))
+        else:
+            projected.append(outcome)
+            continue
+        projected.append(replace(outcome, outcome=UnderstandingOutcome.ANALYZED, acknowledgment=receipt))
+    return tuple(projected)
+
+
+def project_input_acknowledgments(
+    prepared: PreparedUnderstandInputs, outcomes: Sequence[UnderstandInputOutcome], *,
+    evidence: ResponseEvidence, complete: bool, allow_implicit: bool = True,
+) -> tuple[tuple[UnderstandInputOutcome, ...], tuple[DomainWarning, ...]]:
+    final = _with_final_outcomes(outcomes, evidence=evidence, complete=complete,
+                                 submitted_count=len(prepared.contributions), allow_implicit=allow_implicit)
+    return final, _acknowledgment_warnings(final, evidence=evidence, complete=complete)
 
 
 def _with_failed_outcomes(
     outcomes: Sequence[UnderstandInputOutcome],
 ) -> tuple[UnderstandInputOutcome, ...]:
     return tuple(
-        replace(outcome, outcome=UnderstandingOutcome.FAILED)
+        replace(outcome, outcome=UnderstandingOutcome.FAILED, acknowledgment=None)
         if outcome.outcome is UnderstandingOutcome.ACCEPTED
         else outcome
         for outcome in outcomes
@@ -605,7 +681,7 @@ def _skip_warnings(outcomes: Sequence[UnderstandInputOutcome]) -> tuple[DomainWa
     return tuple(
         DomainWarning(
             code="input_skipped",
-            message=f"Input [{input_id_label(outcome.id)}] was skipped: {outcome.detail}",
+            message=f"Input [{input_id_label(outcome.id)}] was skipped: {input_detail_label(outcome.detail)}",
             suggested_action="Fix or remove the skipped input and retry.",
         )
         for outcome in outcomes
@@ -617,6 +693,7 @@ def _acknowledgment_warnings(
     outcomes: Sequence[UnderstandInputOutcome], *, evidence: ResponseEvidence, complete: bool,
 ) -> tuple[DomainWarning, ...]:
     warnings: list[DomainWarning] = []
+    analysis_present = _analysis_present(evidence.answer)
     for outcome in outcomes:
         if outcome.outcome is not UnderstandingOutcome.ACCEPTED:
             continue
@@ -627,13 +704,13 @@ def _acknowledgment_warnings(
                 message=f"Input [{label}] was referenced by URI, but matching reply-source evidence was not observed.",
                 suggested_action="Provide the actual content or a local attachment if access matters.",
             ))
-        elif complete and evidence.answer:
+        elif complete and analysis_present:
             warnings.append(DomainWarning(
                 code="input_acknowledgment_not_observed",
                 message=f"Input [{label}] was included in the completed request; individual acknowledgment not observed in the analysis.",
-                suggested_action="Re-run the task and ask for observations that reference every input by its [id].",
+                suggested_action="Ask for observations referencing each input by its [id]; do not infer individual analysis from literal labels.",
             ))
-    if not complete or not evidence.answer:
+    if not complete or not analysis_present:
         warnings.append(DomainWarning(
             code="analysis_not_completed",
             message="A completed nonempty analysis was not observed; submitted inputs remain accepted.",
@@ -684,7 +761,7 @@ def _input_rejected(message: str) -> DomainResult[UnderstandOperationData]:
 
 
 def _kind_label(kind: UnderstandInputKind | str) -> str:
-    return kind.value if isinstance(kind, UnderstandInputKind) else str(kind)
+    return kind.value if isinstance(kind, UnderstandInputKind) else reportable_text(kind) if isinstance(kind, str) else type(kind).__name__
 
 
 def _artifact_kind(kind: UnderstandInputKind) -> ArtifactKind:
@@ -698,3 +775,45 @@ def _is_empty_local_file(path: str) -> bool:
         return Path(path).stat().st_size == 0
     except OSError:
         return False
+
+
+@dataclass(frozen=True)
+class SessionInputProjection:
+    outcomes: tuple[UnderstandInputOutcome, ...]
+    warnings: tuple[DomainWarning, ...]
+    files_changed: bool = False
+
+    @property
+    def counts(self) -> dict[str, Any]:
+        return {key: value for key, value in _operation_details(self.outcomes).items() if key != "service"}
+
+
+def project_session_rejection(prepared: PreparedUnderstandInputs) -> SessionInputProjection:
+    """A rejected whole turn did not submit any of its otherwise valid inputs."""
+    outcomes = tuple(
+        replace(outcome, outcome=UnderstandingOutcome.SKIPPED,
+                detail="Session turn rejected before dispatch; input not sent.")
+        if outcome.outcome is UnderstandingOutcome.ACCEPTED else outcome
+        for outcome in prepared.outcomes
+    )
+    return SessionInputProjection(outcomes, _skip_warnings(outcomes))
+
+
+def project_session_inputs(
+    prepared: PreparedUnderstandInputs, *, evidence: ResponseEvidence | None,
+    complete: bool = False, requested_model: str | None = None,
+) -> SessionInputProjection:
+    """Project only this turn's already prepared inputs; never dispatch/replay."""
+    outcomes, changed = prepared.revalidated_outcomes()
+    if requested_model is not None:
+        outcomes = tuple(replace(outcome, artifact=replace(outcome.artifact, requested_backend=requested_model))
+                         if outcome.artifact is not None else outcome for outcome in outcomes)
+    if evidence is None:
+        failed = _with_failed_outcomes(outcomes)
+        return SessionInputProjection(failed, _skip_warnings(failed), changed)
+    # A session reply can discuss prior turns. Require an explicit current
+    # marker even when this turned request had one input.
+    final, warnings = project_input_acknowledgments(
+        prepared, outcomes, evidence=evidence, complete=complete, allow_implicit=False,
+    )
+    return SessionInputProjection(final, (*_skip_warnings(final), *warnings), changed)

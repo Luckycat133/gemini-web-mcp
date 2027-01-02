@@ -1027,6 +1027,10 @@ compact 的 history/account/scheduled 直接导入共享 service 和 RPC parser�
 
 assist 的 `gemini_research(action="start")` 默认返回后台 operation handle；以 `action="status"` 或 `action="result"` 配合同一 `operation_id` 查询，查询时可省略 `query`。compact 使用 `session(action="operation_status" | "operation_result", session_id=operation_id)`；保持原有四工具目录。
 
+混合输入按调用者的精确 ID 绑定：最多 16 项，且每项只能明确提供本 kind 的一个 payload 字段（其余留空为 null／省略，而不是再提供空字符串）。ID 必须是有界、无括号和控制字符的有效 UTF-8 标签；文本保留原有首尾空白及 Unicode，可能与输入分界混淆的内容按可逆 JSON 字符串提供给模型。普通单词／短语不会仅因存在同名本地文件而自动成为上传；可使用明确路径、已有带扩展名的简单文件名或类型化 file/image。显式本地路径不裁去有意义的首尾空白，不能静默改选同名文件。
+
+结构化 `inputs[].outcome` 保留 accepted/analyzed/skipped/failed；analyzed 另带 `acknowledgment`，其中 `basis=explicit_marker` 的 `marker_span` 是选中可见分析原文的 Unicode 码点半开区间。代码、字面引号、转义、引用链接及标记属性内的同名字符串不是正面 marker 观察。仅原本提交了一项的单轮非空完成分析可用 `sole_submitted_input` 隐式依据，不能因另一已提交附件变更而事后缩成一项；多轮 session 的本次输入始终要求显式依据。远端 URI 还需同 URI 的结构化支持来源，`source_role` 指明观察类型。这些依据表示回复中的语法确认，不证明模型已经独立理解、获取或解码过内容。主/lean 结果显示每项状态和依据；未完成、失败及整轮提交前拒绝也保留各项证据，原 session 句柄与恢复策略不变。
+
 `gemini_search` 与 `gemini_understand` 返回信息而不是 Artifact；Deep Research 报告通过保存的句柄取回，默认在报告提取后清理远端聊天，只有显式保留才支持再次远端读取。对应 Runtime Skill 为 `gemini-assist`。
 
 搜索结果的来源 `role` 为 `citation` 或 `source_attribution` 时，有上游引用或经严格正文片段与 offset 匹配的关联证据；`retrieved_only` 表示观察到来源，但尚未确认它支持回答，因此不会使结果变为 `grounded`。这些标记不保证来源内容或回答本身正确。Ask、Search、理解及兼容 Chat 入口按同一选定答复观察发布正文；上游修订后旧片段的来源只有仍匹配最终正文时才保留支持角色，不能将另一轮或另一候选的引用附到本轮。

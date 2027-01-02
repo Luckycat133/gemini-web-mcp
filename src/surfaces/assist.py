@@ -47,10 +47,13 @@ from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperation
 from ..services.attachment_observation import AttachmentObservation, attachments_match
 from ..services.search import invalid_reply_result, response_evidence, source_warnings
 from ..adapters.source_text import source_block, source_footer
+from ..adapters.understanding_text import render_understanding_inputs
 from ..services.understanding import (
-    UnderstandingOutcome, input_id_label, normalize_understand_inputs as _normalize_understand_inputs,
-    prepare_understand_inputs,
+    PreparedUnderstandInputs, SessionInputProjection, UnderstandingOutcome, input_detail_label,
+    input_id_label, normalize_understand_inputs as _normalize_understand_inputs, prepare_understand_inputs,
+    project_session_inputs, project_session_rejection,
 )
+from ..services.understanding_evidence import is_utf8_text
 from ..services import (
     DEFAULT_MAX_RESULTS,
     MAX_UNDERSTAND_INPUTS,
@@ -186,21 +189,45 @@ def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
     return message
 
 
+def _with_session_input_projection(
+    result: DomainResult[ChatOperationData], projection: SessionInputProjection,
+) -> DomainResult[ChatOperationData]:
+    warnings = (*result.warnings, *projection.warnings)
+    meta = replace(result.meta, details={**result.meta.details, "input_outcomes": projection.counts})
+    if result.ok and projection.files_changed:
+        if not any(warning.code == "input_local_changed" for warning in warnings):
+            warnings = (*warnings, DomainWarning(
+                code="input_local_changed", message="A local attachment changed; the reply may not describe the current file.",
+            ))
+        meta = replace(meta, operation_state=OperationState.PARTIAL, verification_status="input_file_identity_changed")
+    return replace(result, warnings=warnings, meta=meta)
+
+
 def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
     show_session_id: bool = False, compact: bool = False,
+    prepared_inputs: PreparedUnderstandInputs | None = None,
+    input_analysis_complete: bool | None = None,
 ) -> list[TextContent]:
     if result.ok and result.data is not None and result.data.reply is None:
         result = invalid_reply_result(result)
     if not result.ok:
-        if session_id is None:
+        if session_id is None and prepared_inputs is None:
             return domain_text(result, domain_failure_text(result), use_result_data=True)
-        data: dict[str, Any] = {"session_id": session_id}
+        data: dict[str, Any] = ({"session_id": session_id} if session_id is not None else
+                                dict(result.to_dict().get("data") or {}))
         if result.data is not None:
             data["lifecycle"] = result.data.lifecycle
         text = domain_failure_text(result)
         if show_session_id:
             text += f"\nSession handle: {session_id}"
+        if prepared_inputs is not None:
+            projected = project_session_inputs(prepared_inputs, evidence=None,
+                                               requested_model=result.data.requested_model if result.data else None)
+            result = _with_session_input_projection(result, projected)
+            data["inputs"] = projected.outcomes
+            if block := render_understanding_inputs(projected.outcomes, warnings=projected.warnings):
+                text += "\n\n" + block
         return domain_text(result, text, data=data)
     chat_data = result.data
     assert chat_data is not None
@@ -209,6 +236,10 @@ def _render_ask_response(
     evidence = response_evidence(chat_data.reply_frames, reply,
                                  answer_override=chat_data.answer_text, observed_at=result.meta.observed_at,
                                  strip_followups=compact)
+    if prepared_inputs is not None and not is_utf8_text(evidence.answer):
+        return _render_ask_response(invalid_reply_result(result), model, session_id=session_id,
+                                    show_session_id=show_session_id, compact=compact,
+                                    prepared_inputs=prepared_inputs)
     display_text = evidence.answer
     data = {
         "requested_model": chat_data.requested_model,
@@ -227,6 +258,16 @@ def _render_ask_response(
     if not compact:
         data["answer"] = evidence.answer
     display_text += source_footer(evidence.sources)
+    if prepared_inputs is not None:
+        projected = project_session_inputs(
+            prepared_inputs, evidence=evidence,
+            complete=input_analysis_complete if input_analysis_complete is not None else result.meta.operation_state is OperationState.COMPLETED,
+            requested_model=chat_data.requested_model,
+        )
+        result = _with_session_input_projection(result, projected)
+        data["inputs"] = projected.outcomes
+        if block := render_understanding_inputs(projected.outcomes, sources=evidence.sources, warnings=projected.warnings):
+            display_text += "\n\n" + block
     if any(warning.code == "input_local_changed" for warning in result.warnings):
         display_text += "\n\nLocal attachment changed; the reply may not describe the current file."
     result = replace(result, warnings=(*result.warnings, *source_warnings(evidence.sources)))
@@ -358,27 +399,15 @@ async def gemini_search(
     )
 
 
-def _render_understand_result(data: UnderstandOperationData) -> list[TextContent]:
-    """Present the understanding analysis and per-input outcomes together."""
-    sections: list[str] = []
-    analysis = data.analysis.strip()
-    sections.append(analysis or "No analysis was returned for this request.")
+def _render_understand_result(
+    data: UnderstandOperationData, *, warnings: tuple[DomainWarning, ...] = (),
+) -> list[TextContent]:
+    """Present the exact selected analysis and its per-input evidence."""
+    sections = [data.analysis or "No analysis was returned for this request."]
     if block := source_block(data.sources):
         sections.append(block)
-    if data.inputs:
-        lines = ["Inputs:"]
-        for outcome in data.inputs:
-            line = f"- [{input_id_label(outcome.id)}] {outcome.kind}: {outcome.outcome.value}"
-            if outcome.detail:
-                line += f" ({outcome.detail})"
-            if (outcome.outcome == UnderstandingOutcome.ACCEPTED and outcome.artifact is not None
-                    and outcome.artifact.uri and not any(
-                        source.url == outcome.artifact.uri and source.role in {"citation", "source_attribution"}
-                        for source in data.sources
-                    )):
-                line += " [remote access unverified]"
-            lines.append(line)
-        sections.append("\n".join(lines))
+    if inputs := render_understanding_inputs(data.inputs, sources=data.sources, warnings=warnings):
+        sections.append(inputs)
     return [TextContent(type="text", text="\n\n".join(sections))]
 
 
@@ -386,8 +415,12 @@ def _render_understand_response(
     result: DomainResult[UnderstandOperationData], *, compact: bool = False,
 ) -> list[TextContent]:
     if not result.ok or result.data is None:
-        return domain_text(result, domain_failure_text(result), use_result_data=True)
-    content = _render_understand_result(result.data)
+        text = domain_failure_text(result)
+        if result.data is not None and (block := render_understanding_inputs(
+                result.data.inputs, sources=result.data.sources, warnings=result.warnings)):
+            text += "\n\n" + block
+        return domain_text(result, text, use_result_data=True)
+    content = _render_understand_result(result.data, warnings=result.warnings)
     if compact:
         data = result.to_dict()["data"]
         data.pop("analysis", None)
@@ -555,6 +588,7 @@ async def _ask_session(
     gem_id: str | None = None, learning_mode: str | None = None,
     files: tuple[str, ...] = (), compact: bool = False,
     attachment_observations: tuple[AttachmentObservation, ...] = (),
+    prepared_inputs: PreparedUnderstandInputs | None = None,
 ) -> list[TextContent]:
     created = session_id is None
     if session_id is None:
@@ -565,7 +599,7 @@ async def _ask_session(
             delete_after_seconds=delete_after_seconds, include_gem_argument=bool(cleaned_gem),
         ))
         if not opened.ok:
-            return domain_text(opened, domain_failure_text(opened), use_result_data=True)
+            return _render_ask_response(opened, model, compact=compact, prepared_inputs=prepared_inputs)
         assert opened.data is not None and opened.data.session_id is not None
         session_id = opened.data.session_id
     try:
@@ -581,13 +615,15 @@ async def _ask_session(
         # The first call already allocated a handle. Preserve it for the
         # caller even if sending fails after creating the session.
         result = result_from_exception(error, logger=logger, operation="gemini_ask")
+    input_analysis_complete = result.ok and result.meta.operation_state is OperationState.COMPLETED
     if result.ok and not attachments_match(files, attachment_observations):
         result = replace(result, warnings=(*result.warnings, DomainWarning(
             code="input_local_changed", message="A local attachment changed; the reply may not describe the current file.",
         )), meta=replace(result.meta, operation_state=OperationState.PARTIAL,
                         verification_status="input_file_identity_changed"))
     display_model = result.data.requested_model if result.data is not None else model
-    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created, compact=compact)
+    return _render_ask_response(result, display_model, session_id=session_id, show_session_id=created, compact=compact,
+                                prepared_inputs=prepared_inputs, input_analysis_complete=input_analysis_complete)
 
 
 async def _handle_research_report_action(
@@ -772,13 +808,22 @@ def register_lean_assist_tools(server: MCPServer) -> None:
             session_message = prompt
             session_files: tuple[str, ...] = ()
             observations: tuple[AttachmentObservation, ...] = ()
+            prepared: PreparedUnderstandInputs | None = None
             if cleaned_inputs:
                 prepared = prepare_understand_inputs(
-                    _normalize_understand_inputs(cleaned_inputs), requested_model=resolved_model, local_session=True,
+                    _normalize_understand_inputs(cleaned_inputs),
+                    requested_model=resolved_model if session_id is None else None, local_session=True,
                 )
-                for outcome in prepared.outcomes:
-                    if outcome.outcome is UnderstandingOutcome.SKIPPED:
-                        return _reject_ask(f"Input [{input_id_label(outcome.id)}] was rejected: {outcome.detail}")
+                rejected = next((outcome for outcome in prepared.outcomes if outcome.outcome is UnderstandingOutcome.SKIPPED), None)
+                if rejected is not None:
+                    projection = project_session_rejection(prepared)
+                    failure = _invalid_argument(
+                        f"Input [{input_id_label(rejected.id)}] was rejected: {input_detail_label(rejected.detail)}")
+                    failure = replace(failure, warnings=projection.warnings, meta=replace(
+                        failure.meta, details={**failure.meta.details, "input_outcomes": projection.counts}))
+                    return domain_text(failure, domain_failure_text(failure) + "\n\n"
+                                       + render_understanding_inputs(projection.outcomes, warnings=projection.warnings),
+                                       data={"inputs": projection.outcomes})
                 session_message = prepared.message(prompt)
                 session_files = prepared.files
                 observations = prepared.observations
@@ -791,6 +836,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                 delete_after_seconds=None,
                 recover_only=False,
                 files=session_files, compact=True, attachment_observations=observations,
+                prepared_inputs=prepared,
             )
             completion_failure = await complete()
             return completion_failure if completion_failure is not None else response
@@ -804,6 +850,7 @@ def register_lean_assist_tools(server: MCPServer) -> None:
                     thinking_level=resolved_thinking,
                     cleanup_source="gemini_understand",
                     retain_chat=bool(retain_chat),
+                    compact_answer=True,
                 )
             )
             completion_failure = await complete()
