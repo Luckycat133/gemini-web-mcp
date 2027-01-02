@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.resources import files
 import json
 import math
@@ -29,7 +30,21 @@ _CONFIRM_DISMISS_SETTLE_SECONDS = 8.0
 _TOOLS_MENU_OPEN_TIMEOUT = 8.0
 _MODEL_MENU_OPEN_TIMEOUT = 2.0
 _POLL_INTERVAL = 0.4
+_ADAPTIVE_POLL_RAMP = (0.05, 0.08, 0.12, 0.20)
 _CHAT_PATH = re.compile(r"/app/([a-f0-9]{16})")
+
+
+def _poll_delay(attempt: int, base: float) -> float:
+    if base <= 0.05:
+        return base
+    if attempt < len(_ADAPTIVE_POLL_RAMP):
+        return min(_ADAPTIVE_POLL_RAMP[attempt], base)
+    return base
+
+
+@lru_cache(maxsize=1)
+def _load_research_browser_script() -> str:
+    return files("src").joinpath("data/native_research_browser.js").read_text(encoding="utf-8")
 _FAILURES = (
     TaskApprovalBrowserUnavailable, OSError, KeyError, ValueError, TypeError, EOFError, asyncio.LimitOverrunError,
 )
@@ -126,6 +141,7 @@ class _ResearchComposer:
 
     async def wait(self, action: str, *, timeout: float = _UI_TIMEOUT, **values: Any) -> Any:
         async with asyncio.timeout(timeout):
+            attempt = 0
             while True:
                 result = await self.evaluate(action, **values)
                 if result:
@@ -136,7 +152,8 @@ class _ResearchComposer:
                             await self.click(point)
                         else:
                             await self.hover(point)
-                await asyncio.sleep(_POLL_INTERVAL)
+                await asyncio.sleep(_poll_delay(attempt, _POLL_INTERVAL))
+                attempt += 1
 
     @staticmethod
     def checked_point(point: Any) -> tuple[float, float]:
@@ -203,8 +220,10 @@ class _ResearchComposer:
                 if navigation.get("errorText") or navigation.get("isDownload"):
                     raise TaskApprovalBrowserUnavailable("The Gemini composer did not open.")
                 async with asyncio.timeout(_UI_TIMEOUT):
+                    nav_attempt = 0
                     while (await self.url()) == "about:blank":
-                        await asyncio.sleep(_POLL_INTERVAL)
+                        await asyncio.sleep(_poll_delay(nav_attempt, _POLL_INTERVAL))
+                        nav_attempt += 1
                     if _gemini_path(self.frame_url or "") not in ("/app", "/app/"):
                         raise TaskApprovalBrowserUnavailable("The signed-in Gemini composer was not observed.")
                     await self.refresh_world()
@@ -223,6 +242,7 @@ class _ResearchComposer:
                     async with asyncio.timeout(_TOOLS_MENU_OPEN_TIMEOUT):
                         hovered_more = False
                         clicked_more = False
+                        poll_attempt = 0
                         while True:
                             if point := await self.evaluate("research_tool"):
                                 await self.click(point)
@@ -232,14 +252,15 @@ class _ResearchComposer:
                                 if not hovered_more:
                                     await self.hover(more_point)
                                     hovered_more = True
-                                    await asyncio.sleep(0.5)
+                                    await asyncio.sleep(min(0.15, _POLL_INTERVAL))
                                     continue
                                 if not clicked_more:
                                     await self.click(more_point)
                                     clicked_more = True
-                                    await asyncio.sleep(0.5)
+                                    await asyncio.sleep(min(0.15, _POLL_INTERVAL))
                                     continue
-                            await asyncio.sleep(_POLL_INTERVAL)
+                            await asyncio.sleep(_poll_delay(poll_attempt, _POLL_INTERVAL))
+                            poll_attempt += 1
                 except TimeoutError:
                     if not attempt and await self.evaluate("composer_menu_closed") is True:
                         continue
@@ -316,7 +337,7 @@ async def run_native_research_browser(
     try:
         if account_matches() is not True:
             raise TaskApprovalBrowserUnavailable("The Deep Research account could not be verified.")
-        script = files("src").joinpath("data/native_research_browser.js").read_text(encoding="utf-8")
+        script = _load_research_browser_script()
         async with _open_browser(_chrome_executable(), stealth=True) as pipe:
             composer = _ResearchComposer(pipe, script, model_label.strip(), level, account_matches)
             await composer.navigate(cookies)

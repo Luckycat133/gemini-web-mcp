@@ -28,7 +28,7 @@ from gemini_web_core.client_wrapper import (
 )
 from gemini_web_core.constants import normalize_model_alias, resolve_model_name
 
-from .. import __version__
+from .. import __version__, ensure_runtime_hooks
 from ..adapters import (
     MCPServer,
     TextContent,
@@ -80,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 SERVER_NAME = "gemini_assist_mcp"
 
+ensure_runtime_hooks()
 mcp = MCPServer(
     lifespan=server_lifespan,
     name=SERVER_NAME,

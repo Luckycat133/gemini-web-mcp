@@ -1,10 +1,13 @@
 """Recover music cards belonging to the generated response's own turn."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from gemini_webapi.types.video import GeneratedMedia
+if TYPE_CHECKING:
+    from gemini_webapi.types.video import GeneratedMedia
 
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
@@ -32,6 +35,8 @@ def media_from_music_card(card_data: Mapping[str, str], *, client: Any, cid: str
             name = url_name.lower()
         except ValueError:
             pass
+    from gemini_webapi.types.video import GeneratedMedia
+
     is_mp4 = name.endswith(".mp4")
     return GeneratedMedia(
         url=url if is_mp4 else "", thumbnail="", mp3_url="" if is_mp4 else url,

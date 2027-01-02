@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import asyncio
 from contextlib import redirect_stdout
 import importlib
 import json
@@ -12,8 +10,6 @@ from pathlib import Path
 import sys
 from typing import TYPE_CHECKING, Any
 
-from . import __version__ as __version__
-from .cli_capture_drift import run_capture_drift as run_capture_drift
 from .cli_contract import (
     CLI_SCHEMA_VERSION as CLI_SCHEMA_VERSION,
     ERROR_KINDS as ERROR_KINDS,
@@ -22,26 +18,29 @@ from .cli_contract import (
     configure_stderr_logging as configure_stderr_logging,
     finalize_cli_envelope as finalize_cli_envelope,
 )
-from .cli_dispatch import _dispatch_spec as _dispatch_spec
-from .cli_parser import (
-    _build_parser as _build_parser,
-    _parse_bool as _parse_bool,
-    _parse_json_object as _parse_json_object,
-)
-from .cli_purge import run_purge as run_purge
-from .cli_session import (
-    _apply_restored_cookie_manager as _apply_restored_cookie_manager,
-    _call_account_tool as _call_account_tool,
-    _extract_domain_payload as _extract_domain_payload,
-    _read_cookie_refresh_input as _read_cookie_refresh_input,
-    _restore_cli_browser_session as _restore_cli_browser_session,
-    _run_refresh_cookies as _run_refresh_cookies,
-    _save_cli_browser_session as _save_cli_browser_session,
-)
 
 if TYPE_CHECKING:
+    import argparse
     from gemini_web_core.client_wrapper import init_startup_infrastructure as _type_init_startup_infrastructure
     from gemini_web_core.client_wrapper import reset_client_async as _type_reset_client_async
+    from . import __version__ as __version__
+    from .cli_capture_drift import run_capture_drift as run_capture_drift
+    from .cli_dispatch import _dispatch_spec as _dispatch_spec
+    from .cli_parser import (
+        _build_parser as _build_parser,
+        _parse_bool as _parse_bool,
+        _parse_json_object as _parse_json_object,
+    )
+    from .cli_purge import run_purge as run_purge
+    from .cli_session import (
+        _apply_restored_cookie_manager as _apply_restored_cookie_manager,
+        _call_account_tool as _call_account_tool,
+        _extract_domain_payload as _extract_domain_payload,
+        _read_cookie_refresh_input as _read_cookie_refresh_input,
+        _restore_cli_browser_session as _restore_cli_browser_session,
+        _run_refresh_cookies as _run_refresh_cookies,
+        _save_cli_browser_session as _save_cli_browser_session,
+    )
     from .onboarding import domain_result_from_call as _type_domain_result_from_call
     from .services.doctor import doctor_payload as _type_doctor_payload
     from .surfaces.account import build_server as _type_build_server
@@ -55,6 +54,20 @@ if TYPE_CHECKING:
     )
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "__version__": (".", "__version__"),
+    "run_capture_drift": (".cli_capture_drift", "run_capture_drift"),
+    "run_purge": (".cli_purge", "run_purge"),
+    "_dispatch_spec": (".cli_dispatch", "_dispatch_spec"),
+    "_build_parser": (".cli_parser", "_build_parser"),
+    "_parse_bool": (".cli_parser", "_parse_bool"),
+    "_parse_json_object": (".cli_parser", "_parse_json_object"),
+    "_apply_restored_cookie_manager": (".cli_session", "_apply_restored_cookie_manager"),
+    "_call_account_tool": (".cli_session", "_call_account_tool"),
+    "_extract_domain_payload": (".cli_session", "_extract_domain_payload"),
+    "_read_cookie_refresh_input": (".cli_session", "_read_cookie_refresh_input"),
+    "_restore_cli_browser_session": (".cli_session", "_restore_cli_browser_session"),
+    "_run_refresh_cookies": (".cli_session", "_run_refresh_cookies"),
+    "_save_cli_browser_session": (".cli_session", "_save_cli_browser_session"),
     "init_startup_infrastructure": ("gemini_web_core.client_wrapper", "init_startup_infrastructure"),
     "reset_client_async": ("gemini_web_core.client_wrapper", "reset_client_async"),
     "domain_result_from_call": (".onboarding", "domain_result_from_call"),
@@ -68,15 +81,24 @@ def __getattr__(name: str) -> Any:
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_path, attr_name = target
-    try:
-        module = importlib.import_module(module_path, __package__ or "src")
-    except KeyError as exc:
-        if "__name__" not in str(exc):
-            raise
-        module = importlib.import_module(module_path.lstrip("."), "src")
+    if module_path == ".":
+        module = importlib.import_module(__package__ or "src")
+    else:
+        try:
+            module = importlib.import_module(module_path, __package__ or "src")
+        except KeyError as exc:
+            if "__name__" not in str(exc):
+                raise
+            module = importlib.import_module(module_path.lstrip("."), "src")
     value = getattr(module, attr_name)
     globals()[name] = value
     return value
+
+
+def _resolve(facade: Any, name: str) -> Any:
+    if name in facade.__dict__:
+        return facade.__dict__[name]
+    return getattr(facade, name)
 
 
 def load_mcp_env_defaults(config_path: Path | None = None) -> None:
@@ -129,24 +151,21 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
         raise SystemExit(2)
     with redirect_stdout(getattr(facade, "sys", sys).stderr):
         if args.command == "approve-tasks":
-            restore_fn = getattr(facade, "_restore_cli_browser_session", _restore_cli_browser_session)
-            restored = restore_fn()
-            init_startup_fn = getattr(facade, "init_startup_infrastructure", None) or __getattr__("init_startup_infrastructure")
-            init_startup_fn()
-            apply_fn = getattr(facade, "_apply_restored_cookie_manager", _apply_restored_cookie_manager)
-            apply_fn(restored)
-            run_approve_fn = getattr(facade, "_run_approve_tasks", _run_approve_tasks)
-            return asyncio.run(run_approve_fn(watch=bool(args.watch)))
+            import asyncio
+
+            restored = _resolve(facade, "_restore_cli_browser_session")()
+            _resolve(facade, "init_startup_infrastructure")()
+            _resolve(facade, "_apply_restored_cookie_manager")(restored)
+            return asyncio.run(_resolve(facade, "_run_approve_tasks")(watch=bool(args.watch)))
         if args.command == "refresh-cookies":
-            read_input_fn = getattr(facade, "_read_cookie_refresh_input", _read_cookie_refresh_input)
-            cookie_values = read_input_fn() if args.stdin else None
-            run_refresh_fn = getattr(facade, "_run_refresh_cookies", _run_refresh_cookies)
-            return asyncio.run(run_refresh_fn(cookie_values))
+            import asyncio
+
+            cookie_values = _resolve(facade, "_read_cookie_refresh_input")() if args.stdin else None
+            return asyncio.run(_resolve(facade, "_run_refresh_cookies")(cookie_values))
         if args.command == "purge":
-            purge_fn = getattr(facade, "run_purge", run_purge)
             json_mode = bool(getattr(args, "json", False) or getattr(args, "sub_json", False))
             sys_mod = getattr(facade, "sys", sys)
-            return purge_fn(
+            purge_result: dict[str, Any] = _resolve(facade, "run_purge")(
                 dry_run=bool(args.dry_run),
                 yes=bool(args.yes),
                 json_mode=json_mode,
@@ -156,19 +175,18 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
                 stdin=sys_mod.stdin,
                 stderr=sys_mod.stderr,
             )
+            return purge_result
         if args.command == "capture-drift":
-            drift_fn = getattr(facade, "run_capture_drift", run_capture_drift)
-            return drift_fn(
+            drift_result: dict[str, Any] = _resolve(facade, "run_capture_drift")(
                 har_path=args.har,
                 wiz_file=args.wiz_file,
                 cdp_url=args.cdp_url,
                 output_path=args.output,
             )
+            return drift_result
         if args.command == "doctor":
-            restore_fn = getattr(facade, "_restore_cli_browser_session", _restore_cli_browser_session)
-            restored = restore_fn()
-            apply_fn = getattr(facade, "_apply_restored_cookie_manager", _apply_restored_cookie_manager)
-            apply_fn(restored)
+            restored = _resolve(facade, "_restore_cli_browser_session")()
+            _resolve(facade, "_apply_restored_cookie_manager")(restored)
             if restored is None and os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") != "1" and os.environ.get("GEMINI_PSID"):
                 try:
                     from gemini_web_core.cookie_manager import get_cookie_manager
@@ -183,8 +201,7 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
                         )
                 except Exception:
                     pass
-            doctor_fn = getattr(facade, "doctor_payload", None) or __getattr__("doctor_payload")
-            payload = doctor_fn(browser=args.browser, validate_browser=args.validate_browser)
+            payload = _resolve(facade, "doctor_payload")(browser=args.browser, validate_browser=args.validate_browser)
             return {
                 "ok": payload.get("overall_status") != "error",
                 "command": label,
@@ -193,15 +210,16 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
                 "text": None,
                 "error": None,
             }
-        tool_name, tool_args = _dispatch_spec(args)
-        call_tool_fn = getattr(facade, "_call_account_tool", _call_account_tool)
-        return asyncio.run(call_tool_fn(tool_name, tool_args, command_label=label))
+        import asyncio
+
+        tool_name, tool_args = _resolve(facade, "_dispatch_spec")(args)
+        return asyncio.run(_resolve(facade, "_call_account_tool")(tool_name, tool_args, command_label=label))
 
 
 def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
     facade = _cli_facade()
+    parser = _resolve(facade, "_build_parser")()
+    args = parser.parse_args(argv)
     configure_stderr_logging()
     load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)
     load_env_fn()
@@ -242,9 +260,20 @@ async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
     facade = _cli_facade()
+    raw_argv = sys.argv[1:] if argv is None else argv
+    if raw_argv == ["--version"]:
+        out_stream = getattr(facade, "sys", sys).stdout
+        out_stream.write(f"gemini-web-cli {_resolve(facade, '__version__')}\n")
+        out_stream.flush()
+        raise SystemExit(0)
+    if raw_argv == ["--json-schema-version"]:
+        out_stream = getattr(facade, "sys", sys).stdout
+        out_stream.write(f"{CLI_SCHEMA_VERSION}\n")
+        out_stream.flush()
+        raise SystemExit(0)
+    parser = _resolve(facade, "_build_parser")()
+    args = parser.parse_args(argv)
     configure_stderr_logging()
     compact = bool(args.compact)
     load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)

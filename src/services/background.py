@@ -102,8 +102,11 @@ def _launch_detached_worker(
     return process.pid
 
 
+_HANDLE_RE = re.compile(r"op_[0-9a-f]{32}")
+
+
 def _handle_valid(operation_id: str) -> bool:
-    return re.fullmatch(r"op_[0-9a-f]{32}", operation_id) is not None
+    return _HANDLE_RE.fullmatch(operation_id) is not None
 
 
 def _accepted(record: OperationRecord) -> DomainResult[LongOperationData]:

@@ -2224,5 +2224,19 @@ async function evalIntro(title, buttonLabel) {
     assert data["enGenVideoIntro"] == {"intro": {"x": 100.0, "y": 276.0}}
 
 
+def test_adaptive_poll_delay_ramps_fast_and_preserves_small_test_intervals():
+    from src.infrastructure import native_research_browser as research_browser
+
+    for helper in (browser._poll_delay, research_browser._poll_delay):
+        assert helper(0, 0.4) == 0.05
+        assert helper(1, 0.4) == 0.08
+        assert helper(2, 0.4) == 0.12
+        assert helper(3, 0.4) == 0.20
+        assert helper(4, 0.4) == 0.4
+        assert helper(0, 0.001) == 0.001
+        assert helper(0, 0.0) == 0.0
+
+
+
 
 

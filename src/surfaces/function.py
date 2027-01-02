@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from .. import __version__
+from .. import __version__, ensure_runtime_hooks
 from ..adapters import (
     Context,
     MCPServer,
@@ -385,6 +385,7 @@ async def gemini_generate_music(
 
 
 def build_server(*, full: bool = False) -> MCPServer:
+    ensure_runtime_hooks()
     server = MCPServer(name="gemini-web-mcp", version=__version__, lifespan=server_lifespan,
                        instructions=_INSTRUCTIONS, strict_arguments=not full,
                        domain_failures_as_tool_errors=not full)

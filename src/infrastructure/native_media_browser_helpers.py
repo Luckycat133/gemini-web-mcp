@@ -181,7 +181,8 @@ _ANIMATED_MENU_ACTIONS = frozenset({
     "thinking_target",
 })
 _POLL_INTERVAL = 0.4
-_MENU_SETTLE_INTERVAL = 0.12
+_ADAPTIVE_OBSERVE_RAMP = (0.05, 0.10, 0.15, 0.25)
+_MENU_SETTLE_INTERVAL = 0.06
 _MENU_SETTLE_TOLERANCE_PX = 2.0
 _MENU_SETTLE_MAX_POLLS = 10
 _UI_TIMEOUT = 60
@@ -258,6 +259,7 @@ async def _observe_generation_impl(
 ) -> Any:
     already_present = {item.get("url") for item in _status_items_impl(baseline, "media")}
     old_signals = {(item.get("id"), item.get("code")) for item in _status_items_impl(baseline, "signals")}
+    poll_attempt = 0
     while True:
         path = _gemini_path_impl(await composer.url())
         chat = chat_path_pattern.fullmatch(path or "")
@@ -299,4 +301,6 @@ async def _observe_generation_impl(
                     error_code=code,
                     error_message=msg if isinstance(msg, str) and msg.strip() else None,
                 )
-        await asyncio.sleep(_POLL_INTERVAL)
+        delay = _ADAPTIVE_OBSERVE_RAMP[poll_attempt] if poll_attempt < len(_ADAPTIVE_OBSERVE_RAMP) else _POLL_INTERVAL
+        await asyncio.sleep(min(delay, _POLL_INTERVAL))
+        poll_attempt += 1

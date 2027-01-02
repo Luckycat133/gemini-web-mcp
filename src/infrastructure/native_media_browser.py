@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from functools import lru_cache
 from importlib.resources import files
 import inspect
 import json
@@ -42,9 +43,23 @@ _MODEL_MENU_OPEN_TIMEOUT = 2.0
 _OPTION_MENU_OPEN_TIMEOUT = 2.0
 _TOOLS_MENU_OPEN_TIMEOUT = 4.0
 _POLL_INTERVAL = 0.4
-_MENU_SETTLE_INTERVAL = 0.12
+_MENU_SETTLE_INTERVAL = 0.06
 _MENU_SETTLE_TOLERANCE_PX = 2.0
 _MENU_SETTLE_MAX_POLLS = 10
+_ADAPTIVE_POLL_RAMP = (0.05, 0.08, 0.12, 0.20)
+
+
+def _poll_delay(attempt: int, base: float) -> float:
+    if base <= 0.05:
+        return base
+    if attempt < len(_ADAPTIVE_POLL_RAMP):
+        return min(_ADAPTIVE_POLL_RAMP[attempt], base)
+    return base
+
+
+@lru_cache(maxsize=1)
+def _load_media_browser_script() -> str:
+    return files("src").joinpath("data/native_media_browser.js").read_text(encoding="utf-8")
 _ANIMATED_MENU_ACTIONS = frozenset({
     "media_tool",
     "model_menu_open",
@@ -128,8 +143,10 @@ class _Composer(_ComposerOptionsMixin):
                 if navigation.get("errorText") or navigation.get("isDownload"):
                     raise TaskApprovalBrowserUnavailable("The Gemini composer did not open.")
                 async with asyncio.timeout(_UI_TIMEOUT):
+                    nav_attempt = 0
                     while (await self.url()) == "about:blank":
-                        await asyncio.sleep(_POLL_INTERVAL)
+                        await asyncio.sleep(_poll_delay(nav_attempt, _POLL_INTERVAL))
+                        nav_attempt += 1
                     if _gemini_path(self.frame_url or "") not in ("/app", "/app/"):
                         raise TaskApprovalBrowserUnavailable("The signed-in Gemini composer was not observed.")
                     await self.refresh_world()
@@ -189,6 +206,7 @@ class _Composer(_ComposerOptionsMixin):
 
     async def wait(self, action: str, **values: Any) -> Any:
         async with asyncio.timeout(_UI_TIMEOUT):
+            attempt = 0
             while True:
                 result = await self.evaluate(action, **values)
                 if result:
@@ -210,7 +228,8 @@ class _Composer(_ComposerOptionsMixin):
                     entry = await self.evaluate("tool_entry")
                     if isinstance(entry, dict) and entry.get("intro"):
                         await self.accept_video_intro(entry["intro"])
-                await asyncio.sleep(_POLL_INTERVAL)
+                await asyncio.sleep(_poll_delay(attempt, _POLL_INTERVAL))
+                attempt += 1
 
     @staticmethod
     def checked_point(point: Any) -> tuple[float, float]:
@@ -301,7 +320,7 @@ async def run_native_media_browser(kind: Literal["music", "video"], prompt: str,
     try:
         if account_matches() is not True:
             raise TaskApprovalBrowserUnavailable("The native media account could not be verified.")
-        script = files("src").joinpath("data/native_media_browser.js").read_text(encoding="utf-8")
+        script = _load_media_browser_script()
         attempt.stage = "open_composer"
         open_kwargs = {"stealth": True} if "stealth" in inspect.signature(_open_browser).parameters else {}
         async with _open_browser(_chrome_executable(), **open_kwargs) as pipe:

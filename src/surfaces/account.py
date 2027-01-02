@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from .. import __version__
+from .. import __version__, ensure_runtime_hooks
 from ..adapters import MCPServer
 from gemini_web_core.client_wrapper import init_startup_infrastructure, server_lifespan
 from ..tools.chat_management import register_chat_management_tools
@@ -57,6 +57,7 @@ def _register_full_tools(server: MCPServer) -> None:
 
 
 def build_server(*, full: bool = False) -> MCPServer:
+    ensure_runtime_hooks()
     server = MCPServer(name="Gemini account", version=__version__, lifespan=server_lifespan,
                        instructions=_FULL_INSTRUCTIONS if full else _INSTRUCTIONS, strict_arguments=not full)
     register_history_tools(server, {"gemini_history", "gemini_delete_chat"}, compact=True)

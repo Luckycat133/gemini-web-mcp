@@ -195,3 +195,31 @@ def test_high_level_clients_list_and_validate_compact_structured_output(monkeypa
     assert tool.output_schema is not None
     jsonschema.validate(result.structured_content, tool.output_schema)
     assert result.content[0].text == "ok"
+
+
+def test_mcp_server_tool_cache_invalidates_on_register_and_remove():
+    server = MCPServer("CacheTest", strict_arguments=True)
+
+    @server.tool()
+    async def first(prompt: str) -> list[TextContent]:
+        return [TextContent(type="text", text=prompt)]
+
+    async def verify():
+        initial = await server.list_tools()
+        assert [t.name for t in initial] == ["first"]
+        assert await server.list_tools() == initial
+
+        @server.tool()
+        async def second(count: int) -> list[TextContent]:
+            return [TextContent(type="text", text=str(count))]
+
+        updated = await server.list_tools()
+        assert {t.name for t in updated} == {"first", "second"}
+        res = await server.call_tool("second", {"count": 3})
+        assert res.content[0].text == "3"
+
+        server.remove_tool("first")
+        after_remove = await server.list_tools()
+        assert [t.name for t in after_remove] == ["second"]
+
+    asyncio.run(verify())

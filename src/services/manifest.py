@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
+import json
 import os
 from typing import Any
 
@@ -164,44 +166,69 @@ def _tool_availability(tool: dict[str, Any]) -> list[str]:
     return dedicated if name in BUSINESS_ONLY_TOOL_NAMES else _legacy_tool_availability(tool) + dedicated
 
 
-def _current_enabled_manifest_groups() -> tuple[list[str], set[str]]:
-    configured = _configured_tool_groups()
+@lru_cache(maxsize=16)
+def _scoped_manifest_entries(
+    filter_scope: str,
+) -> tuple[tuple[dict[str, Any], ...], dict[str, int]]:
+    notebook_names = NOTEBOOKS_READ_TOOL_NAMES | NOTEBOOKS_WRITE_TOOL_NAMES
+    scheduled_names = SCHEDULED_READ_TOOL_NAMES | SCHEDULED_WRITE_TOOL_NAMES
+    entries: list[dict[str, Any]] = []
+    groups: dict[str, int] = {}
+    for item in TOOL_MANIFEST:
+        name = item["name"]
+        group = item["group"]
+        if not (
+            filter_scope == "all"
+            or group == filter_scope
+            or (filter_scope == "media" and name in OPERATION_TOOL_NAMES)
+            or (filter_scope == "core" and group == "core")
+            or (filter_scope == "notebooks" and name in notebook_names)
+            or (filter_scope == "scheduled" and name in scheduled_names)
+        ):
+            continue
+        entries.append({**item, "availability": _tool_availability(item)})
+        groups[group] = groups.get(group, 0) + 1
+    return tuple(entries), groups
+
+
+@lru_cache(maxsize=32)
+def _enabled_manifest_state_for_env(raw_env: str) -> tuple[tuple[str, ...], frozenset[str], frozenset[str]]:
+    configured = [item.strip() for item in raw_env.split(",") if item.strip()] or ["core"]
     enabled = {"cookie"}
     for group in configured:
         enabled.update(TOOL_GROUP_MODULES.get(group, {group}))
     enabled.add("manifest")
-    return configured, enabled
+    enabled_tools = _enabled_manifest_tool_names(configured, enabled)
+    return tuple(configured), frozenset(enabled), frozenset(enabled_tools)
+
+
+def _current_enabled_manifest_groups() -> tuple[list[str], set[str]]:
+    configured, enabled, _ = _enabled_manifest_state_for_env(os.environ.get("GEMINI_TOOLS", "core"))
+    return list(configured), set(enabled)
 
 
 def tool_manifest_payload(scope: ManifestScope = "all") -> dict[str, Any]:
-    current_tool_groups, enabled_groups = _current_enabled_manifest_groups()
+    configured_tuple, _enabled_groups, enabled_tool_names = _enabled_manifest_state_for_env(
+        os.environ.get("GEMINI_TOOLS", "core")
+    )
+    current_tool_groups = list(configured_tuple)
     filter_scope = "core" if scope == "chat" else scope
-    enabled_tool_names = _enabled_manifest_tool_names(current_tool_groups, enabled_groups)
-    tools = [
-        {
-            **item,
-            "availability": _tool_availability(item),
-            "current_enabled": item["name"] in enabled_tool_names,
-        }
-        for item in TOOL_MANIFEST
-        if filter_scope == "all"
-        or item["group"] == filter_scope
-        or (filter_scope == "media" and item["name"] in OPERATION_TOOL_NAMES)
-        or (filter_scope == "core" and item["group"] == "core")
-        or (filter_scope == "notebooks" and item["name"] in NOTEBOOKS_READ_TOOL_NAMES | NOTEBOOKS_WRITE_TOOL_NAMES)
-        or (filter_scope == "scheduled" and item["name"] in SCHEDULED_READ_TOOL_NAMES | SCHEDULED_WRITE_TOOL_NAMES)
-    ]
-    groups: dict[str, int] = {}
-    for tool in tools:
-        groups[tool["group"]] = groups.get(tool["group"], 0) + 1
+    base_entries, base_groups = _scoped_manifest_entries(filter_scope)
+    enabled_count = 0
+    tools: list[dict[str, Any]] = []
+    for entry in base_entries:
+        is_enabled = entry["name"] in enabled_tool_names
+        if is_enabled:
+            enabled_count += 1
+        tools.append({**entry, "availability": list(entry["availability"]), "current_enabled": is_enabled})
     return {
         "server": "gemini_web_mcp",
         "observed_web_ui": WEB_UI_CAPABILITIES["observed_at"],
         "scope": scope,
         "total_count": len(tools),
         "current_tool_groups": current_tool_groups,
-        "current_enabled_count": sum(1 for item in tools if item["current_enabled"]),
-        "groups": groups,
+        "current_enabled_count": enabled_count,
+        "groups": dict(base_groups),
         "profiles": TOOL_PROFILE_GUIDE,
         "tools": tools,
         "workflows": MANIFEST_WORKFLOWS
@@ -258,7 +285,8 @@ def format_tool_manifest_markdown(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def web_capabilities_payload() -> dict[str, Any]:
+@lru_cache(maxsize=1)
+def _web_capabilities_json() -> str:
     payload: dict[str, Any] = copy.deepcopy(WEB_UI_CAPABILITIES)
     payload["feature_probes"] = [
         {
@@ -325,7 +353,12 @@ def web_capabilities_payload() -> dict[str, Any]:
             "gemini_get_cookie_from_browser",
         ],
     }
-    return payload
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def web_capabilities_payload() -> dict[str, Any]:
+    parsed: dict[str, Any] = json.loads(_web_capabilities_json())
+    return parsed
 
 
 def format_web_capabilities_markdown(payload: dict[str, Any]) -> str:

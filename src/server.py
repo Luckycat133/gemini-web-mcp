@@ -9,7 +9,7 @@ import logging
 import os
 from typing import Literal
 
-from . import __version__
+from . import __version__, ensure_runtime_hooks
 from .adapters import MCPServer, TextContent, domain_error_boundary, domain_text
 from gemini_web_core.client_wrapper import (
     get_cookie_from_browser,
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 # 根据环境变量选择加载的工具组
 TOOL_GROUPS = [g.strip() for g in os.environ.get("GEMINI_TOOLS", "core").split(",") if g.strip()]
 
+ensure_runtime_hooks()
 mcp = MCPServer(
     lifespan=server_lifespan,
     name="Gemini Web MCP Server",

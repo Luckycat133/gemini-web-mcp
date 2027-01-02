@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 import sys
 from typing import Any, Literal
@@ -126,7 +125,9 @@ def classify_error_kind(error: Any = None, *, exc: BaseException | None = None) 
     if exc is not None:
         if isinstance(exc, CliUsageError):
             return exc.error_kind
-        if isinstance(exc, (KeyboardInterrupt, asyncio.CancelledError)):
+        if isinstance(exc, KeyboardInterrupt) or (
+            "asyncio" in sys.modules and isinstance(exc, sys.modules["asyncio"].CancelledError)
+        ):
             return "interrupted"
         explicit_exc_kind = getattr(exc, "error_kind", None)
         if isinstance(explicit_exc_kind, str) and explicit_exc_kind in _ERROR_KIND_SET:

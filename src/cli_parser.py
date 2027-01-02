@@ -6,8 +6,17 @@ import argparse
 import json
 from typing import Any
 
-from . import __version__
 from .cli_contract import SchemaVersionAction
+
+
+class _LazyVersionAction(argparse.Action):
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, default: Any = argparse.SUPPRESS, help: str = "show program's version number and exit") -> None:
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        from . import __version__
+
+        parser.exit(message=f"{parser.prog} {__version__}\n")
 
 
 def _parse_bool(value: str) -> bool:
@@ -34,7 +43,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="gemini-web-cli",
         description="Gemini Web account, workspace, notebook, gem, skill, schedule, and cleanup CLI (JSON output).",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--version", action=_LazyVersionAction)
     parser.add_argument("--compact", action="store_true", help="Emit single-line compact JSON.")
     parser.add_argument("--json", action="store_true", help="Emit pure machine-readable JSON on stdout (diagnostics to stderr).")
     parser.add_argument(

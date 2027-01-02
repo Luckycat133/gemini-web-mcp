@@ -1,8 +1,13 @@
 """Gemini Web MCP package metadata and dependency compatibility boundary."""
 
-from importlib.metadata import PackageNotFoundError, version
+from __future__ import annotations
+
+from typing import Any
 
 DISTRIBUTION_NAME = "gemini-mcp-server"
+
+_ALIASES_INSTALLED = False
+_HOOKS_REGISTERED = False
 
 
 def _install_gemini_webapi_compatibility_aliases() -> None:
@@ -14,7 +19,7 @@ def _install_gemini_webapi_compatibility_aliases() -> None:
     the alias at the dependency boundary so those paths support both tested
     upstream minor lines without copying a private RPC id into each caller.
     """
-
+    global _ALIASES_INSTALLED
     try:
         from gemini_webapi.constants import GRPC
     except ImportError:
@@ -26,10 +31,14 @@ def _install_gemini_webapi_compatibility_aliases() -> None:
         setattr(GRPC, "READ_CHAT", list_turns)
     elif list_turns is None and read_chat is not None:
         setattr(GRPC, "LIST_CONVERSATION_TURNS", read_chat)
+    _ALIASES_INSTALLED = True
 
 
 def _register_core_lifespan_hooks() -> None:
     """Register MCP-specific background maintenance and browser shutdown hooks on gemini_web_core."""
+    global _HOOKS_REGISTERED
+    if _HOOKS_REGISTERED:
+        return
     try:
         from gemini_web_core import client_wrapper
     except ImportError:
@@ -53,17 +62,34 @@ def _register_core_lifespan_hooks() -> None:
 
     client_wrapper.register_maintenance_hook(_mcp_maintenance_hook)
     client_wrapper.register_shutdown_hook(_mcp_shutdown_hook)
+    _HOOKS_REGISTERED = True
 
 
-_install_gemini_webapi_compatibility_aliases()
-_register_core_lifespan_hooks()
-
-try:
-    __version__ = version(DISTRIBUTION_NAME)
-except PackageNotFoundError:
-    # A source tree can be imported before installation.  Do not duplicate the
-    # release version here; installed distributions always use package metadata.
-    __version__ = "0+unknown"
+def ensure_runtime_hooks() -> None:
+    """Idempotently install upstream compatibility aliases and lifespan hooks."""
+    if not _ALIASES_INSTALLED:
+        _install_gemini_webapi_compatibility_aliases()
+    if not _HOOKS_REGISTERED:
+        _register_core_lifespan_hooks()
 
 
-__all__ = ["DISTRIBUTION_NAME", "__version__"]
+def _resolve_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(DISTRIBUTION_NAME)
+    except PackageNotFoundError:
+        # A source tree can be imported before installation.  Do not duplicate the
+        # release version here; installed distributions always use package metadata.
+        return "0+unknown"
+
+
+def __getattr__(name: str) -> Any:
+    if name == "__version__":
+        val = _resolve_version()
+        globals()["__version__"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["DISTRIBUTION_NAME", "__version__", "ensure_runtime_hooks"]

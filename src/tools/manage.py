@@ -216,7 +216,6 @@ from .manage_account import (  # noqa: E402
     sanitized_error_type as sanitized_error_type,
 )
 from .manage_gems import (  # noqa: E402
-    APIError as APIError,
     GemMutationNotVerified as GemMutationNotVerified,
     _register_gem_tools,
     _register_model_tools,

@@ -35,6 +35,7 @@ MAX_RESULT_WAIT_SECONDS = 300
 _TASK_INPUT_PHASES = frozenset({
     "task_input_required", "task_plan_review_required", "task_setup_required", "task_setup_input_required",
 })
+_CLEANUP_STATE_VALUES = frozenset(state.value for state in CleanupState)
 
 
 def _next_wait_poll_seconds(elapsed: float) -> float:
@@ -224,7 +225,7 @@ class OperationService(_OperationResearchMixin):
             return _account_mismatch()
         if record.state == "failed" and record.phase == "plan_rejected" and record.error_code == "UPSTREAM_REJECTED":
             cleanup = (CleanupObservation(state=CleanupState(record.cleanup_state), upstream_chat_id=record.upstream_chat_id)
-                       if record.cleanup_state in {state.value for state in CleanupState} else None)
+                       if record.cleanup_state in _CLEANUP_STATE_VALUES else None)
             data = OperationReadData(
                 operation_id=record.operation_id, operation=record.operation, state=OperationState.FAILED,
                 continuation_possible=False, report_available=False,
@@ -301,7 +302,7 @@ class OperationService(_OperationResearchMixin):
                 return _account_mismatch()
             active = worker_active(record, now=self.store.clock())
         cleanup_state = (CleanupState.RETAINED if record.retain_chat else
-                         CleanupState(record.cleanup_state) if record.cleanup_state in {s.value for s in CleanupState}
+                         CleanupState(record.cleanup_state) if record.cleanup_state in _CLEANUP_STATE_VALUES
                          else CleanupState.PENDING if upstream_id else CleanupState.NOT_APPLICABLE)
         cleanup = CleanupObservation(state=cleanup_state, upstream_chat_id=record.upstream_chat_id)
         warnings: tuple[DomainWarning, ...] = ()

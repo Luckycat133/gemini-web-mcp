@@ -7,9 +7,10 @@ import asyncio
 import json
 import os
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .adapters.mcp_sdk import CallToolResult, Client
+if TYPE_CHECKING:
+    from .adapters.mcp_sdk import CallToolResult
 
 
 def _cli_facade() -> Any:
@@ -296,6 +297,10 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
 
 
 async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, command_label: str) -> dict[str, Any]:
+    from . import ensure_runtime_hooks
+    from .adapters.mcp_sdk import Client
+
+    ensure_runtime_hooks()
     restored = _cli_attr("_restore_cli_browser_session", _restore_cli_browser_session)()
     facade = _cli_facade()
     init_startup_infrastructure = getattr(facade, "init_startup_infrastructure")
