@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .cli_contract import (
     CLI_SCHEMA_VERSION as CLI_SCHEMA_VERSION,
@@ -156,12 +156,12 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
             restored = _resolve(facade, "_restore_cli_browser_session")()
             _resolve(facade, "init_startup_infrastructure")()
             _resolve(facade, "_apply_restored_cookie_manager")(restored)
-            return asyncio.run(_resolve(facade, "_run_approve_tasks")(watch=bool(args.watch)))
+            return cast(dict[str, Any], asyncio.run(_resolve(facade, "_run_approve_tasks")(watch=bool(args.watch))))
         if args.command == "refresh-cookies":
             import asyncio
 
             cookie_values = _resolve(facade, "_read_cookie_refresh_input")() if args.stdin else None
-            return asyncio.run(_resolve(facade, "_run_refresh_cookies")(cookie_values))
+            return cast(dict[str, Any], asyncio.run(_resolve(facade, "_run_refresh_cookies")(cookie_values)))
         if args.command == "purge":
             json_mode = bool(getattr(args, "json", False) or getattr(args, "sub_json", False))
             sys_mod = getattr(facade, "sys", sys)
@@ -213,7 +213,7 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
         import asyncio
 
         tool_name, tool_args = _resolve(facade, "_dispatch_spec")(args)
-        return asyncio.run(_resolve(facade, "_call_account_tool")(tool_name, tool_args, command_label=label))
+        return cast(dict[str, Any], asyncio.run(_resolve(facade, "_call_account_tool")(tool_name, tool_args, command_label=label)))
 
 
 def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
