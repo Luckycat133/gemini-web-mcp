@@ -22,7 +22,7 @@ from ..domain import Artifact, ArtifactKind, ArtifactState, ArtifactVerification
 from .artifacts import artifact_id
 from .research_markdown import (
     _iter_source_links, _markdown_sections, _plain_excerpt, _title_from_markdown,
-    markdown_inline, markdown_source_link, normalized_source_links,
+    markdown_inline, markdown_source_link, markdown_source_links, normalized_source_links,
 )
 
 MAX_DERIVATIVE_INPUT_BYTES = 50_000_000  # Same full-report input budget as saved Research reports.
@@ -75,10 +75,27 @@ def _report_text(report_output: Any) -> str:
     raise ValueError("A nonempty research report is required.")
 
 
+_SOURCE_EVIDENCE_LABELS = {
+    "markdown_link_observed": "Markdown link observations",
+    "structured_source_observed": "Structured source observations",
+    "provided_source_link": "Provided source links",
+}
+
+
+def _source_evidence_kind(report_output: Any) -> str:
+    observed = getattr(report_output, "source_evidence", None)
+    return observed if isinstance(observed, str) and observed in _SOURCE_EVIDENCE_LABELS else "provided_source_link"
+
+
 def _report_title(report_output: Any, report: str) -> str:
-    raw = getattr(report_output, "title", "")
-    title = raw.strip() if isinstance(raw, str) and raw.strip() else (
-        _title_from_markdown(report) or "Deep Research Report")
+    if _source_evidence_kind(report_output) == "markdown_link_observed":
+        # Saved-report title is derived metadata, not a separate upstream
+        # title authority. Reproject the same exact supplied document.
+        title = _title_from_markdown(report) or "Research report"
+    else:
+        raw = getattr(report_output, "title", "")
+        title = raw.strip() if isinstance(raw, str) and raw.strip() else (
+            _title_from_markdown(report) or "Deep Research Report")
     shortened = len(title) > 4096
     title = " ".join("".join(ch if ch.isprintable() else " " for ch in title[:4096]).split())
     return (title + ("…" if shortened else "")) if title else "Deep Research Report"
@@ -133,12 +150,15 @@ def _section_note(sections: list[dict[str, str]], limit: int) -> str:
     return f"Showing {min(limit, len(sections))} of {len(sections)} report sections as excerpts."
 
 
-def _source_note(sources: list[dict[str, str]], limit: int) -> str:
+def _source_note(sources: list[dict[str, str]], limit: int, source_evidence: str) -> str:
     total = len(normalized_source_links(sources))
-    return f"Showing {min(limit, total)} of {total} observed source links."
+    qualifier = "provided" if source_evidence == "provided_source_link" else "observed"
+    label = _SOURCE_EVIDENCE_LABELS.get(source_evidence, _SOURCE_EVIDENCE_LABELS["provided_source_link"])
+    return (f"Showing {min(limit, total)} of {total} {qualifier} source links. "
+            f"{label}; support not independently verified.")
 
 
-def _html_sources(sources: list[dict[str, str]], limit: int) -> str:
+def _html_sources(sources: list[dict[str, str]], limit: int, *, source_evidence: str = "provided_source_link") -> str:
     links = _iter_source_links(sources, limit)
     items = "\n".join(
         f'<li><a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">'
@@ -147,12 +167,13 @@ def _html_sources(sources: list[dict[str, str]], limit: int) -> str:
     )
     return (
         '<section class="sources"><h2>Sources</h2>'
-        f'<p>{html.escape(_source_note(sources, limit))}</p><ol>{items}</ol></section>'
+        f'<p>{html.escape(_source_note(sources, limit, source_evidence))}</p><ol>{items}</ol></section>'
     )
 
 
-def _markdown_sources(sources: list[dict[str, str]], limit: int, *, heading: str = "来源") -> list[str]:
-    lines = ["", f"## {heading}", _source_note(sources, limit)]
+def _markdown_sources(sources: list[dict[str, str]], limit: int, *, heading: str = "来源",
+                      source_evidence: str = "provided_source_link") -> list[str]:
+    lines = ["", f"## {heading}", _source_note(sources, limit, source_evidence)]
     for index, (url, label) in enumerate(_iter_source_links(sources, limit), 1):
         lines.append(f"{index}. {markdown_source_link(url, label)}")
     return lines
@@ -160,6 +181,7 @@ def _markdown_sources(sources: list[dict[str, str]], limit: int, *, heading: str
 
 def _render_report_webpage(
     title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+    *, source_evidence: str = "provided_source_link",
 ) -> str:
     # Bound HTML escaping before constructing a potentially much larger
     # literal full-text node. The final rendered byte limit is checked too.
@@ -214,7 +236,7 @@ def _render_report_webpage(
       <h2>Full original report (literal Markdown/text)</h2>
       <pre>{html.escape(report)}</pre>
     </section>
-    {_html_sources(sources, 12)}
+    {_html_sources(sources, 12, source_evidence=source_evidence)}
   </main>
 </body>
 </html>
@@ -223,6 +245,7 @@ def _render_report_webpage(
 
 def _render_infographic(
     title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+    *, source_evidence: str = "provided_source_link",
 ) -> str:
     cards = sections[:6] or [{"heading": title, "body": report}]
     card_html = "\n".join(
@@ -256,14 +279,15 @@ def _render_infographic(
     <h1>{html.escape(title)}</h1>
     <p class="meta">Local infographic derived from Gemini Deep Research. {html.escape(_section_note(sections, 6))}</p>
     <section class="grid">{card_html}</section>
-    {_html_sources(sources, 12)}
+    {_html_sources(sources, 12, source_evidence=source_evidence)}
   </main>
 </body>
 </html>
 """
 
 
-def _render_quiz(title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]]) -> str:
+def _render_quiz(title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+                  *, source_evidence: str = "provided_source_link") -> str:
     questions = sections[:8] or [{"heading": title, "body": report}]
     lines = [f"# 测验：{markdown_inline(title)}", "",
              "根据 Deep Research 报告生成的本地测验草稿。", _section_note(sections, 8)]
@@ -274,22 +298,24 @@ def _render_quiz(title: str, report: str, sources: list[dict[str, str]], section
             f"- A. {markdown_inline(_plain_excerpt(item['body'], 120))}",
             "- B. 该主题与报告主线无关", "- C. 报告没有给出任何证据", "", "答案：A",
         ])
-    lines.extend(_markdown_sources(sources, 8))
+    lines.extend(_markdown_sources(sources, 8, source_evidence=source_evidence))
     return "\n".join(lines) + "\n"
 
 
-def _render_flashcards(title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]]) -> str:
+def _render_flashcards(title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+                  *, source_evidence: str = "provided_source_link") -> str:
     cards = sections[:12] or [{"heading": title, "body": report}]
     lines = [f"# 抽认卡：{markdown_inline(title)}", "", _section_note(sections, 12), ""]
     for idx, item in enumerate(cards, 1):
         lines.extend([f"## Card {idx}", f"Front: {markdown_inline(_display_heading(item['heading']))}",
                       f"Back: {markdown_inline(_plain_excerpt(item['body'], 260))}", ""])
-    lines.extend(_markdown_sources(sources, 8))
+    lines.extend(_markdown_sources(sources, 8, source_evidence=source_evidence))
     return "\n".join(lines) + "\n"
 
 
 def _render_audio_overview(
     title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+    *, source_evidence: str = "provided_source_link",
 ) -> str:
     beats = sections[:5] or [{"heading": title, "body": report}]
     lines = [
@@ -305,12 +331,13 @@ def _render_audio_overview(
             f"Host A: {markdown_inline(_plain_excerpt(item['body'], 260))}",
             f"Host B: 听众需要记住的是：{markdown_inline(_plain_excerpt(item['body'], 180))}",
         ])
-    lines.extend(_markdown_sources(sources, 8, heading="Source Trail"))
+    lines.extend(_markdown_sources(sources, 8, heading="Source Trail", source_evidence=source_evidence))
     return "\n".join(lines) + "\n"
 
 
 def _render_custom_app_spec(
     title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+    *, source_evidence: str = "provided_source_link",
 ) -> str:
     first_takeaway = sections[0]["heading"] if sections else title
     lines = [
@@ -323,7 +350,7 @@ def _render_custom_app_spec(
         _section_note(sections, 1), "", "## Expected UI",
         "- Report summary", "- Section navigator", "- Source-backed cards", "- Quiz or reflection prompts",
     ]
-    lines.extend(_markdown_sources(sources, 8))
+    lines.extend(_markdown_sources(sources, 8, source_evidence=source_evidence))
     return "\n".join(lines) + "\n"
 
 
@@ -339,11 +366,12 @@ _RENDERERS = {
 
 def _render_with_sections(
     artifact_type: str, title: str, report: str, sources: list[dict[str, str]], sections: list[dict[str, str]],
+    *, source_evidence: str = "provided_source_link",
 ) -> tuple[str, str]:
     if artifact_type not in _RENDERERS:
         raise ValueError("Unsupported artifact_type.")
     renderer, extension = _RENDERERS[artifact_type]
-    return renderer(title, report, sources, sections), extension
+    return renderer(title, report, sources, sections, source_evidence=source_evidence), extension
 
 
 def _render_research_artifact(artifact_type: str, title: str, report: str,
@@ -551,18 +579,17 @@ def _create_research_report_artifact(
 ) -> dict[str, Any]:
     report = _report_text(report_output)
     title = _report_title(report_output, report)
-    links = normalized_source_links(getattr(report_output, "sources", ()))
+    source_evidence = _source_evidence_kind(report_output)
+    raw_sources = (markdown_source_links(report) if source_evidence == "markdown_link_observed"
+                   else getattr(report_output, "sources", ()))
+    links = normalized_source_links(raw_sources)
     sources = [{"url": url, "title": label} for url, label in links]
     sections = _markdown_sections(report)
-    content, extension = _render_with_sections(artifact_type, title, report, sources, sections)
+    content, extension = _render_with_sections(artifact_type, title, report, sources, sections,
+                                               source_evidence=source_evidence)
     safe_title = _safe_filename(title)[:80] or "deep-research"
     safe_chat_id = _safe_filename(chat_id)[:80] or "chat"
     stem = f"{safe_chat_id}-{safe_title}-{artifact_type}"
-    source_evidence = getattr(report_output, "source_evidence", "provided_source_link")
-    if not isinstance(source_evidence, str) or source_evidence not in {
-        "markdown_link_observed", "structured_source_observed", "provided_source_link",
-    }:
-        source_evidence = "provided_source_link"
     native_observed = getattr(report_output, "native_web_menu_observed", False) is True
     receipt = _publish(content.encode("utf-8"), output_dir=output_dir, stem=stem, extension=extension)
     metadata = {
@@ -618,12 +645,15 @@ def _verify_research_derivative(metadata: dict[str, Any]) -> Artifact:
 
 def _format_research_report_artifact(artifact: dict[str, Any]) -> str:
     source_note = (f"（显示 {artifact['sources_shown']}）" if "sources_shown" in artifact else "")
+    evidence = _SOURCE_EVIDENCE_LABELS.get(artifact.get("source_evidence", ""))
+    evidence_note = f"- 来源证据: {evidence}; support not independently verified.\n" if evidence else ""
     return (
         "## Research Report Artifact Created\n"
         f"- 类型: `{artifact['artifact_type']}`\n"
         f"- 标题: {markdown_inline(artifact['title'])}\n"
         f"- 文件: {artifact['path']}\n"
         f"- 来源数: {artifact['source_count']}{source_note}\n"
+        f"{evidence_note}"
         f"- 原生网页创建菜单项已观测: {'是' if artifact['native_web_menu_observed'] else '否'}\n\n"
         f"{artifact['native_web_menu_note']}"
     )

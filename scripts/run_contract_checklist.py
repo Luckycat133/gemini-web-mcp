@@ -41,6 +41,7 @@ CONTRACT_TESTS = (
     "tests/test_research_result_storage.py",
     "tests/test_saved_research_derivatives.py",
     "tests/test_research_derivative_pipeline.py",
+    "tests/test_research_markdown_projection.py",
     "tests/test_research_worker_recovery.py",
     "tests/test_background_operations.py",
     "tests/test_background_adapters.py",

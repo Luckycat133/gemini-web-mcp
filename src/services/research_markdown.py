@@ -12,80 +12,24 @@ import html
 import io
 import re
 
-from .web_urls import is_http_url
+from .research_markdown_blocks import report_inline_groups, report_lines
+from .web_urls import observed_http_url
 
-_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*$)")
-_CLOSING_HASH = re.compile(r"[ \t]+#+[ \t]*$")
-_SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CITATION = re.compile(r"\[cite:[^\]\n]+\]")
 _WORD = re.compile(r"\S+")
 _SPECIAL = re.compile(r"[\\`\[\]]")
 _BACKTICKS = re.compile(r"`+")
 _MARKDOWN_PUNCT = re.compile(r"([\\`*_{}\[\]()#+\-.!|~])")
 _UNESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+_ESCAPE_OR_ENTITY = re.compile(
+    r"\\([!-/:-@\[-`{-~])|(&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)"
+)
 _MAX_LINK_CHARS = 8192
 _MAX_LABEL_DEPTH = 64
 _MAX_CODE_SPAN_CHARS = 32_768
 _MAX_SOURCES = 10_000
 _MAX_SECTIONS = 10_000
 _MAX_SOURCE_TITLE = 2048
-
-
-@dataclass(frozen=True)
-class _Line:
-    text: str
-    heading: str | None = None
-    level: int = 0
-    code: bool = False
-    fence: bool = False
-
-
-def _raw_lines(text: str) -> Iterator[str]:
-    # Avoid allocating a list of millions of tiny lines for a large report.
-    start = 0
-    while start < len(text):
-        end = text.find("\n", start)
-        if end == -1:
-            yield text[start:].rstrip("\r")
-            break
-        yield text[start:end].rstrip("\r")
-        start = end + 1
-
-
-def _heading_text(value: str) -> str:
-    return _CLOSING_HASH.sub("", value).strip()
-
-
-def _lines(text: str) -> Iterator[_Line]:
-    stream = iter(_raw_lines(text))
-    line = next(stream, None)
-    lookahead = next(stream, None)
-    fence: tuple[str, int] | None = None
-    while line is not None:
-        match = _FENCE.match(line)
-        if fence is not None:
-            if (match and match.group(1)[0] == fence[0]
-                    and len(match.group(1)) >= fence[1] and not match.group(2).strip()):
-                fence = None
-                yield _Line(line, code=True, fence=True)
-            else:
-                yield _Line(line, code=True)
-        elif match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
-            fence = (match.group(1)[0], len(match.group(1)))
-            yield _Line(line, code=True, fence=True)
-        elif line.startswith(("    ", "\t")):
-            yield _Line(line, code=True)
-        elif (match_atx := _ATX.match(line)) is not None:
-            heading = _heading_text(match_atx.group(2) or "")
-            yield _Line(line, heading=heading, level=len(match_atx.group(1)))
-        elif (lookahead is not None and (underline := _SETEXT.match(lookahead)) is not None
-                and line.strip() and not line.lstrip().startswith((">", "- ", "+ ", "* ", "#", "<"))):
-            yield _Line(line, heading=line.strip(), level=1 if underline.group(1)[0] == "=" else 2)
-            lookahead = next(stream, None)
-        else:
-            yield _Line(line)
-        line, lookahead = lookahead, next(stream, None)
 
 
 @dataclass(frozen=True)
@@ -101,6 +45,13 @@ def _unescape(value: str) -> str:
     return _UNESCAPE.sub(r"\1", value)
 
 
+def _markdown_unescape(value: str) -> str:
+    """Decode complete Markdown entities, never a bare URL query prefix."""
+    return _ESCAPE_OR_ENTITY.sub(
+        lambda match: match.group(1) if match.group(1) is not None else html.unescape(match.group(2)), value,
+    )
+
+
 def _destination(line: str, start: int) -> tuple[str | None, int]:
     """Parse one inline destination, including balanced or angle-bracket URLs.
 
@@ -109,7 +60,7 @@ def _destination(line: str, start: int) -> tuple[str | None, int]:
     """
     i = start
     bound = min(len(line), start + _MAX_LINK_CHARS)
-    while i < bound and line[i] in " \t":
+    while i < bound and line[i] in " \t\n":
         i += 1
     if i >= bound:
         return None, i
@@ -117,6 +68,8 @@ def _destination(line: str, start: int) -> tuple[str | None, int]:
         beginning = i + 1
         i = beginning
         while i < bound and line[i] != ">":
+            if line[i] in "\r\n":
+                return None, i
             if line[i] == "\\" and i + 1 < bound:
                 i += 2
             else:
@@ -148,7 +101,7 @@ def _destination(line: str, start: int) -> tuple[str | None, int]:
     # Optional inline link title needs separating whitespace. It is
     # presentation only, not source evidence.
     before_space = i
-    while i < bound and line[i] in " \t":
+    while i < bound and line[i] in " \t\n":
         i += 1
     if i > before_space and i < bound and line[i] in ('"', "'", "("):
         closing = ")" if line[i] == "(" else line[i]
@@ -158,11 +111,11 @@ def _destination(line: str, start: int) -> tuple[str | None, int]:
         if i >= bound:
             return None, i
         i += 1
-        while i < bound and line[i] in " \t":
+        while i < bound and line[i] in " \t\n":
             i += 1
     if i >= bound or line[i] != ")":
         return None, i
-    return html.unescape(_unescape(raw)), i + 1
+    return _markdown_unescape(raw), i + 1
 
 
 def _escaped(line: str, position: int) -> bool:
@@ -174,13 +127,44 @@ def _escaped(line: str, position: int) -> bool:
     return bool(backslashes % 2)
 
 
+@dataclass
+class _Bracket:
+    opening: int
+    image: bool
+    children: list[_Token]
+
+
+def _label_text(line: str, start: int, end: int, children: Sequence[_Token]) -> str:
+    parts: list[str] = []
+    for child in children:
+        parts.extend((_markdown_unescape(line[start:child.start]), child.text))
+        start = child.end
+    parts.append(_markdown_unescape(line[start:end]))
+    return "".join(parts)
+
+
 def _tokens(line: str) -> Iterator[_Token]:
-    """Find nonoverlapping inline code/link spans with bounded target scans."""
+    """Observe bounded, nonoverlapping inline constructs in one paragraph.
+
+    Delay child observations until their enclosing label is known: links
+    inside image alt text are not separate source links, while an image used
+    as a link label still exposes the outer destination.
+    """
     i = 0
-    brackets: list[int] = []
-    overflow = 0
+    brackets: list[_Bracket] = []
+
+    def stash(items: Sequence[_Token]) -> Sequence[_Token]:
+        if brackets:
+            brackets[-1].children.extend(items)
+            return ()
+        return items
+
     while (match := _SPECIAL.search(line, i)) is not None:
         i = match.start()
+        if brackets and i - brackets[0].opening > _MAX_LINK_CHARS:
+            # No exact label can be established within the bounded grammar.
+            # Do not promote inner examples in the ambiguous remainder.
+            return
         char = line[i]
         if char == "\\":
             i += 2
@@ -193,53 +177,57 @@ def _tokens(line: str) -> Iterator[_Token]:
             close = next((item for item in _BACKTICKS.finditer(line, opening.end(), bound)
                           if len(item.group()) == width), None)
             if close is not None:
-                # A code span within a link label cannot become its own link.
-                if not brackets and not overflow:
-                    yield _Token(i, close.end(), line[opening.end():close.start()])
+                code = line[opening.end():close.start()].replace("\n", " ")
+                if code.startswith(" ") and code.endswith(" ") and code.strip(" "):
+                    code = code[1:-1]
+                yield from stash((_Token(i, close.end(), code),))
                 i = close.end()
             elif bound < len(line):
-                # A possible very long code span is ambiguous; preserve it
-                # literally and do not credit apparent links inside it.
-                yield _Token(i, len(line), line[i:])
+                # A possible very long code span remains literal and cannot
+                # expose apparent links after the bounded scan.
+                yield from stash((_Token(i, len(line), line[i:]),))
                 return
             else:
                 i = opening.end()
             continue
         if char == "[":
-            if overflow or len(brackets) >= _MAX_LABEL_DEPTH:
-                overflow += 1
-            else:
-                brackets.append(i)
-            i += 1
-            continue
-        if overflow:
-            overflow -= 1
+            if len(brackets) >= _MAX_LABEL_DEPTH:
+                return
+            image = i > 0 and line[i - 1] == "!" and not _escaped(line, i - 1)
+            brackets.append(_Bracket(i, image, []))
             i += 1
             continue
         if brackets:
-            opening_index = brackets.pop()
+            bracket = brackets.pop()
             if i + 1 < len(line) and line[i + 1] == "(":
                 url, end = _destination(line, i + 2)
-                if url is not None and i - opening_index <= _MAX_LINK_CHARS:
-                    is_image = (opening_index > 0 and line[opening_index - 1] == "!"
-                                and not _escaped(line, opening_index - 1))
-                    start = opening_index - int(is_image)
-                    label = html.unescape(_unescape(line[opening_index + 1:i]))
-                    yield _Token(start, end, label, url, is_image)
-                    brackets.clear()
+                if url is not None and i - bracket.opening <= _MAX_LINK_CHARS:
+                    nested_link = any(child.url is not None and not child.image for child in bracket.children)
+                    if bracket.image or not nested_link:
+                        label = _label_text(line, bracket.opening + 1, i, bracket.children)
+                        yield from stash((_Token(bracket.opening - int(bracket.image), end, label,
+                                                 url, bracket.image),))
+                    else:
+                        # Markdown does not nest links. A valid inner link
+                        # survives; the invalid outer wrapper is not evidence.
+                        yield from stash(bracket.children)
                     i = end
                     continue
-                # Keep malformed syntax literal; don't interpret its inner
-                # destination as another source link.
-                brackets.clear()
+                yield from stash(bracket.children)
                 i = max(i + 1, end)
                 continue
+            yield from stash(bracket.children)
         i += 1
+    # An unmatched bracket was literal prose; established child observations
+    # remain valid unless the bounded ambiguous path above refused the block.
+    while brackets:
+        bracket = brackets.pop()
+        yield from stash(bracket.children)
 
 
 def _source_url(value: object) -> bool:
-    return (isinstance(value, str) and 0 < len(value) <= _MAX_LINK_CHARS and is_http_url(value)
-            and all(ch.isprintable() and ch not in '<>"' for ch in value))
+    return (isinstance(value, str) and 0 < len(value) <= _MAX_LINK_CHARS
+            and observed_http_url(value) == value and all(ch.isprintable() for ch in value))
 
 
 def _label(value: object, fallback: str) -> str:
@@ -272,32 +260,13 @@ def normalized_source_links(sources: object) -> list[tuple[str, str]]:
 
 
 def markdown_source_links(text: str) -> list[dict[str, str]]:
-    """Observe visible inline links in saved Markdown, not citations or images."""
+    """Observe only visible inline links, never definitions, images or literal examples."""
     links = []
     seen: set[str] = set()
-    html_block: str | None = None
-    for line in _lines(text):
-        if line.code:
+    for fragment, permits_source, literal in report_inline_groups(text):
+        if not permits_source or literal:
             continue
-        literal = line.text.lstrip()
-        lowered = literal.lower()
-        if html_block is not None:
-            if html_block in lowered:
-                html_block = None
-            continue
-        if literal.startswith(">"):
-            continue  # Quoted examples do not independently observe a source.
-        if "<!--" in lowered:
-            if "-->" not in lowered[lowered.index("<!--") + 4:]:
-                html_block = "-->"
-            continue
-        raw_code = re.search(r"<(pre|code|script|style)(?:[\s>])", lowered)
-        if raw_code is not None:
-            closing = f"</{raw_code.group(1)}>"
-            if closing not in lowered[raw_code.end():]:
-                html_block = closing
-            continue
-        for token in _tokens(line.heading if line.heading is not None else line.text):
+        for token in _tokens(fragment):
             if token.url and not token.image and _source_url(token.url) and token.url not in seen:
                 if len(seen) >= _MAX_SOURCES:
                     raise ValueError("Too many source links for a local report derivative.")
@@ -312,11 +281,11 @@ def _plain_inline(text: str) -> str:
     for token in _tokens(text):
         if token.start < start:
             continue
-        parts.append(_CITATION.sub("", text[start:token.start]))
+        parts.append(_unescape(_CITATION.sub("", text[start:token.start])))
         parts.append(token.text)
         start = token.end
-    parts.append(_CITATION.sub("", text[start:]))
-    return _unescape("".join(parts))
+    parts.append(_unescape(_CITATION.sub("", text[start:])))
+    return "".join(parts)
 
 
 def _plain_excerpt(markdown: str, max_chars: int) -> str:
@@ -325,10 +294,8 @@ def _plain_excerpt(markdown: str, max_chars: int) -> str:
     pieces = []
     size = 0
     # Observe just enough text to prove truncation, not another unbounded copy.
-    for line in _lines(markdown):
-        if line.fence:
-            continue
-        value = line.text if line.code else _plain_inline(line.heading if line.heading is not None else line.text)
+    for fragment, _permits_source, literal in report_inline_groups(markdown):
+        value = fragment if literal else _plain_inline(fragment)
         for word in _WORD.finditer(value):
             prefix = " " if size else ""
             remaining = max_chars + 1 - size
@@ -343,7 +310,7 @@ def _plain_excerpt(markdown: str, max_chars: int) -> str:
 
 
 def _title_from_markdown(markdown: str) -> str:
-    for line in _lines(markdown):
+    for line in report_lines(markdown):
         if line.level == 1 and line.heading:
             return line.heading
     return ""
@@ -364,7 +331,7 @@ def _markdown_sections(report: str) -> list[dict[str, str]]:
         current_body.seek(0)
         current_body.truncate()
 
-    for line in _lines(report):
+    for line in report_lines(report):
         if line.heading is not None:
             finish()
             found_heading = True
