@@ -129,6 +129,7 @@ class UnderstandOperationData:
     sources: tuple[ObservedSource, ...] = ()
     observed_source_count: int = 0
     observed_at: str | None = None
+    observed_retrieved_only_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -369,6 +370,7 @@ class UnderstandService:
                 grounding_state=evidence.grounding_state,
                 sources=evidence.sources,
                 observed_source_count=evidence.observed_source_count,
+                observed_retrieved_only_count=evidence.observed_retrieved_only_count,
                 observed_at=evidence.observed_at,
             ),
             error=None,

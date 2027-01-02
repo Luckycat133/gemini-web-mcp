@@ -148,6 +148,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_scheduled_mutation_evidence.py",
         "tests/test_rpc_contracts.py",
         "tests/test_candidate_attribution.py",
+        "tests/test_source_projection.py",
         "tests/test_upstream_compatibility.py",
         "tests/test_live_canary.py",
         "tests/test_canary_evidence_lifecycle.py",

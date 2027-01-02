@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_text
+from ..adapters.source_text import source_footer
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     get_gemini_client,
@@ -40,7 +41,7 @@ from ..services import (
 )
 from ..services.attachment_observation import AttachmentObservation, invalidate_attachment_artifact
 from ..services.reply_collection import ReplyCallbackSnapshots, ReplyIdentity, ReplyShapeChanged
-from ..services.search import response_evidence, source_warnings
+from ..services.search import ResponseEvidence, response_evidence, source_warnings
 from ..services.web_urls import is_http_url
 from .annotations import MUTATES_REMOTE
 from .utils import validate_local_file_path
@@ -279,7 +280,7 @@ async def _init_analysis_client(initial_owner: str | None) -> tuple[Any, str]:
 
 
 def _analysis_result(
-    response: Any, context: _AnalysisContext, chat_id: str | None,
+    response: Any, context: _AnalysisContext, chat_id: str | None, *, evidence: ResponseEvidence,
 ) -> DomainResult[ArtifactResultData]:
     observed_backend = observed_backend_from_response(response)
     source_artifact = replace(context.source_artifact, source_chat_id=chat_id, observed_backend=observed_backend)
@@ -289,7 +290,6 @@ def _analysis_result(
         observed_backend=observed_backend,
     )
     outputs = tuple(replace(artifact, source_chat_id=chat_id) for artifact in outputs)
-    evidence = response_evidence((), response)
     state = classify_artifact_state(response, outputs)
     if state is ArtifactState.EMPTY and evidence.answer:
         # The legacy artifact contract uses the input locator's state for a
@@ -323,6 +323,7 @@ def _analysis_result(
     return replace(result, warnings=tuple(warnings), meta=replace(result.meta, details={
         **result.meta.details, "grounding_state": evidence.grounding_state.value,
         "sources": evidence.sources, "observed_source_count": evidence.observed_source_count,
+        "observed_retrieved_only_count": evidence.observed_retrieved_only_count,
     }))
 
 
@@ -369,17 +370,22 @@ async def _execute_analysis(
             raise _AnalysisIdentityChanged("Invalid selected reply") from error
         if observation is not None and not observation.matches():
             raise _AnalysisAttachmentChanged()
-        result = _analysis_result(reply, context, observer.chat_id)
+        evidence = response_evidence((), reply)
+        result = _analysis_result(reply, context, observer.chat_id, evidence=evidence)
         assert result.data is not None
-        result_text = _response_result_text(reply)
+        # The legacy text formatter must consume the same displayed slice as
+        # the structured evidence; retain its original error/cancellation seam.
+        result_text = _response_result_text(replace(reply, text=evidence.answer))
         if observer.chat_id and response_chat_id(reply) != observer.chat_id:
             result_text += f"\n\nRemote chat ID: {observer.chat_id}"
         if not result.ok:
             result_text = failure_message
         elif result.data.state is ArtifactState.QUEUED:
             result_text = "Analysis is queued; a completed analysis was not observed."
-        elif file_path is not None:
-            result_text = f"✅ Successfully analyzed {Path(file_path).name}\n\n{result_text}"
+        else:
+            if file_path is not None:
+                result_text = f"✅ Successfully analyzed {Path(file_path).name}\n\n{result_text}"
+            result_text += source_footer(evidence.sources)
         if any(w.code == "input_remote_access_unverified" for w in result.warnings):
             result_text += "\n\nRemote source access unverified."
         content = _analysis_content(result_text, result.data)

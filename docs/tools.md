@@ -1025,6 +1025,8 @@ assist 的 `gemini_research(action="start")` 默认返回后台 operation handle
 
 搜索结果的来源 `role` 为 `citation` 或 `source_attribution` 时，有上游引用或经严格正文片段与 offset 匹配的关联证据；`retrieved_only` 表示观察到来源，但尚未确认它支持回答，因此不会使结果变为 `grounded`。这些标记不保证来源内容或回答本身正确。Ask、Search、理解及兼容 Chat 入口按同一选定答复观察发布正文；上游修订后旧片段的来源只有仍匹配最终正文时才保留支持角色，不能将另一轮或另一候选的引用附到本轮。
 
+来源支持证据须仍落在实际展示的正文：保留原始答复的精确可见切片，原生归因的同一 span 必须在帧和最终答复中采用一致的码点／UTF-16解释且完整保留，删去的边缘空白、交互建议或不同坐标解释不能支撑可见正文。仅 compact Ask 省略明确独立的末尾 FollowUp 建议行；代码、引号／列表和 HTML 示例等保留。Ask、Search、理解及旧 File／URL 分析以独立 Sources 区域列出实际观测的结构化来源，即使模型正文已经写过相同链接也不会被子串误判而隐藏；仅检索未支持的行明确标注。Search 的 `observed_source_count`、`observed_retrieved_only_count` 是完整观测计数，不是 `max_results` 截断后数量；若省略检索未支持的来源，会额外显示对应数量及警告。展示标题中的换行等控制字符以可读转义表示，过长标题的正文展示缩短但机器结果保留原观测标题。URL 只作精确结构化观察，不主动解析远端内容、跟随链接或改写定位。
+
 ---
 
 ## 🛡️ 智能错误处理

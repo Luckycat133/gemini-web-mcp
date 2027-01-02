@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from enum import Enum
 from typing import Any
 
 from ..domain import (
@@ -16,11 +14,17 @@ from ..domain import (
     DomainWarning,
     result_from_exception,
 )
-from gemini_web_core.infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
 from .reply_collection import maybe_snapshot
+# Re-export the existing in-process evidence names; callers continue importing
+# them from search while the pure source/visible-answer contract has one owner.
+from .source_evidence import (
+    GroundingState as GroundingState, ObservedSource as ObservedSource, ResponseEvidence as ResponseEvidence,
+    _classify_grounding as _classify_grounding, observed_sources_from_frames as observed_sources_from_frames,
+    observed_sources_from_response as observed_sources_from_response,
+    response_evidence as response_evidence, source_warnings as source_warnings,
+)
 from .artifacts import observed_backend_from_response
 from .chat import ChatOperationData, ChatRequest, ChatService
-from .web_urls import is_http_url
 from gemini_web_core.services.model_policy import ModelSelection
 
 logger = logging.getLogger(__name__)
@@ -30,32 +34,6 @@ SEARCH_CLEANUP_SOURCE = "gemini_search"
 # execution in exception logs instead of reusing the remote-cleanup source name.
 SEARCH_EXCEPTION_OPERATION = "gemini_search_execution"
 DEFAULT_MAX_RESULTS = 8
-
-# Interactive suggestions are not part of the compact visible answer.
-_TRAILING_FOLLOW_UPS = re.compile(r'(?:\s*<FollowUp label="[^"]*" query="[^"]*"\s*/>)+\s*$')
-
-
-class GroundingState(str, Enum):
-    """Truthful grounding classification for one search result.
-
-    ``GROUNDED`` requires observed source evidence. A model answer without
-    evidence is ``ANSWER_ONLY`` and must never be labeled grounded.
-    """
-
-    GROUNDED = "grounded"
-    ANSWER_ONLY = "answer_only"
-    UNAVAILABLE = "unavailable"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class ObservedSource:
-    """A source URL with its observed attribution or retrieval evidence role."""
-
-    url: str
-    title: str | None = None
-    role: str = "citation"
-
 
 @dataclass(frozen=True)
 class SearchRequest:
@@ -81,44 +59,7 @@ class SearchOperationData:
     observed_backend: str | None = None
     lifecycle: ConversationLifecycleMetadata | None = None
     model_selection: ModelSelection | None = None
-
-
-@dataclass(frozen=True)
-class ResponseEvidence:
-    answer: str
-    grounding_state: GroundingState
-    sources: tuple[ObservedSource, ...]
-    observed_source_count: int
-    observed_at: str | None
-
-
-def response_evidence(
-    responses: Sequence[Any], response: Any, *, stream_text: str = "",
-    observed_at: str | None = None, strip_followups: bool = False, answer_override: str | None = None,
-) -> ResponseEvidence:
-    """Use the same selected reply for visible answer and source evidence."""
-    snapshot = maybe_snapshot(response)
-    if snapshot is None:
-        return ResponseEvidence("", GroundingState.UNAVAILABLE, (), 0, observed_at)
-    # A chat service's collection receipt has already normalized the
-    # selected reply. Direct/legacy callers without the receipt retain the
-    # exact nonempty terminal snapshot (or their supplied stream fallback).
-    final_text = snapshot.text
-    answer = answer_override if answer_override is not None else (final_text if final_text.strip() else stream_text)
-    if strip_followups:
-        answer = _TRAILING_FOLLOW_UPS.sub("", answer)
-    sources = observed_sources_from_frames(responses, snapshot, final_answer=answer)
-    answer = answer.strip()
-    return ResponseEvidence(answer, _classify_grounding(answer, sources), sources, len(sources), observed_at)
-
-
-def source_warnings(sources: Sequence[ObservedSource]) -> tuple[DomainWarning, ...]:
-    if any(source.role == "retrieved_only" for source in sources):
-        return (DomainWarning(
-            code="retrieved_sources_unverified",
-            message="Retrieved sources were observed, but their support for the answer is unverified.",
-        ),)
-    return ()
+    observed_retrieved_only_count: int | None = None
 
 
 class SearchService:
@@ -127,8 +68,9 @@ class SearchService:
     The service reuses the shared :class:`~src.services.chat.ChatService` for
     request construction, execution, and cleanup scheduling, then derives the
     grounding contract from what the upstream response actually observed:
-    ``grounded`` only when at least one structured citation URL was observed.
-    Links written in model prose are not retrieval evidence. Otherwise use
+    ``grounded`` only for a selected visible answer with a supporting observed
+    citation or exact attribution. Links written in model prose are not retrieval
+    evidence. Otherwise use
     ``answer_only`` for prose, ``unavailable`` for an empty answer, and
     ``failed`` when the attempted search errored.
     """
@@ -188,7 +130,7 @@ class SearchService:
                 )
             )
         grounding_state = _classify_grounding(evidence.answer, sources)
-        warnings.extend(source_warnings(sources))
+        warnings.extend(source_warnings(observed))
         return DomainResult(
             ok=True,
             data=SearchOperationData(
@@ -198,6 +140,7 @@ class SearchService:
                 sources=sources,
                 observed_at=evidence.observed_at,
                 observed_source_count=evidence.observed_source_count,
+                observed_retrieved_only_count=evidence.observed_retrieved_only_count,
                 requested_model=chat_data.requested_model,
                 effective_model=chat_data.effective_model,
                 observed_backend=observed_backend_from_response(response),
@@ -224,84 +167,6 @@ class SearchService:
 def reply_shape_valid(response: Any) -> bool:
     """Check the same exact selected reply used for answers and sources."""
     return maybe_snapshot(response) is not None
-
-
-_EVIDENCE_STRENGTH = {"retrieved_only": 0, "source_attribution": 1, "citation": 2}
-
-
-def _merge_source(sources: dict[str, ObservedSource], source: ObservedSource) -> None:
-    current = sources.get(source.url)
-    if current is None or _EVIDENCE_STRENGTH[source.role] > _EVIDENCE_STRENGTH[current.role]:
-        sources[source.url] = source
-
-
-def _attribution_supports(item: CandidateSourceEvidence, answer: str) -> bool:
-    try:
-        return attribution_matches_answer(item, answer)
-    except (TypeError, ValueError, UnicodeError):
-        # Unrecognized span evidence can still establish retrieval, not support.
-        return False
-
-
-def observed_sources_from_response(response: Any, *, final_answer: str | None = None) -> tuple[ObservedSource, ...]:
-    """Collect only valid selected-candidate sources, with truthful support."""
-    snapshot = maybe_snapshot(response)
-    if snapshot is None:
-        return ()
-    sources: dict[str, ObservedSource] = {}
-    current_answer = snapshot.text
-    target_answer = current_answer if final_answer is None else final_answer
-    # The SDK exposes ordinary citations without an answer span. An early
-    # citation can support the unchanged text prefix, but not an answer that
-    # has subsequently been rewritten. A source without text remains retrieval
-    # evidence, not proof it supported the returned answer.
-    prefix = _TRAILING_FOLLOW_UPS.sub("", current_answer).strip()
-    target = _TRAILING_FOLLOW_UPS.sub("", target_answer).strip()
-    unchanged = bool(prefix and (target == prefix or
-        (target.startswith(prefix) and len(target) > len(prefix) and target[len(prefix)].isspace())))
-    citation_role = "citation" if unchanged else "retrieved_only"
-    for citation in snapshot.citations:
-        url = citation.url.strip(" ") if isinstance(citation.url, str) else ""
-        if not is_http_url(url):
-            continue
-        title_text = citation.title.strip() if citation.title is not None else ""
-        _merge_source(sources, ObservedSource(url=url, title=title_text or None, role=citation_role))
-    for item in snapshot.retrieved_sources:
-        if not is_http_url(item.url):
-            continue
-        verified = _attribution_supports(item, current_answer) and _attribution_supports(item, target_answer)
-        role = "source_attribution" if verified else "retrieved_only"
-        _merge_source(sources, ObservedSource(url=item.url, title=item.title, role=role))
-    return tuple(sources.values())
-
-
-def observed_sources_from_frames(
-    responses: Sequence[Any], final_response: Any, *, final_answer: str | None = None,
-) -> tuple[ObservedSource, ...]:
-    """Preserve sources only from the exact selected conversation/turn/candidate."""
-    terminal = maybe_snapshot(final_response)
-    if terminal is None:
-        return ()
-    answer = terminal.text if final_answer is None else final_answer
-    anchor = terminal.identity.exact
-    if anchor is None:
-        return observed_sources_from_response(terminal, final_answer=answer)
-    sources: dict[str, ObservedSource] = {}
-    for frame in (*responses, terminal):
-        snapshot = maybe_snapshot(frame)
-        if snapshot is None or snapshot.identity.exact != anchor:
-            continue
-        for source in observed_sources_from_response(snapshot, final_answer=answer):
-            _merge_source(sources, source)
-    return tuple(sources.values())
-
-
-def _classify_grounding(answer: str, sources: Sequence[ObservedSource]) -> GroundingState:
-    if not answer.strip():
-        return GroundingState.UNAVAILABLE
-    if any(source.role in {"citation", "source_attribution"} for source in sources):
-        return GroundingState.GROUNDED
-    return GroundingState.ANSWER_ONLY
 
 
 def _compose_search_message(query: str, request: SearchRequest, domains: Sequence[str]) -> str:

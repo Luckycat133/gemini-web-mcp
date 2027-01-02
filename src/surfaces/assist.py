@@ -45,7 +45,8 @@ from gemini_web_core.constants import normalize_model_alias, resolve_model_name
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from ..domain import DomainErrorCode, DomainResult, DomainWarning, LongOperationData, OperationState, result_from_exception
 from ..services.attachment_observation import AttachmentObservation, attachments_match
-from ..services.search import ObservedSource, invalid_reply_result, response_evidence, source_warnings
+from ..services.search import invalid_reply_result, response_evidence, source_warnings
+from ..adapters.source_text import source_block, source_footer
 from ..services.understanding import (
     UnderstandingOutcome, input_id_label, normalize_understand_inputs as _normalize_understand_inputs,
     prepare_understand_inputs,
@@ -185,16 +186,6 @@ def _compose_ask_message(prompt: str, context: Optional[str]) -> str:
     return message
 
 
-def _source_footer(sources: tuple[ObservedSource, ...], answer: str) -> str:
-    """Keep retrieved-only links visibly distinct, including links in prose."""
-    lines = [
-        f"- {source.url}" + (" [retrieved; support unverified]" if source.role == "retrieved_only" else "")
-        for source in sources
-        if source.role == "retrieved_only" or source.url not in answer
-    ]
-    return "\n\nSources:\n" + "\n".join(lines) if lines else ""
-
-
 def _render_ask_response(
     result: DomainResult[ChatOperationData], model: str, *, session_id: str | None = None,
     show_session_id: bool = False, compact: bool = False,
@@ -227,6 +218,7 @@ def _render_ask_response(
         "grounding_state": evidence.grounding_state,
         "sources": evidence.sources,
         "observed_source_count": evidence.observed_source_count,
+        "observed_retrieved_only_count": evidence.observed_retrieved_only_count,
         "observed_at": evidence.observed_at,
         "model_selection": chat_data.model_selection,
     }
@@ -234,7 +226,7 @@ def _render_ask_response(
         data["session_id"] = session_id
     if not compact:
         data["answer"] = evidence.answer
-    display_text += _source_footer(evidence.sources, display_text)
+    display_text += source_footer(evidence.sources)
     if any(warning.code == "input_local_changed" for warning in result.warnings):
         display_text += "\n\nLocal attachment changed; the reply may not describe the current file."
     result = replace(result, warnings=(*result.warnings, *source_warnings(evidence.sources)))
@@ -320,14 +312,9 @@ def _render_search_result(data: SearchOperationData) -> list[TextContent]:
     else:
         sections.append("No answer was returned for this search.")
     if data.sources:
-        lines = ["Sources:"]
-        for index, source in enumerate(data.sources, 1):
-            title = (source.title or "").strip()
-            role = " [retrieved; support unverified]" if source.role == "retrieved_only" else ""
-            lines.append(f"{index}. {source.url}" + (f" — {title}" if title else "") + role)
-        if data.observed_source_count is not None and data.observed_source_count > len(data.sources):
-            lines.append(f"({data.observed_source_count - len(data.sources)} more sources observed)")
-        sections.append("\n".join(lines))
+        sections.append(source_block(data.sources, numbered=True, show_titles=True,
+                                     observed_count=data.observed_source_count,
+                                     observed_retrieved_only_count=data.observed_retrieved_only_count))
     elif data.grounding_state == GroundingState.ANSWER_ONLY:
         sections.append("No source evidence was observed for this answer.")
     footer = f"Grounding state: {data.grounding_state.value}"
@@ -376,8 +363,8 @@ def _render_understand_result(data: UnderstandOperationData) -> list[TextContent
     sections: list[str] = []
     analysis = data.analysis.strip()
     sections.append(analysis or "No analysis was returned for this request.")
-    if footer := _source_footer(data.sources, analysis):
-        sections.append(footer.lstrip())
+    if block := source_block(data.sources):
+        sections.append(block)
     if data.inputs:
         lines = ["Inputs:"]
         for outcome in data.inputs:
