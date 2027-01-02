@@ -3,6 +3,7 @@
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +31,7 @@ from ..services.media_generation import (
     add_media_cleanup_evidence, compose_media_prompt, generate_media_response,
     music_option_arguments, music_options_error, video_options_error,
 )
-from ..services.media_reply_evidence import MediaReplyUnverified
+from ..services.media_reply_evidence import MediaFrame, MediaReplyUnverified
 from ..services.native_media_generation import native_media_enabled
 from ..services.native_media_inline import submit_and_wait_native_media
 from ..services import (
@@ -167,7 +168,13 @@ async def _build_media_outcome(
     job: _MediaJob,
     output_dir: Optional[str],
     filename: Optional[str],
+    *,
+    can_publish: Callable[[], bool] = lambda: True,
 ) -> _MediaOutcome:
+    # Presentation uses a private pre-download receipt; a compatibility
+    # saver may mutate its own raw DTO while the original identity is retained
+    # separately for cleanup.
+    response = MediaFrame.observe(response).response()
     parsed = parse_response(
         response,
         job.effective_alias,
@@ -196,6 +203,7 @@ async def _build_media_outcome(
         effective_backend=job.backend_label,
         observed_backend=observed_backend,
         source_chat_id=remote_chat_id,
+        can_publish=can_publish,
     )
     if save_outcome.lines:
         parsed[0].text = f"{parsed[0].text}\n\nSaved files:\n" + "\n".join(save_outcome.lines)
@@ -458,6 +466,9 @@ def register_media_tools(mcp: MCPServer):
         progress = MediaGenerationProgress()
         try:
             client = get_gemini_client()
+            if not native_media_enabled(client, media_type):
+                await initialize_client()
+                client = get_gemini_client()
             if native_media_enabled(client, media_type):
                 waited = await submit_and_wait_native_media(request, operation="gemini_generate_media")
                 inline_data = waited.data
@@ -466,7 +477,6 @@ def register_media_tools(mcp: MCPServer):
                 text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
                 content = domain_text(waited, text, use_result_data=True)
                 return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-            await initialize_client()
             await cleanup_due_remote_chats(client)
             media_kwargs: dict[str, object] = {
                 "arguments": dict(
@@ -504,8 +514,10 @@ def register_media_tools(mcp: MCPServer):
         cleanup_finalized = False
         try:
             progress.check_account()
-            outcome = await _build_media_outcome(client, response, job, output_dir, filename)
-            progress.check_account()
+            outcome = await _build_media_outcome(
+                client, response, job, output_dir, filename,
+                can_publish=lambda: progress.account_matches() and progress.response_matches(response))
+            progress.check_response(response)
             content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
             deferred = not retain_chat and (
                 outcome.artifacts_data.state == ArtifactState.QUEUED or bool(outcome.save_outcome.failures)
@@ -522,13 +534,14 @@ def register_media_tools(mcp: MCPServer):
             cleanup_finalized = True
             return finalized
         except MediaReplyUnverified as error:
-            return _media_failure_response(error, job, "The original media account could not be verified.", progress)
+            return _media_failure_response(error, job, "The original media account or reply could not be verified.", progress)
         finally:
             if not cleanup_finalized and progress.account_matches():
                 try:
-                    deferred = is_response_queued(response) and not retain_chat
+                    retained = progress.interrupted_response(response)
+                    deferred = is_response_queued(retained) and not retain_chat
                     schedule_remote_chat_cleanup_from_response(
-                        response, retain_chat=True,
+                        retained, retain_chat=True,
                         delete_after_seconds=delete_after_seconds,
                         source=f"gemini_generate_media:{job.media_type}:interrupted" + (":deferred" if deferred else ""),
                     )

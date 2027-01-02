@@ -21,6 +21,7 @@ from gemini_web_core.infrastructure.account_identity import current_account_key
 from .artifacts import (artifact_from_local_path, artifact_id, classify_artifact_state, detect_av_mime_type,
                         detect_image_mime_type, probe_playable_av_tracks, response_image_items, reusable_artifact_uri)
 
+from .media_reply_evidence import MediaAssetEvidence, MediaReplyUnverified, media_identity
 from .task_result_storage import sync_task_directory
 
 logger = logging.getLogger(__name__)
@@ -31,89 +32,6 @@ if TYPE_CHECKING:
 
 class _ImageVerificationError(ValueError):
     pass
-
-
-async def _fallback_save_media_on_403(
-    *,
-    media: object,
-    media_type: str,
-    destination: Path,
-    save_name: str,
-    error: Exception,
-) -> Optional[str]:
-    """Retry media download with in-memory cookies or Chrome's CookieJar on HTTP errors."""
-    if media_type not in {"image", "video"} or not any(tok in str(error) for tok in ("403", "401", "400")):
-        return None
-    url = getattr(media, "url", None)
-    if not isinstance(url, str) or not url.startswith("https://"):
-        return None
-    from urllib.parse import urlsplit
-    host = (urlsplit(url).hostname or "").lower()
-    if not (host == "googleusercontent.com" or host.endswith(".googleusercontent.com")
-            or host == "google.com" or host.endswith(".google.com")):
-        return None
-    try:
-        from curl_cffi.requests import AsyncSession
-        from gemini_web_core.client_manager import browser_cookie_auto_load_enabled, get_configured_proxy, get_extra_cookies
-        from gemini_web_core.cookie_manager import CookieManager, _bounded_macos_keychain_reader, gemini_cookie_jar
-    except Exception:
-        return None
-    target_path = destination / save_name
-    proxy = get_configured_proxy()
-    candidate_urls = [url if "=" in url.rsplit("/", 1)[-1] else f"{url}=s0", url] if media_type == "image" else [url]
-    headers = {"Referer": "https://gemini.google.com/"}
-
-    extra = get_extra_cookies()
-    if extra:
-        for session_cookies in (dict(extra), gemini_cookie_jar(dict(extra))):
-            try:
-                async with AsyncSession(
-                    impersonate="chrome", cookies=session_cookies, proxy=proxy, timeout=120,
-                ) as session:
-                    for candidate_url in candidate_urls:
-                        try:
-                            resp = await session.get(candidate_url, headers=headers)
-                            if resp.status_code == 200 and resp.content and not resp.content[:32].lstrip().startswith(b"<"):
-                                target_path.write_bytes(resp.content)
-                                logger.info("artifact session-cookie fallback download succeeded path=%s bytes=%s", target_path, len(resp.content))
-                                return str(target_path)
-                        except Exception:
-                            continue
-            except Exception:
-                continue
-
-    if not browser_cookie_auto_load_enabled():
-        return None
-    try:
-        import browser_cookie3
-    except Exception:
-        return None
-    profile = os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE", "").strip() or "Default"
-    base_dir = CookieManager._chrome_base_path() if hasattr(CookieManager, "_chrome_base_path") else None
-    if base_dir is None:
-        return None
-    cookie_file = next(
-        (cand for cand in (base_dir / profile / "Cookies", base_dir / profile / "Network" / "Cookies") if cand.exists()),
-        None,
-    )
-    if cookie_file is None:
-        return None
-    try:
-        with _bounded_macos_keychain_reader(browser_cookie3, 10.0):
-            jar = browser_cookie3.chrome(cookie_file=str(cookie_file))
-    except Exception:
-        return None
-    async with AsyncSession(impersonate="chrome", cookies=jar, proxy=proxy, timeout=120) as session:
-        for candidate_url in candidate_urls:
-            try:
-                resp = await session.get(candidate_url, headers=headers)
-                if resp.status_code == 200 and resp.content and not resp.content[:32].lstrip().startswith(b"<"):
-                    target_path.write_bytes(resp.content)
-                    logger.info("artifact fallback download succeeded path=%s bytes=%s", target_path, len(resp.content))
-                    return str(target_path)
-            except Exception:
-                continue
-    return None
 
 
 class ImageDecoderUnavailable(_ImageVerificationError):
@@ -129,41 +47,53 @@ def require_image_decoder() -> ModuleType:
     return cast(ModuleType, Image)
 
 
-def _decode_generated_image(path: str) -> tuple[int, int]:
+def _require_gif_trailer(path: str) -> None:
+    # Pillow can report all available frames even after the GIF terminator
+    # or a trailing data block has been truncated. The container must end
+    # with its defined trailer before any decoded frame counts as complete.
+    with Path(path).open("rb") as stream:
+        stream.seek(-1, os.SEEK_END)
+        if stream.read(1) != b";":
+            raise ValueError("GIF trailer missing")
+
+
+def _decode_image_frames(path: str, *, require_animation: bool = False) -> tuple[int, int]:
     mime = detect_image_mime_type(path)
     if mime is None:
         raise _ImageVerificationError("image_signature_unrecognized")
     decoder = require_image_decoder()
     try:
+        if mime == "image/gif":
+            _require_gif_trailer(path)
         with decoder.open(path) as image:
             if decoder.MIME.get(image.format) != mime:
                 raise _ImageVerificationError("image_signature_mismatch")
             image.verify()
-        # verify() validates the container without decoding its pixels.
+        # verify() may not decode even the first frame. Independently load
+        # every frame, including generated/preview GIFs and animated WebP.
         with decoder.open(path) as image:
-            image.load()
-            return int(image.width), int(image.height)
-    except _ImageVerificationError:
-        raise
-    except (OSError, ValueError, SyntaxError, decoder.DecompressionBombError):
-        raise _ImageVerificationError("image_decode_failed") from None
-
-
-def _decode_animated_video_gif(path: str) -> tuple[int, int]:
-    """A video-mode GIF is primary media only if its animation is decodable."""
-    decoder = require_image_decoder()
-    try:
-        with decoder.open(path) as image:
-            if image.format != "GIF" or getattr(image, "n_frames", 1) < 2:
+            frames = getattr(image, "n_frames", 1)
+            if type(frames) is not int or frames < 1:
+                raise ValueError("invalid image frame count")
+            if require_animation and (image.format != "GIF" or frames < 2):
                 raise _ImageVerificationError("video_gif_not_animated")
-            for frame in range(image.n_frames):
+            for frame in range(frames):
                 image.seek(frame)
                 image.load()
             return int(image.width), int(image.height)
     except _ImageVerificationError:
         raise
-    except (OSError, ValueError, SyntaxError, decoder.DecompressionBombError):
-        raise _ImageVerificationError("video_gif_decode_failed") from None
+    except (OSError, ValueError, SyntaxError, EOFError, IndexError, decoder.DecompressionBombError):
+        raise _ImageVerificationError("video_gif_decode_failed" if require_animation else "image_decode_failed") from None
+
+
+def _decode_generated_image(path: str) -> tuple[int, int]:
+    return _decode_image_frames(path)
+
+
+def _decode_animated_video_gif(path: str) -> tuple[int, int]:
+    """A video-mode GIF is primary media only if its animation is decodable."""
+    return _decode_image_frames(path, require_animation=True)
 
 
 def _mark_image_decoded(artifact: Artifact) -> Artifact:
@@ -232,22 +162,23 @@ def _verify_local_media_artifact(path: Path, item: dict, record: OperationRecord
     before = _media_file_snapshot(path, expected_size=item["size_bytes"])
     if (before.size, before.digest) != (item["size_bytes"], item["sha256"]):
         raise ValueError("saved artifact changed")
-    generated_image = record.media_type == "image" and kind == ArtifactKind.IMAGE
+    is_image = kind == ArtifactKind.IMAGE
     artifact = artifact_from_local_path(
         kind, str(path), source_chat_id=record.upstream_chat_id,
         requested_backend=record.requested_model, request_model=record.request_model,
         effective_backend=record.effective_backend,
         observed_backend=None,
         duration_probe=_probe_duration if include_duration else None,
-        dimensions_probe=_decode_generated_image if generated_image else None,
+        dimensions_probe=_decode_generated_image if is_image else None,
     )
     if (artifact.state != ArtifactState.LOCAL or artifact.local_path != str(path)
             or artifact.size_bytes != before.size or _media_file_snapshot(path) != before):
         raise ValueError("saved artifact did not verify")
-    if generated_image:
+    if is_image:
         artifact = _mark_image_decoded(artifact)
     mime = item.get("mime_type")
-    if isinstance(mime, str) and mime.split("/", 1)[0] not in {kind.value, "application"}:
+    if (isinstance(mime, str) and (mime.split("/", 1)[0] not in {kind.value, "application"}
+            or is_image and artifact.mime_type != mime)):
         raise ValueError("saved media MIME and kind disagree")
     # The original format verifier, rather than the filename suffix, proved
     # the MIME type stored in the ledger. In particular an audio-only MP4
@@ -653,11 +584,22 @@ async def _collect_generated_media(
     if not media_items:
         return _MediaSaveOutcome()
 
-    saved_artifacts: list[Artifact] = []
+    saved_artifacts: list[tuple[Artifact, MediaAssetEvidence]] = []
     failures: list[str] = []
-    for index, media in enumerate(media_items, 1):
+    try:
+        identity = media_identity(response)
+    except MediaReplyUnverified:
+        return _MediaSaveOutcome(failures=("media_reply_unverified",))
+    observed_items: list[tuple[int, MediaAssetEvidence]] = []
+    item_count = len(media_items)
+    for index, media in enumerate(tuple(media_items), 1):
+        try:
+            observed_items.append((index, MediaAssetEvidence.observe(media, identity)))
+        except MediaReplyUnverified:
+            failures.append(f"item_{index}:media_evidence_unverified")
+    for index, evidence in observed_items:
         base_name = filename or _safe_media_filename(prompt, media_type)
-        if len(media_items) > 1:
+        if item_count > 1:
             name_path = Path(base_name)
             base_name = (
                 f"{name_path.stem}_{index}{name_path.suffix}"
@@ -670,9 +612,9 @@ async def _collect_generated_media(
             # same supplied filename. A filename with a suffix makes them
             # overwrite each other, so download each stream separately.
             stem = Path(base_name).stem if Path(base_name).suffix else base_name
-            if getattr(media, "mp3_url", None):
+            if evidence.value("mp3_url"):
                 requests.append(("audio", f"{stem}.mp3"))
-            if getattr(media, "url", None):
+            if evidence.value("url"):
                 requests.append(("video", f"{stem}.mp4"))
         else:
             # The SDK writes the supplied destination unconditionally; a
@@ -687,6 +629,11 @@ async def _collect_generated_media(
                 failures.append("media_owner_changed")
                 break
             try:
+                saver = evidence.materialize(identity)
+            except MediaReplyUnverified:
+                failures.append(f"item_{index}:media_evidence_unverified")
+                continue
+            try:
                 destination = Path(tempfile.mkdtemp(prefix="stream-", dir=staging_root))
                 stage_identity = _directory_identity(destination)
                 save_name = _reserve_music_filename(
@@ -698,54 +645,57 @@ async def _collect_generated_media(
             if expected_kind is not None:
                 save_kwargs["download_type"] = expected_kind
             try:
-                raw_saved = await media.save(**save_kwargs)
+                # Use the observed SDK/native saver only. In particular,
+                # HTTP authentication failures must not start a new cookie
+                # lookup, browser session or independent direct HTTP request.
+                raw_saved = await saver.save(**save_kwargs)
+                evidence.check_saved(saver)
             except Exception as error:
-                fallback_saved = None
-                if can_publish():
-                    fallback_saved = await _fallback_save_media_on_403(
-                        media=media, media_type=media_type, destination=destination, save_name=save_name, error=error)
-                if fallback_saved is not None:
-                    raw_saved = fallback_saved
-                else:
-                    logger.error(
-                        "artifact save failed media_type=%s index=%s error_type=%s",
-                        media_type, index, type(error).__name__)
-                    failures.append(f"{type(error).__name__}:save")
-                    continue
+                logger.error(
+                    "artifact save failed media_type=%s index=%s error_type=%s",
+                    media_type, index, type(error).__name__)
+                failures.append(f"{type(error).__name__}:save")
+                continue
             if not can_publish():
                 failures.append("media_owner_changed")
                 break
-            saved = _normalize_saved_paths(raw_saved, media_type)
+            stream = expected_kind or media_type
+            saved = _normalize_saved_paths(raw_saved, stream, allow_other_streams=media_type == "music")
             if saved is None:
                 failures.append(f"item_{index}:unsupported_save_result")
                 continue
             if _directory_identity(destination) != stage_identity:
                 failures.append(f"item_{index}:destination_changed")
                 continue
-            used_paths: set[Path] = set()
-            if expected_kind is not None:
-                # Preserve thumbnails, but never count them as the main stream.
-                thumbnails = {key: value for key, value in saved.items() if "thumb" in key.lower()}
-                saved = {expected_kind: saved.get(expected_kind), **thumbnails}
-            elif media_type == "video" and "video" not in saved:
-                failures.append("video:no_saved_path")
-            for kind, path in sorted(saved.items()):
+            # Resolve every role before processing any of the files. An
+            # aliased primary/preview receipt cannot prove either role.
+            paths: dict[str, Path] = {}
+            aliased = False
+            for kind, path in saved.items():
                 if not path:
-                    if "thumb" in kind.lower():
-                        continue
-                    failures.append(f"{kind}:no_saved_path")
+                    if kind == stream:
+                        failures.append(f"{kind}:no_saved_path")
                     continue
                 try:
                     stage_path = _staged_media_path(destination, path)
-                    if stage_path in used_paths:
-                        raise ValueError("duplicate saved media path")
-                    used_paths.add(stage_path)
+                except (OSError, ValueError):
+                    failures.append(f"{kind}:unowned_saved_path")
+                    continue
+                if stage_path in paths.values():
+                    failures.append(f"{kind}:duplicate_saved_path")
+                    aliased = True
+                paths[kind] = stage_path
+            if aliased:
+                continue
+            for kind, stage_path in sorted(paths.items()):
+                try:
                     original_bytes = _media_file_snapshot(stage_path)
                     path = str(stage_path)
                 except (OSError, ValueError):
                     failures.append(f"{kind}:unowned_saved_path")
                     continue
-                artifact_kind = _saved_artifact_kind(media_type, kind)
+                is_thumbnail = kind != stream
+                artifact_kind = ArtifactKind.IMAGE if is_thumbnail else ArtifactKind(stream)
                 animated_video = False
                 if media_type == "video" and artifact_kind == ArtifactKind.VIDEO:
                     detected_image_mime = detect_image_mime_type(path)
@@ -817,20 +767,15 @@ async def _collect_generated_media(
                         continue
                 if artifact_kind == ArtifactKind.IMAGE:
                     path = _normalize_saved_image_extension(path)
-                if "thumbnail" in kind.lower() or "thumb" in kind.lower() or (
-                    media_type == "video" and artifact_kind == ArtifactKind.IMAGE
-                ):
-                    uri = getattr(media, "mp3_thumbnail", None) if "audio" in kind.lower() else getattr(media, "thumbnail", None)
-                else:
-                    uri = (getattr(media, "mp3_url", None) if expected_kind == "audio" else
-                           getattr(media, "url", None)) if expected_kind is not None else _saved_artifact_uri(media, artifact_kind)
-                uri = reusable_artifact_uri(uri)
-                generated_image = media_type == "image" and artifact_kind == ArtifactKind.IMAGE
+                locator = ("mp3_thumbnail" if stream == "audio" else "thumbnail") if is_thumbnail else (
+                    "mp3_url" if stream == "audio" else "url")
+                uri = reusable_artifact_uri(evidence.value(locator))
+                is_image = artifact_kind == ArtifactKind.IMAGE
                 try:
                     artifact = artifact_from_local_path(
                         artifact_kind,
                         path,
-                        title=getattr(media, "title", None),
+                        title=evidence.value("title"),
                         uri=uri,
                         source_chat_id=source_chat_id,
                         requested_backend=requested_model,
@@ -838,13 +783,21 @@ async def _collect_generated_media(
                         effective_backend=effective_backend,
                         observed_backend=observed_backend,
                         duration_probe=duration_probe,
-                        dimensions_probe=(_decode_generated_image if generated_image else
-                                          _decode_animated_video_gif if animated_video else None),
+                        dimensions_probe=(_decode_animated_video_gif if animated_video else
+                                          _decode_generated_image if is_image else None),
                     )
+                except ImageDecoderUnavailable as error:
+                    if is_thumbnail:
+                        # The image decoder is optional for AV-only installs.
+                        # An absent optional preview is not a failed primary.
+                        logger.warning("Optional media preview was not decoded")
+                    else:
+                        failures.append(f"{kind}:{error}")
+                    continue
                 except _ImageVerificationError as error:
                     failures.append(f"{kind}:{error}")
                     continue
-                if generated_image and artifact.state == ArtifactState.LOCAL:
+                if is_image and artifact.state == ArtifactState.LOCAL:
                     artifact = _mark_image_decoded(artifact)
                 if animated_video and artifact.state == ArtifactState.LOCAL:
                     artifact = replace(artifact, verification=replace(artifact.verification,
@@ -865,18 +818,26 @@ async def _collect_generated_media(
                     final_bytes = _media_file_snapshot(Path(path))
                     if ((final_bytes.size, final_bytes.digest, final_bytes.identity[:2])
                             != (original_bytes.size, original_bytes.digest, original_bytes.identity[:2])
-                            or artifact.size_bytes != final_bytes.size):
+                            or artifact.size_bytes != final_bytes.size
+                            or _directory_identity(destination) != stage_identity
+                            or Path(path).resolve() != Path(path)):
                         raise ValueError("media changed during verification")
                 except (OSError, ValueError):
                     failures.append(f"{kind}:verification")
                     continue
-                saved_artifacts.append(replace(artifact, verification=replace(
+                saved_artifacts.append((replace(artifact, verification=replace(
                     artifact.verification, methods=(*artifact.verification.methods, "sha256_checked"),
-                    details={**artifact.verification.details, "sha256": final_bytes.digest})))
-            if not saved:
-                failures.append(f"item_{index}:no_saved_path")
+                    details={**artifact.verification.details, "sha256": final_bytes.digest})), evidence))
+    accepted = []
+    for artifact, evidence in saved_artifacts:
+        try:
+            evidence.check_transport(evidence.item)
+        except MediaReplyUnverified:
+            failures.append("media_download_transport_changed")
+            continue
+        accepted.append(artifact)
     return _MediaSaveOutcome(
-        artifacts=tuple(saved_artifacts),
+        artifacts=tuple(accepted),
         failures=tuple(failures),
     )
 
@@ -899,20 +860,50 @@ def _response_media_items(response, media_type: str) -> list:
     return list(getattr(response, "media", None) or [])
 
 
-def _normalize_saved_paths(saved, media_type: str) -> dict[str, str | None] | None:
+_PRIMARY_ROLES = {
+    "image": "image", "png": "image", "jpg": "image", "jpeg": "image", "webp": "image", "gif": "image",
+    "video": "video", "mp4": "video", "webm": "video",
+    "audio": "audio", "mp3": "audio", "music": "audio", "wav": "audio", "m4a": "audio",
+}
+_THUMB_ROLES = {
+    "video_thumbnail": "video_thumbnail", "video_thumb": "video_thumbnail",
+    "audio_thumbnail": "audio_thumbnail", "audio_thumb": "audio_thumbnail",
+}
+
+
+def _normalize_saved_paths(saved, media_type: str, *,
+                           allow_other_streams: bool = False) -> dict[str, str | None] | None:
+    # Image.save returns a path; Video/GeneratedMedia.save return exact role
+    # mappings. Preserve known legacy aliases, never interpret an arbitrary
+    # key as a primary stream or a second alias as independent evidence.
+    stream = "audio" if media_type == "music" else media_type
+    if stream not in {"image", "video", "audio"}:
+        return None
     if isinstance(saved, (str, Path)):
-        return {media_type: str(saved)}
-    if isinstance(saved, Mapping):
-        normalized: dict[str, str | None] = {}
-        for kind, path in saved.items():
-            if path is None:
-                normalized[str(kind)] = None
-            elif isinstance(path, (str, Path)):
-                normalized[str(kind)] = str(path)
-            else:
-                return None
-        return normalized
-    return None
+        return {stream: str(saved)}
+    if not isinstance(saved, Mapping):
+        return None
+    normalized: dict[str, str | None] = {}
+    seen: set[str] = set()
+    for key, path in saved.items():
+        if not isinstance(key, str) or path is not None and not isinstance(path, (str, Path)):
+            return None
+        label = key.lower()
+        role = _PRIMARY_ROLES.get(label) or _THUMB_ROLES.get(label)
+        if label in {"thumb", "thumbnail"} and stream != "image":
+            role = stream + "_thumbnail"
+        if role is None or role in seen:
+            return None
+        seen.add(role)
+        if role == stream or stream != "image" and role == stream + "_thumbnail":
+            normalized[role] = str(path) if path is not None else None
+        elif not (allow_other_streams and stream in {"video", "audio"}
+                  and role in {"video", "audio", "video_thumbnail", "audio_thumbnail"}):
+            return None
+        # Some old music adapters return both streams despite a single-stream
+        # request. Only that requested stream and its preview can be credited.
+    normalized.setdefault(stream, None)
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -924,19 +915,12 @@ class _MediaSaveOutcome:
 
 def _saved_artifact_kind(media_type: str, saved_kind: str) -> ArtifactKind:
     normalized = saved_kind.lower()
-    if "thumbnail" in normalized or "thumb" in normalized:
+    if normalized in _THUMB_ROLES or normalized in {"thumbnail", "thumb"}:
         return ArtifactKind.IMAGE
-    if normalized in {"video", "mp4", "webm"}:
-        return ArtifactKind.VIDEO
-    if normalized in {"audio", "mp3", "music", "wav", "m4a"}:
-        return ArtifactKind.AUDIO
-    if normalized in {"image", "png", "jpg", "jpeg", "webp", "gif"}:
-        return ArtifactKind.IMAGE
-    if media_type == "music":
-        return ArtifactKind.AUDIO
-    if media_type == "image":
-        return ArtifactKind.IMAGE
-    return ArtifactKind.VIDEO
+    role = _PRIMARY_ROLES.get(normalized)
+    if role is None:
+        raise ValueError("unsupported media save role")
+    return ArtifactKind(role)
 
 
 def _saved_artifact_uri(media, kind: ArtifactKind) -> str | None:

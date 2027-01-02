@@ -7,8 +7,8 @@ and independently snapshots the values used by generation and history recovery.
 from __future__ import annotations
 
 from copy import copy
-from dataclasses import dataclass, replace
-import os
+from dataclasses import dataclass, field as dc_field, replace
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +26,7 @@ _ROUTING_FIELDS = ("cid", "rid", "rcid")
 _RESPONSE_FIELDS = ("_mcp_model_selection", "_mcp_native_media", "native_media_submitted",
                     "native_model_selector_verified", "native_error_code", "native_error_message",
                     "observed_backend", "backend", "generator", "queued", "operation_state", "status", "state")
+_DIRECT_URL_FIELDS = ("image_url", "video_url", "audio_url")
 
 
 class MediaReplyUnverified(RuntimeError):
@@ -36,28 +37,39 @@ class MediaReplyUnverified(RuntimeError):
 
 @dataclass(frozen=True)
 class MediaAccount:
-    client: Any
+    client: Any = dc_field(repr=False)
     owner: str | None
-    psid: str | None
+    session_owner: str | None = dc_field(repr=False)
+
+    @staticmethod
+    def _session_owner(client: Any) -> str | None:
+        # Observe only an already attached in-memory SDK session. This is
+        # account evidence, never a source of credentials for a new download.
+        jar = getattr(client, "cookies", None)
+        if jar is None:
+            return None  # Compatibility adapter with no exposed SDK jar.
+        value = jar.get("__Secure-1PSID")
+        if not isinstance(value, str) or not value:
+            raise MediaReplyUnverified("The initialized media client has no account evidence.")
+        return hashlib.sha256(value.encode()).hexdigest()
 
     @classmethod
     def observe(cls, client: Any) -> MediaAccount:
         owner = current_account_key()
         try:
-            jar = getattr(client, "cookies", None)
-            raw = jar.get("__Secure-1PSID") if jar is not None else None
-            psid = raw if isinstance(raw, str) and raw else None
+            session_owner = cls._session_owner(client)
         except Exception:
             raise MediaReplyUnverified("The initialized media client could not be verified.") from None
-        account = cls(client, owner, psid)
+        account = cls(client, owner, session_owner)
         account.check()
         return account
 
     def matches(self) -> bool:
         try:
-            return current_account_key() == self.owner and (self.psid is None or
-                os.environ.get("GEMINI_PSID") == self.psid
-                and self.client.cookies.get("__Secure-1PSID") == self.psid)
+            session_owner = self._session_owner(self.client)
+            return (current_account_key() == self.owner
+                    and (self.session_owner is None or session_owner == self.session_owner)
+                    and (session_owner is None or session_owner == self.owner))
         except Exception:
             return False
 
@@ -164,7 +176,7 @@ class _LegacyAsset:
 
     def __init__(self, item: Any, values: tuple[Any, ...]):
         self._item, self._values = item, values
-        self._mcp_asset_type = type(item).__name__
+        self._mcp_asset_type = getattr(item, "_mcp_asset_type", type(item).__name__)
 
     def __getattr__(self, name: str) -> Any:
         if name in _ASSET_FIELDS:
@@ -184,11 +196,12 @@ class _LegacyAsset:
 
 @dataclass(frozen=True)
 class MediaAssetEvidence:
-    item: Any
+    item: Any = dc_field(repr=False)
     asset_ids: tuple[str | None, ...]
-    values: tuple[Any, ...]
-    key: tuple[Any, ...]
+    values: tuple[Any, ...] = dc_field(repr=False)
+    key: tuple[Any, ...] = dc_field(repr=False)
     sdk_snapshot: bool
+    transport_accounts: tuple[MediaAccount | None, ...] = dc_field(repr=False, compare=False)
 
     @classmethod
     def observe(cls, item: Any, identity: ReplyIdentity) -> MediaAssetEvidence:
@@ -202,7 +215,31 @@ class MediaAssetEvidence:
         # Real SDK model fields are shallow-copied; the originating client
         # and its save implementation remain the actual transport.
         snapshot = item.model_copy() if sdk else item
-        return cls(snapshot, ids, values, tuple(key), sdk)
+        transports = tuple(MediaAccount.observe(ref) if ref is not None else None
+                           for ref in (field(item, "client"), field(item, "client_ref"))) if sdk else ()
+        return cls(snapshot, ids, values, tuple(key), sdk, transports)
+
+    def value(self, name: str) -> Any:
+        return self.values[_ASSET_FIELDS.index(name)]
+
+    def check_transport(self, item: Any) -> None:
+        if not self.sdk_snapshot:
+            return
+        for bound, actual in zip(self.transport_accounts, (field(item, "client"), field(item, "client_ref"))):
+            if (bound is None and actual is not None
+                    or bound is not None and (actual is not bound.client or not bound.matches())):
+                raise MediaReplyUnverified("The observed media download transport changed.")
+
+    def check_saved(self, item: Any) -> None:
+        # GeneratedImage (including core's animated-image subtype) may resolve
+        # a new full-size URL inside its own saver. That temporary value is not
+        # a new public observation. No other captured evidence may change.
+        self.check_transport(item)
+        values = _asset_values(item)
+        if self.sdk_snapshot and isinstance(item, Image):
+            values = (self.values[0], *values[1:])
+        if values != self.values:
+            raise MediaReplyUnverified("The observed media asset changed while saving.")
 
     def materialize(self, identity: ReplyIdentity) -> Any:
         if not _matches(self.asset_ids, identity):
@@ -210,6 +247,7 @@ class MediaAssetEvidence:
         if _asset_values(self.item) != self.values:
             raise MediaReplyUnverified("The observed media asset changed.")
         if self.sdk_snapshot:
+            self.check_transport(self.item)
             return self.item.model_copy()
         if not callable(field(self.item, "save")):
             return copy(self.item)
@@ -238,6 +276,7 @@ class MediaFrame:
     media: tuple[MediaAssetEvidence, ...]
     selected: bool
     flags: dict[str, Any]
+    legacy_candidate_id: str | None = None
 
     @classmethod
     def observe(cls, response: Any, *, wanted_rcid: str | None = None) -> MediaFrame:
@@ -262,9 +301,16 @@ class MediaFrame:
             if media is None:
                 media = field(response, "media")
         flags = {name: field(response, name) for name in _RESPONSE_FIELDS if field(response, name) is not None}
-        flags["_mcp_media_owner"] = current_account_key()
+        if candidate is None:
+            flags.update({name: value for name in _DIRECT_URL_FIELDS
+                          if isinstance(value := field(response, name), str)})
+        flags["_mcp_media_owner"] = field(response, "_mcp_media_owner", current_account_key())
+        # Preserve the already accepted display-only compatibility candidate
+        # for another presentation snapshot. This is not a canonical RCID and
+        # must never grant exact-turn or generated-asset authority.
+        legacy_id = field(candidate, "rcid") if candidate is not None and identity.rcid is None else None
         return cls(identity, len(raw_metadata), text, _assets(images, identity), _assets(videos, identity),
-                   _assets(media, identity), candidate is not None, flags)
+                   _assets(media, identity), candidate is not None, flags, legacy_id)
 
     def merge_assets(self, earlier: MediaFrame) -> MediaFrame:
         if self.identity.exact is None or self.identity != earlier.identity:
@@ -279,7 +325,8 @@ class MediaFrame:
         images = [asset.materialize(identity) for asset in self.images]
         videos = [asset.materialize(identity) for asset in self.videos]
         media = [asset.materialize(identity) for asset in self.media]
-        candidate = SimpleNamespace(rcid=identity.rcid or "", text=self.text, generated_images=images,
+        candidate = SimpleNamespace(rcid=identity.rcid or self.legacy_candidate_id or "", text=self.text,
+                                    generated_images=images,
                                     generated_videos=videos, generated_media=media)
         return SimpleNamespace(metadata=metadata, cid=identity.cid or "", rid=identity.rid or "", rcid=identity.rcid or "",
                                text=self.text, images=images, videos=videos, media=media,

@@ -38,7 +38,9 @@ def prepared(monkeypatch):
     record = SimpleNamespace(account_key=current_account_key(), operation_id="op_capacity", operation="video",
                              media_type="video", output_dir=None, filename="fixture", requested_model=None,
                              request_model="gemini-4-hydrogen", effective_backend="Gemini Web video mode",
-                             retain_chat=False, delete_after_seconds=None)
+                             retain_chat=False, delete_after_seconds=None,
+                             upstream_chat_id="c_capacity", upstream_response_id="r_capacity",
+                             upstream_candidate_id="rc_capacity")
     text = media_jobs._VIDEO_CAPACITY_REJECTION
     response = SimpleNamespace(metadata=["c_capacity", "r_capacity"], rcid="rc_capacity", text=text,
                                images=[], videos=[], media=[])

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import io
 import logging
 from contextlib import nullcontext
 from pathlib import Path
@@ -451,7 +452,10 @@ def test_primary_and_compact_music_share_verified_local_saving(monkeypatch, tmp_
 
 
 def test_thumbnail_only_video_fails_on_both_surfaces(monkeypatch, tmp_path):
-    jpeg = b"\xff\xd8\xff\xe0" + b"jpeg preview"
+    from PIL import Image
+    preview = io.BytesIO()
+    Image.new("RGB", (2, 1), "red").save(preview, format="JPEG")
+    jpeg = preview.getvalue()
 
     class Video:
         url = "https://example.test/video.mp4"
@@ -497,7 +501,10 @@ def test_thumbnail_only_video_fails_on_both_surfaces(monkeypatch, tmp_path):
 
 def test_video_and_thumbnail_stay_distinct_on_both_surfaces(monkeypatch, tmp_path):
     mp4 = b"\x00\x00\x00\x18ftypisom" + b"\0" * 12
-    jpeg = b"\xff\xd8\xff\xe0" + b"jpeg preview"
+    from PIL import Image
+    preview = io.BytesIO()
+    Image.new("RGB", (2, 1), "red").save(preview, format="JPEG")
+    jpeg = preview.getvalue()
 
     class Video:
         url = "https://example.test/video.mp4"

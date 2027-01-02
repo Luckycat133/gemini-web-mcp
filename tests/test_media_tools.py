@@ -9,6 +9,7 @@
 
 import asyncio
 import base64
+import io
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -1030,6 +1031,10 @@ def test_music_downloads_streams_separately_without_overwrite_and_ignores_thumbn
     (tmp_path / "instrumental.mp3").write_bytes(b"existing audio")
     (tmp_path / "instrumental.mp4").write_bytes(b"existing video")
     calls = []
+    from PIL import Image
+    preview = io.BytesIO()
+    Image.new("RGB", (2, 1), "blue").save(preview, format="JPEG")
+    preview_bytes = preview.getvalue()
 
     class Media:
         mp3_url = "https://example.test/audio"
@@ -1044,7 +1049,7 @@ def test_music_downloads_streams_separately_without_overwrite_and_ignores_thumbn
             )
             output.write_bytes(data)
             thumbnail = Path(str(output) + "_thumb")
-            thumbnail.write_bytes(b"\xff\xd8\xff\xe0" + b"thumbnail")
+            thumbnail.write_bytes(preview_bytes)
             return {download_type: str(output), f"{download_type}_thumbnail": str(thumbnail)}
 
     monkeypatch.setattr(media_tools, "probe_playable_av_tracks",
@@ -1422,7 +1427,10 @@ def test_suffix_rename_rolls_back_link_if_original_cannot_be_removed(tmp_path, m
 
 def test_invalid_video_removes_main_but_preserves_verified_preview(tmp_path):
     from src.services.media_storage import _save_generated_media
-    preview = b'\xff\xd8\xff\xe0' + b'preview'
+    from PIL import Image
+    source = io.BytesIO()
+    Image.new("RGB", (2, 1), "blue").save(source, format="JPEG")
+    preview = source.getvalue()
     class Video:
         thumbnail = 'https://example.test/thumb'
         async def save(self, *, path, filename, verbose):

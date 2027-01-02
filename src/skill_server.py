@@ -82,6 +82,7 @@ from .services.media_generation import (
 )
 from .services.native_media_generation import native_media_enabled
 from .services.native_media_inline import submit_and_wait_native_media
+from .services.media_reply_evidence import MediaFrame
 from .services.media_storage import (
     _MediaSaveOutcome, _save_generated_media, _valid_media_filename, reconcile_remote_media_types,
     classify_generated_media,
@@ -1220,6 +1221,9 @@ async def create(
                                use_result_data=True)
 
         client = get_gemini_client()
+        if not native_media_enabled(client, media_type):
+            await initialize_client()
+            client = get_gemini_client()
         if native_media_enabled(client, media_type):
             waited = await submit_and_wait_native_media(request, operation="create")
             inline_data = waited.data
@@ -1228,7 +1232,6 @@ async def create(
             text = summary if waited.ok else f"{domain_failure_text(waited)}\n{summary}".rstrip()
             content = domain_text(waited, text, use_result_data=True)
             return append_artifact_block(content, getattr(inline_data, "artifacts", ()))
-        await initialize_client()
         await cleanup_due_remote_chats(client)
 
         model = _normalize_model(model)
@@ -1257,7 +1260,8 @@ async def create(
         if resolution is not None:
             media_kwargs["resolution"] = resolution
         response = await generate_media_response(client, **media_kwargs)
-        progress.check_account()
+        progress.check_response(response)
+        presentation = MediaFrame.observe(response).response()
         input_artifacts = _skill_input_artifacts(
             safe_image_path,
             requested_model,
@@ -1267,22 +1271,26 @@ async def create(
             source_chat_id=response_chat_id(response),
         )
         recovered_media = []
-        if media_type == "music" and not getattr(response, "media", None):
-            cid, rid, rcid = music_response_identity(response)
+        if media_type == "music" and not getattr(presentation, "media", None):
+            cid, rid, rcid = music_response_identity(presentation)
             if rid:
                 try:
                     recovered_media = await fetch_music_media_from_chat(client, cid, rid=rid, rcid=rcid)
                 except Exception:
                     logger.warning("Music read-back failed")
+        if recovered_media:
+            recovered_media = MediaFrame.observe(SimpleNamespace(
+                metadata=presentation.metadata, rcid=presentation.rcid, media=recovered_media)).response().media
         saved_media = await _save_generated_media(
-            response, media_type=media_type, output_dir=output_dir, filename=filename, prompt=prompt,
+            presentation, media_type=media_type, output_dir=output_dir, filename=filename, prompt=prompt,
             media_items=recovered_media or None, requested_model=requested_model, request_model=request_model,
             effective_backend=effective_backend, observed_backend=observed_backend_from_response(response),
-            source_chat_id=response_chat_id(response),
+            source_chat_id=response_chat_id(presentation),
+            can_publish=lambda: progress.account_matches() and progress.response_matches(response),
         )
-        progress.check_account()
+        progress.check_response(response)
         data, result = _skill_media_result(
-            response,
+            presentation,
             input_artifacts,
             requested_model=requested_model,
             request_model=request_model,
@@ -1292,7 +1300,7 @@ async def create(
             saved_media=saved_media,
         )
         content = _format_response(
-            response,
+            presentation,
             media_type,
             backend_label=effective_backend,
             backend_note=media_request["note"],
@@ -1343,9 +1351,10 @@ async def create(
     finally:
         if response is not None and not cleanup_finalized and progress.account_matches():
             try:
-                deferred = is_response_queued(response) and not retain_chat
+                retained = progress.interrupted_response(response)
+                deferred = is_response_queued(retained) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=True,
+                    retained, retain_chat=True,
                     delete_after_seconds=delete_after_seconds,
                     source=f"skill_create:{media_type}:interrupted" + (":deferred" if deferred else ""),
                 )
@@ -1424,8 +1433,8 @@ async def edit(
             return domain_text(submission, "Media edit submitted." if submission.ok else "Media edit submission failed.",
                                use_result_data=True)
 
-        client = get_gemini_client()
         await initialize_client()
+        client = get_gemini_client()
         await cleanup_due_remote_chats(client)
 
         model = _normalize_model(model)
@@ -1454,7 +1463,8 @@ async def edit(
         if output_format is not None:
             edit_media_kwargs["output_format"] = output_format
         response = await generate_media_response(client, **edit_media_kwargs)
-        progress.check_account()
+        progress.check_response(response)
+        presentation = MediaFrame.observe(response).response()
         input_artifacts = _skill_input_artifacts(
             safe_image_path or image_path,
             requested_model,
@@ -1464,13 +1474,14 @@ async def edit(
             source_chat_id=response_chat_id(response),
         )
         saved_media = await _save_generated_media(
-            response, media_type="image", output_dir=output_dir, filename=filename, prompt=prompt,
+            presentation, media_type="image", output_dir=output_dir, filename=filename, prompt=prompt,
             requested_model=requested_model, request_model=request_model, effective_backend=effective_backend,
-            observed_backend=observed_backend_from_response(response), source_chat_id=response_chat_id(response),
+            observed_backend=observed_backend_from_response(presentation), source_chat_id=response_chat_id(presentation),
+            can_publish=lambda: progress.account_matches() and progress.response_matches(response),
         )
-        progress.check_account()
+        progress.check_response(response)
         data, result = _skill_media_result(
-            response,
+            presentation,
             input_artifacts,
             requested_model=requested_model,
             request_model=request_model,
@@ -1479,7 +1490,7 @@ async def edit(
             saved_media=saved_media,
         )
         content = _format_response(
-            response,
+            presentation,
             "image",
             backend_label=effective_backend,
             backend_note=media_request["note"],
@@ -1524,9 +1535,10 @@ async def edit(
     finally:
         if response is not None and not cleanup_finalized and progress.account_matches():
             try:
-                deferred = is_response_queued(response) and not retain_chat
+                retained = progress.interrupted_response(response)
+                deferred = is_response_queued(retained) and not retain_chat
                 schedule_remote_chat_cleanup_from_response(
-                    response, retain_chat=True,
+                    retained, retain_chat=True,
                     delete_after_seconds=delete_after_seconds,
                     source="skill_edit:interrupted" + (":deferred" if deferred else ""),
                 )

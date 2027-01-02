@@ -23,6 +23,17 @@ _MUSIC_OPTIONS = {"music_duration": "short", "music_vocals": "instrumental"}
 _ENUMS = {"music_duration": ["short", "standard"], "music_vocals": ["instrumental", "vocals", "auto"]}
 
 
+@pytest.fixture(autouse=True)
+def isolated_wire_lifespan(monkeypatch):
+    """Schema/dispatch assertions use the real in-memory MCP server, not live maintenance."""
+    from gemini_web_core import client_wrapper
+
+    monkeypatch.setenv("GEMINI_MCP_WEB_APPROVAL_WATCHER", "false")
+    monkeypatch.setattr(client_wrapper, "_drain_due_cleanup", AsyncMock())
+    monkeypatch.setattr(client_wrapper, "_maintenance_hooks", [])
+    monkeypatch.setattr(client_wrapper, "_shutdown_hooks", [])
+
+
 @pytest.fixture
 def primary():
     server = MCPServer("music options")

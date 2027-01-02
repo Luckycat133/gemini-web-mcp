@@ -49,6 +49,7 @@ CONTRACT_TESTS = (
     "tests/test_native_media_browser.py",
     "tests/test_native_media_generation.py",
     "tests/test_media_reply_evidence.py",
+    "tests/test_media_download_boundary.py",
     "tests/test_native_media_jobs.py",
     "tests/test_completed_music_failure.py",
     "tests/test_music_notation_reply.py",

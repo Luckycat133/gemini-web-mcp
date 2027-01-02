@@ -9,8 +9,10 @@ from typing import Any, Callable, Literal, TypedDict
 
 from ..domain import CleanupObservation, CleanupState, DomainResult, DomainWarning
 from .media_reply_evidence import (
-    MediaAccount, MediaFrame, MediaReplyCollector, MediaReplyUnverified, checkpoint_identity,
+    MediaAccount, MediaFrame, MediaReplyCollector, MediaReplyUnverified, checkpoint_identity, media_identity,
 )
+from .reply_collection import ReplyIdentity
+from .artifacts import is_response_queued
 from types import SimpleNamespace
 from gemini_web_core.services.cleanup_scope import observe_cleanup_frames
 from gemini_web_core.services.model_policy import model_policy_scope
@@ -139,6 +141,40 @@ class MediaGenerationProgress:
     last_chat_id: str | None = None
     registration_failures: dict[str, CleanupObservation] = field(default_factory=dict)
     account: MediaAccount | None = field(default=None, repr=False)
+    response_identity: ReplyIdentity | None = field(default=None, repr=False)
+    response_queued: bool = False
+    response_native: bool = False
+
+    def bind_response(self, response: Any) -> Any:
+        self.check_account()
+        self.response_identity = media_identity(response)
+        self.response_queued = is_response_queued(response)
+        self.response_native = bool(getattr(response, "_mcp_native_media", False))
+        return response
+
+    def response_matches(self, response: Any) -> bool:
+        if self.response_identity is None:
+            return True  # Compatibility callers without a generation receipt.
+        try:
+            return (media_identity(response) == self.response_identity
+                    and is_response_queued(response) == self.response_queued
+                    and bool(getattr(response, "_mcp_native_media", False)) == self.response_native)
+        except MediaReplyUnverified:
+            return False
+
+    def check_response(self, response: Any) -> None:
+        self.check_account()
+        if not self.response_matches(response):
+            raise MediaReplyUnverified("The original media reply changed while saving.")
+
+    def interrupted_response(self, response: Any) -> Any:
+        if self.response_matches(response):
+            return response
+        # A changed mutable one-shot DTO cannot add a new retention target.
+        # Keep only the original opaque conversation; never finalize deletion.
+        cid = self.last_chat_id
+        return SimpleNamespace(cid=cid, metadata=[cid] if cid else [],
+                               queued=self.response_queued, _mcp_native_media=self.response_native)
 
     def account_matches(self) -> bool:
         return self.account is None or self.account.matches()
@@ -152,7 +188,7 @@ class MediaGenerationProgress:
             self.account.check()
 
     async def finalize(self, callback: Callable[..., Any], response: Any, **kwargs: Any) -> Any:
-        self.check_account()
+        self.check_response(response)
         # Current core accepts an explicit owner. Preserve older injected
         # callbacks' signatures; the surrounding account fence still applies.
         if self.account is not None and self.account.owner:
@@ -163,7 +199,7 @@ class MediaGenerationProgress:
             if "expected_account" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
                 kwargs["expected_account"] = self.account.owner
         result = await callback(response, **kwargs)
-        self.check_account()
+        self.check_response(response)
         return result
 
 
@@ -310,7 +346,7 @@ async def generate_media_response(
         if output_format is not None:
             native_kwargs["output_format"] = output_format
         try:
-            return await generate_native_media_response(client, **native_kwargs)
+            return progress.bind_response(await generate_native_media_response(client, **native_kwargs))
         finally:
             active = False
     if music_duration is not None or music_vocals is not None or music_genre is not None:
@@ -396,8 +432,8 @@ async def generate_media_response(
                     try:
                         response._mcp_media_owner = account.owner
                     except (AttributeError, TypeError, ValueError):
-                        return collector.result()
-                    return response
+                        return progress.bind_response(collector.result())
+                    return progress.bind_response(response)
     except BaseException:
         # Preserve the original failure or cancellation even if the final
         # best-effort observation cannot be durably registered.
@@ -413,4 +449,4 @@ async def generate_media_response(
         raise MediaReplyUnverified("The original media account changed.")
     result = collector.result()
     account.check()
-    return result
+    return progress.bind_response(result)

@@ -231,6 +231,26 @@ async def _save_response(
         _unknown(store, record.operation_id, token, phase="media_identity_unverified", code="READBACK_UNVERIFIED")
         return
     record = current
+    try:
+        account = MediaAccount.observe(client)
+    except MediaReplyUnverified:
+        _unknown(store, record.operation_id, token, phase="media_download_account_changed", code="READBACK_UNVERIFIED")
+        return
+
+    def can_publish() -> bool:
+        return bool(account.matches() and operation_account_matches(record)
+                    and store.is_worker_owner(record.operation_id, token))
+
+    def still_owned() -> bool:
+        if can_publish():
+            return True
+        # A changed in-memory session with an unchanged environment is
+        # recoverable under the same durable handle; never release its guard.
+        if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
+            _unknown(store, record.operation_id, token, phase="media_download_account_changed",
+                     code="READBACK_UNVERIFIED")
+        return False
+
     if is_response_queued(response):
         _unknown(store, record.operation_id, token, queued=True)
         return
@@ -287,6 +307,8 @@ async def _save_response(
                 return
             verified_failure = False
             turn = None
+        if not still_owned():
+            return
         if generation_failure and not verified_failure:
             if operation_account_matches(record) and store.is_worker_owner(record.operation_id, token):
                 _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
@@ -327,6 +349,8 @@ async def _save_response(
                 except Exception as error:
                     if _rate_limited_read(error, record, store=store, token=token):
                         return
+            if not still_owned():
+                return
             if ((text == _MUSIC_ERROR_NOTICE or verified_no_tool_failure)
                     and not any(getattr(response, name, None) for name in ("images", "videos", "media"))):
                 await _finish_media_rejection(client, response, record, store=store, token=token,
@@ -343,7 +367,7 @@ async def _save_response(
                 return
             _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
-    if not operation_account_matches(record):
+    if not still_owned():
         return
     text = getattr(response, "text", None)
     if ((new_no_tool or image_no_tool or music_notation) and isinstance(text, str) and not media_items
@@ -358,6 +382,8 @@ async def _save_response(
             if _rate_limited_read(error, record, store=store, token=token):
                 return
             empty_turn = None
+        if not still_owned():
+            return
         if empty_turn is None or empty_turn.status != "success":
             _unknown(store, record.operation_id, token, phase="media_readback_error", code="READBACK_UNVERIFIED")
             return
@@ -379,9 +405,6 @@ async def _save_response(
             verification_status="completed_music_notation_without_artifact_observed" if music_notation else None,
         )
         return
-    def can_publish() -> bool:
-        return bool(operation_account_matches(record) and store.is_worker_owner(record.operation_id, token))
-
     saved = await _save_generated_media(
         response, media_type=record.media_type, output_dir=record.output_dir,
         filename=record.filename or record.operation_id, prompt="", media_items=media_items,
@@ -389,7 +412,7 @@ async def _save_response(
         effective_backend=record.effective_backend, observed_backend=observed_backend_from_response(response),
         source_chat_id=cid, require_complete=True, can_publish=can_publish,
     )
-    if not can_publish():
+    if not still_owned():
         return
     local = tuple(replace(item, uri=None, title=None) for item in saved.artifacts if item.state == ArtifactState.LOCAL)
     valid_kinds = {"image": {ArtifactKind.IMAGE}, "video": {ArtifactKind.VIDEO},
@@ -501,8 +524,8 @@ async def execute_media_job(request: dict, *, operation_id: str, store: Any, wor
                 return
             for init_attempt in range(2):
                 try:
-                    client = get_gemini_client()
                     await await_before_deadline(initialize_client(), timeout=MEDIA_READBACK_TIMEOUT_SECONDS)
+                    client = get_gemini_client()
                     break
                 except ClientAuthenticationRequired as error:
                     if init_attempt == 0:
