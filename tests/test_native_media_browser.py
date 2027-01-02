@@ -1993,4 +1993,236 @@ def test_settle_menu_point_bounds_polls_and_handles_non_point_and_none(monkeypat
     assert asyncio.run(composer._settle_menu_point("video_option_target", intro)) == intro
 
 
+def test_bundled_dom_script_supports_generate_video_and_music_chip_labels():
+    if _NODE is None:
+        pytest.skip("Node.js is needed to execute the bundled JavaScript fixture")
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const scriptPath = process.argv[1];
+const source = fs.readFileSync(scriptPath, "utf8");
+const fn = vm.runInThisContext(`(${source})`, { filename: scriptPath });
+
+function makeRect(x, y, w = 80, h = 32) {
+  return { left: x, top: y, right: x + w, bottom: y + h, width: w, height: h };
+}
+
+function makeEnv() {
+  const elements = [];
+  const byId = new Map();
+  const querySelectorAllFrom = (nodes, selector) => {
+    const matchOne = (el, sel) => {
+      if (sel === "button") return el.tagName === "BUTTON";
+      if (sel === "textarea") return el.tagName === "TEXTAREA";
+      if (sel === "dialog") return el.tagName === "DIALOG";
+      if (sel === "h1" || sel === "h2" || sel === "h3") return el.tagName === sel.toUpperCase();
+      if (sel === "span") return el.tagName === "SPAN";
+      if (sel === "div") return el.tagName === "DIV";
+      const attrMatch = /^\[([a-z-]+)="?([^"\]]+)"?\]$/.exec(sel);
+      if (attrMatch) return el.getAttribute(attrMatch[1]) === attrMatch[2];
+      return false;
+    };
+    const parts = selector.split(",").map(s => s.trim());
+    return nodes.filter(el => parts.some(p => matchOne(el, p)));
+  };
+  const makeEl = (tag, attrs = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      attributes: { ...attrs },
+      children: [],
+      parentElement: null,
+      classList: { contains: c => (el.attributes.class || "").split(/\s+/).includes(c) },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
+      matches(selector) {
+        return selector.split(",").map(s => s.trim()).some(sel => {
+          if (sel.includes('[aria-hidden="true"]')) return this.getAttribute("aria-hidden") === "true";
+          if (sel.includes("[hidden]")) return this.hasAttribute("hidden");
+          if (sel.includes("[inert]")) return this.hasAttribute("inert");
+          if (sel.includes(":disabled")) return this.hasAttribute("disabled");
+          if (sel.includes('[aria-disabled="true"]')) return this.getAttribute("aria-disabled") === "true";
+          return false;
+        });
+      },
+      closest(selector) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches && cur.matches(selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelectorAll(selector) {
+        const acc = [];
+        const collect = node => {
+          for (const c of (node.children || [])) {
+            if (c.nodeType === 1) { acc.push(c); collect(c); }
+          }
+        };
+        collect(this);
+        return querySelectorAllFrom(acc, selector);
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+      scrollIntoView() {},
+      getBoundingClientRect() { return this._rect || makeRect(10, 10); },
+      getClientRects() { return this._hidden ? [] : [this.getBoundingClientRect()]; },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n === "string") this.children.push({ nodeType: 3, nodeValue: n, parentElement: this });
+          else { n.parentElement = this; this.children.push(n); }
+        }
+      },
+    };
+    Object.defineProperty(el, "innerText", {
+      get() {
+        const walk = n => (n.nodeType === 3 ? n.nodeValue || "" : (n.children || []).map(walk).join("\n"));
+        return walk(this);
+      },
+    });
+    if (attrs.id) byId.set(attrs.id, el);
+    elements.push(el);
+    return el;
+  };
+  const doc = {
+    elements,
+    getElementById: id => byId.get(id) || null,
+    querySelectorAll: selector => querySelectorAllFrom(elements, selector),
+    elementFromPoint(x, y) {
+      for (let i = elements.length - 1; i >= 0; i--) {
+        const el = elements[i];
+        if (el._hidden) continue;
+        const r = el.getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+      return null;
+    },
+    createTreeWalker(root, whatToShow, filter) {
+      const list = [];
+      const walk = n => {
+        if (n !== root) {
+          const show = (n.nodeType === 1 && (whatToShow & 1)) || (n.nodeType === 3 && (whatToShow & 4));
+          if (show) {
+            const verdict = filter ? filter.acceptNode(n) : 1;
+            if (verdict === 1) list.push(n);
+            if (verdict === 2) return;
+          }
+        }
+        for (const c of (n.children || [])) walk(c);
+      };
+      walk(root);
+      let idx = -1;
+      return { nextNode() { idx += 1; return idx < list.length ? list[idx] : null; } };
+    },
+  };
+  const win = {
+    location: { origin: "https://gemini.google.com", pathname: "/app" },
+    getComputedStyle: () => ({ visibility: "visible", opacity: "1" }),
+  };
+  win.window = win;
+  win.top = win;
+  global.window = win;
+  global.location = win.location;
+  global.document = doc;
+  global.getComputedStyle = win.getComputedStyle;
+  global.NodeFilter = { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
+  global.HTMLElement = function HTMLElement() {};
+  global.HTMLTextAreaElement = function HTMLTextAreaElement() {};
+  global.Blob = class Blob {};
+  return { doc, makeEl };
+}
+
+const base = {
+  kind: "video", model: "Neon", model_token: null, prompt: "", url: "", offset: 0, size: 0,
+  option: "duration", duration_seconds: 10, aspect_ratio: "16:9", output_format: "video",
+  thinking_level: "medium", music_duration: null, music_vocals: null, music_genre: null,
+  music_tokens: {}, reference_required: false, reference_count: 0, has_video_reference: false, reference_token: null,
+};
+
+async function evalChip(kind, ariaLabel, textNodes = []) {
+  const { makeEl } = makeEnv();
+  const editor = makeEl("div", { contenteditable: "true", "data-test-id": "prompt-input", "aria-label": "Ask Gemini" });
+  editor._rect = makeRect(100, 400, 400, 80);
+  const chip = makeEl("button", { "aria-label": ariaLabel });
+  chip.append(...textNodes);
+  chip._rect = makeRect(20, 300);
+  return {
+    selected: await fn({ ...base, action: "tool_selected", kind }),
+    otherSelected: await fn({ ...base, action: "tool_selected", kind: kind === "video" ? "music" : "video" }),
+    unselected: await fn({ ...base, action: "tool_unselected", kind }),
+  };
+}
+
+async function evalMenuTool(kind, label) {
+  const { makeEl } = makeEnv();
+  const item = makeEl("button", { role: "menuitem" });
+  item.append(label);
+  item._rect = makeRect(20, 200);
+  return await fn({ ...base, action: "media_tool", kind });
+}
+
+async function evalIntro(title, buttonLabel) {
+  const { makeEl } = makeEnv();
+  const dlg = makeEl("div", { role: "dialog" });
+  const h2 = makeEl("h2");
+  h2.append(title);
+  const body = makeEl("div");
+  body.append("由 Gemini Omni 加持");
+  const btn = makeEl("button");
+  btn.append(buttonLabel);
+  btn._rect = makeRect(60, 260);
+  dlg.append(h2, body, btn);
+  dlg._rect = makeRect(10, 10, 400, 300);
+  return await fn({ ...base, action: "tool_entry", kind: "video" });
+}
+
+(async () => {
+  const out = {
+    zhGenVideoChip: await evalChip("video", "取消选择“生成视频”", ["movie", "视频"]),
+    zhMakeVideoChip: await evalChip("video", "取消选择“制作视频”", ["视频"]),
+    enGenVideoQuotedChip: await evalChip("video", 'Deselect "Generate video"', ["Video"]),
+    enGenVideosQuotedChip: await evalChip("video", 'Deselect "Generate videos"', ["Video"]),
+    enGenVideoPlainChip: await evalChip("video", "Deselect Generate video", ["Video"]),
+    zhGenMusicChip: await evalChip("music", "取消选择“生成音乐”", ["音乐"]),
+    enGenMusicQuotedChip: await evalChip("music", 'Deselect "Generate music"', ["Music"]),
+    fallbackZhVideoChip: await evalChip("video", "取消选择“AI 生成视频”", ["视频"]),
+    fallbackEnVideoChip: await evalChip("video", 'Deselect "Make video"', ["Video"]),
+    unrelatedCancelChip: await evalChip("video", "Cancel video upload", ["Cancel"]),
+    zhGenVideoTool: await evalMenuTool("video", "生成视频"),
+    enGenVideoTool: await evalMenuTool("video", "Generate video"),
+    enGenVideosTool: await evalMenuTool("video", "Generate videos"),
+    zhGenMusicTool: await evalMenuTool("music", "生成音乐"),
+    enGenMusicTool: await evalMenuTool("music", "Generate music"),
+    zhGenVideoIntro: await evalIntro("生成视频", "立即体验"),
+    enGenVideoIntro: await evalIntro("Generate video", "Get started"),
+  };
+  console.log(JSON.stringify(out));
+})();
+"""
+    completed = subprocess.run([_NODE, "-e", harness, str(_SCRIPT)], capture_output=True, check=True, timeout=10)
+    data = json.loads(completed.stdout)
+    for key in (
+        "zhGenVideoChip", "zhMakeVideoChip", "enGenVideoQuotedChip", "enGenVideosQuotedChip",
+        "enGenVideoPlainChip", "zhGenMusicChip", "enGenMusicQuotedChip",
+        "fallbackZhVideoChip", "fallbackEnVideoChip",
+    ):
+        assert data[key] == {"selected": True, "otherSelected": False, "unselected": False}, key
+    assert data["unrelatedCancelChip"]["selected"] is False
+    assert data["unrelatedCancelChip"]["otherSelected"] is False
+    for key in ("zhGenVideoTool", "enGenVideoTool", "enGenVideosTool", "zhGenMusicTool", "enGenMusicTool"):
+        assert data[key] == {"x": 60.0, "y": 216.0}, key
+    assert data["zhGenVideoIntro"] == {"intro": {"x": 100.0, "y": 276.0}}
+    assert data["enGenVideoIntro"] == {"intro": {"x": 100.0, "y": 276.0}}
+
+
+
 

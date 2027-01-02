@@ -120,9 +120,22 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     };
     const selectedTool = () => {
         const labels = kind === "music"
-            ? ["取消选择“音乐”", "取消选择“创作音乐”", 'Deselect "Music"', 'Deselect "Create music"', "Deselect Create music", "Cancel music", "close 音乐"]
-            : ["取消选择“视频”", "取消选择“创作视频”", 'Deselect "Video"', 'Deselect "Create video"', "Deselect Create video", "Deselect Create videos", "Cancel video", "close 视频"];
-        return named(labels).length === 1;
+            ? [
+                "取消选择“音乐”", "取消选择“创作音乐”", "取消选择“生成音乐”", "取消选择“制作音乐”",
+                'Deselect "Music"', 'Deselect "Create music"', 'Deselect "Generate music"',
+                "Deselect Create music", "Deselect Generate music", "Cancel music", "close 音乐",
+            ]
+            : [
+                "取消选择“视频”", "取消选择“创作视频”", "取消选择“生成视频”", "取消选择“制作视频”",
+                'Deselect "Video"', 'Deselect "Create video"', 'Deselect "Generate video"', 'Deselect "Generate videos"',
+                "Deselect Create video", "Deselect Create videos", "Deselect Generate video", "Cancel video", "close 视频",
+            ];
+        const exact = named(labels);
+        if (exact.length > 0) return exact.length === 1;
+        const pattern = kind === "music"
+            ? /^(?:取消选择|Deselect|Cancel)\s*["“]?[^"”]*(?:音乐|music)["”]?$/i
+            : /^(?:取消选择|Deselect|Cancel)\s*["“]?[^"”]*(?:视频|videos?)["”]?$/i;
+        return matches('button, [role="button"]', el => pattern.test(norm(el.getAttribute("aria-label")))).length === 1;
     };
     const visibleDialogs = () => Array.from(document.querySelectorAll('dialog, [role="dialog"]')).filter(visible);
     const videoIntro = dialogs => {
@@ -130,7 +143,8 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
         const dialog = dialogs[0];
         const title = dialog.getAttribute("aria-label") || document.getElementById(dialog.getAttribute("aria-labelledby"))?.innerText
             || dialog.querySelector("h1,h2,h3,[role=heading]")?.innerText;
-        if (!["创作视频", "Create video"].includes(norm(title)) || !/Gemini Omni(?: 加持)?/.test(norm(dialog.innerText))) return null;
+        if (!["创作视频", "制作视频", "生成视频", "Create video", "Generate video", "Generate videos"].includes(norm(title))
+                || !/Gemini Omni(?: 加持)?/.test(norm(dialog.innerText))) return null;
         const button = coordinate(Array.from(dialog.querySelectorAll('button')).filter(
             el => usable(el) && ["立即体验", "Get started"].includes(name(el)),
         ));
@@ -446,11 +460,13 @@ async ({action, kind, model, model_token, prompt, url, offset, size, option, dur
     if (action === "tool_unselected") {
         const inputs = editors();
         const chip = Array.from(document.querySelectorAll('button, [role="button"]')).some(el => visible(el)
-            && /^(?:close\s|Deselect\s|Cancel\s|取消选择|关闭(?:音乐|视频))/i.test(name(el)));
+            && /^(?:close\s|(?:Deselect|Cancel)\b|取消选择|关闭(?:音乐|视频))/i.test(name(el)));
         return !chip && !visibleDialogs().length && inputs.length === 1 && !editorText(inputs[0]).trim();
     }
     if (action === "more") return coordinate(named(["更多工具", "More tools"]));
-    if (action === "media_tool") return coordinate(named(kind === "music" ? ["制作音乐", "创作音乐", "Create music"] : ["制作视频", "创作视频", "Create video", "Create videos"]));
+    if (action === "media_tool") return coordinate(named(kind === "music"
+        ? ["制作音乐", "创作音乐", "生成音乐", "Create music", "Generate music"]
+        : ["制作视频", "创作视频", "生成视频", "Create video", "Create videos", "Generate video", "Generate videos"]));
     if (action === "tool_entry") return toolEntry();
     if (action === "tool_selected") return selectedTool();
     if (action === "video_intro_closed") return kind === "video" && visibleDialogs().length === 0;
