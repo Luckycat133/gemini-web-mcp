@@ -11,23 +11,29 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
+import math
 import os
+import re
 from pathlib import Path
 import secrets
 import stat
 import time
-from typing import Any, TextIO, TypeVar
+from typing import Any, Literal, TextIO, TypeVar
+import unicodedata
 import uuid
 
 
 CATALOG_VERSION = "1.0"
 MAX_CATALOG_BYTES = 32 * 1024 * 1024
+MAX_JSON_DEPTH = 256
 LOCK_WAIT_SECONDS = 3.0
 T = TypeVar("T")
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class PromptCatalogError(ValueError):
@@ -73,7 +79,71 @@ def _invalid_constant(_value: str) -> Any:
     raise _invalid_catalog()
 
 
+def _roundtrippable_float(token: str) -> float:
+    # JSON's exponent form may overflow/underflow a binary float even without
+    # an explicit NaN/Infinity token. Preserve decimal value across the normal
+    # stdlib encoding; refuse numbers we cannot round-trip instead of silently
+    # rewriting an unrelated imported extension during the next CRUD action.
+    try:
+        value = float(token)
+        if not math.isfinite(value) or Decimal(token) != Decimal(str(value)):
+            raise _invalid_catalog()
+        return value
+    except (ValueError, InvalidOperation, OverflowError):
+        raise _invalid_catalog() from None
+
+
+def _validate_json_tree(document: Any) -> None:
+    pending = [(document, 0)]
+    while pending:
+        value, depth = pending.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise PromptCatalogError("The prompt catalog exceeds the local nesting limit; original data was preserved.")
+        if isinstance(value, str):
+            if _SURROGATE.search(value):
+                raise _invalid_catalog()
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise _invalid_catalog()
+                pending.append((key, depth + 1))
+                pending.append((item, depth + 1))
+        elif isinstance(value, list):
+            pending.extend((item, depth + 1) for item in value)
+        elif type(value) is float:
+            if not math.isfinite(value):
+                raise _invalid_catalog()
+        elif value is not None and type(value) not in (bool, int):
+            raise _invalid_catalog()
+
+
+def _json_exact_equal(left: Any, right: Any) -> bool:
+    # Python equality conflates JSON booleans with integers and integer/float
+    # representations. A stage must contain the intended data, not a value
+    # that only compares equal after type coercion.
+    pending = [(left, right)]
+    while pending:
+        a, b = pending.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return False
+            pending.extend((a[key], b[key]) for key in a)
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            pending.extend(zip(a, b, strict=True))
+        elif type(a) is float:
+            if a != b or math.copysign(1.0, a) != math.copysign(1.0, b):
+                return False
+        elif a != b:
+            return False
+    return True
+
+
 def _validate_document(document: Any) -> dict[str, Any]:
+    _validate_json_tree(document)
     if not isinstance(document, dict) or not isinstance(document.get("prompts"), dict):
         raise _invalid_catalog()
     if "version" in document and document["version"] != CATALOG_VERSION:
@@ -96,7 +166,8 @@ def _decode(raw: bytes) -> dict[str, Any]:
     if len(raw) > MAX_CATALOG_BYTES:
         raise PromptCatalogError("The prompt catalog exceeds the local size limit; original data was preserved.")
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_mapping, parse_constant=_invalid_constant)
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_mapping,
+                              parse_float=_roundtrippable_float, parse_constant=_invalid_constant)
     except (UnicodeError, ValueError, RecursionError):
         raise _invalid_catalog() from None
     return _validate_document(document)
@@ -327,7 +398,7 @@ class PromptCatalog:
                     os.fsync(stream.fileno())
 
             observed = _read_regular(directory, stage)
-            if observed is None or observed[1].key != key or _decode(observed[0]) != document:
+            if observed is None or observed[1].key != key or not _json_exact_equal(_decode(observed[0]), document):
                 raise PromptStorageError("The staged prompt catalog was not verified; original data was preserved.")
             stage_digest = hashlib.sha256(observed[0]).hexdigest()
             self._check_directory(directory)
@@ -367,7 +438,7 @@ class PromptCatalog:
             expected_mode = original.identity.mode & 0o777 if original.identity else 0o600
             if (saved.identity is None or saved.identity.key != key or saved.identity.links != 1
                     or saved.identity.uid != os.getuid() or saved.identity.mode & 0o777 != expected_mode
-                    or saved.digest != stage_digest or saved.document != document):
+                    or saved.digest != stage_digest or not _json_exact_equal(saved.document, document)):
                 raise PromptCommitUncertain("Prompt catalog publication is unverified; read the current catalog before retrying.")
         except (ValueError, OSError, TypeError, RuntimeError) as error:
             # A late error may follow a visible replacement. Never roll back
@@ -410,6 +481,15 @@ class PromptCatalog:
                         document["updated_at"] = datetime.now().isoformat()
                         _validate_document(document)
                         self._publish(directory, lock, current, document)
+                    else:
+                        # No-op and not-found receipts still describe the exact
+                        # observed catalog, not a non-cooperating editor's later
+                        # replacement. Do not write or replay the operation.
+                        self._check_directory(directory)
+                        self._check_lock(directory, *lock)
+                        observed = self._snapshot(directory)
+                        if observed.identity != current.identity or observed.digest != current.digest:
+                            raise PromptConflict("The prompt catalog changed before the no-op was verified; read it again.")
                     return value
         except (PromptCatalogError, PromptStorageError):
             raise
@@ -441,7 +521,45 @@ class PromptCatalog:
 def _view(prompt_id: str, record: dict[str, Any]) -> dict[str, Any]:
     # The actual mapping key is the public identity, not a possibly mismatched
     # imported "id". Detached copies cannot modify a subsequent observation.
-    return {**deepcopy(record), "id": prompt_id}
+    # Each call obtains a new parsed snapshot, not a shared cache. Only the
+    # mapping wrapper needs copying; nested extension values belong exclusively
+    # to that read and are never published from a returned view.
+    return {**record, "id": prompt_id}
+
+
+def _required_prompt(name: str, content: str) -> None:
+    if not isinstance(name, str) or not name.strip() or not isinstance(content, str) or not content.strip():
+        raise PromptCatalogError("A nonblank prompt name and content are required.")
+    _validate_json_tree([name, content])
+
+
+def _category(record: dict[str, Any]) -> str:
+    return str(record.get("category", ""))
+
+
+def _created_key(value: str) -> tuple[int, datetime]:
+    try:
+        stamp = datetime.fromisoformat(value)
+        # Aware inputs have an absolute UTC order. Old naive inputs retain
+        # their wall-clock order without pretending their timezone is known.
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+        return 1, stamp
+    except (ValueError, OverflowError):
+        return 0, datetime.min
+
+
+def name_equivalence(name: str) -> str:
+    """Detect Unicode-equivalent names without granting new name-based identity."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+@dataclass(frozen=True)
+class PromptMutation:
+    prompt_id: str
+    name: str
+    category: str | None
+    outcome: Literal["created", "updated", "unchanged", "deleted"]
 
 
 class PrimaryPromptManager:
@@ -457,6 +575,11 @@ class PrimaryPromptManager:
         return {key: _view(key, value) for key, value in self._catalog.read()["prompts"].items()}
 
     def create_prompt(self, name: str, content: str, category: str = "通用", description: str = "") -> str:
+        _required_prompt(name, content)
+        if not isinstance(category, str) or not isinstance(description, str):
+            raise PromptCatalogError("Prompt category and description must be text.")
+        _validate_json_tree([category, description])
+
         def change(data: dict[str, dict[str, Any]]) -> tuple[str, bool]:
             for _ in range(16):
                 prompt_id = str(uuid.uuid4())
@@ -473,18 +596,22 @@ class PrimaryPromptManager:
         return self._catalog.mutate(change)
 
     def get_prompt(self, prompt_id: str) -> dict[str, Any] | None:
-        return self.prompts.get(prompt_id)
+        data = self._catalog.read()["prompts"]
+        record = data.get(prompt_id)
+        return _view(prompt_id, record) if record is not None else None
 
     def list_prompts(self, category: str | None = None) -> list[dict[str, Any]]:
-        items = list(self.prompts.values())
-        if category:
-            items = [record for record in items if record.get("category", "") == category]
-        return sorted(items, key=lambda record: record.get("created_at", ""), reverse=True)
+        data = self._catalog.read()["prompts"]
+        selected = [(key, record) for key, record in data.items()
+                    if category is None or _category(record) == category]
+        selected.sort(key=lambda pair: pair[0])
+        selected.sort(key=lambda pair: _created_key(pair[1].get("created_at", "")), reverse=True)
+        return [_view(key, record) for key, record in selected]
 
     def category_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for record in self.prompts.values():
-            category = record.get("category", "")
+        for record in self._catalog.read()["prompts"].values():
+            category = _category(record)
             counts[category] = counts.get(category, 0) + 1
         return dict(sorted(counts.items()))
 
@@ -495,25 +622,37 @@ class PrimaryPromptManager:
         self, prompt_id: str, name: str | None = None, content: str | None = None,
         category: str | None = None, description: str | None = None,
     ) -> bool:
-        def change(data: dict[str, dict[str, Any]]) -> tuple[bool, bool]:
+        return self.update_receipt(prompt_id, name, content, category, description) is not None
+
+    def update_receipt(
+        self, prompt_id: str, name: str | None = None, content: str | None = None,
+        category: str | None = None, description: str | None = None,
+    ) -> PromptMutation | None:
+        def change(data: dict[str, dict[str, Any]]) -> tuple[PromptMutation | None, bool]:
             record = data.get(prompt_id)
             if record is None:
-                return False, False
+                return None, False
+            updated = {**record, "id": prompt_id}
             for field, value in (("name", name), ("content", content), ("category", category),
                                  ("description", description)):
                 if value is not None:
-                    record[field] = value
-            record["id"] = prompt_id
-            record["updated_at"] = datetime.now().isoformat()
-            return True, True
+                    updated[field] = value
+            if _json_exact_equal(updated, record):
+                return PromptMutation(prompt_id, updated["name"], updated.get("category"), "unchanged"), False
+            updated["updated_at"] = datetime.now().isoformat()
+            data[prompt_id] = updated
+            return PromptMutation(prompt_id, updated["name"], updated.get("category"), "updated"), True
         return self._catalog.mutate(change, create_missing=False)
 
     def delete_prompt(self, prompt_id: str) -> bool:
-        def change(data: dict[str, dict[str, Any]]) -> tuple[bool, bool]:
-            found = prompt_id in data
-            if found:
-                del data[prompt_id]
-            return found, found
+        return self.delete_receipt(prompt_id) is not None
+
+    def delete_receipt(self, prompt_id: str) -> PromptMutation | None:
+        def change(data: dict[str, dict[str, Any]]) -> tuple[PromptMutation | None, bool]:
+            record = data.pop(prompt_id, None)
+            if record is None:
+                return None, False
+            return PromptMutation(prompt_id, record["name"], record.get("category"), "deleted"), True
         return self._catalog.mutate(change, create_missing=False)
 
 
@@ -527,10 +666,19 @@ class CompactPromptManager:
 
     @staticmethod
     def _key(data: dict[str, dict[str, Any]], name: str) -> str | None:
-        matches = [key for key, entry in data.items() if entry["name"].lower() == name.lower()]
-        if len(matches) > 1:
+        legacy = name.lower()
+        equivalent = name_equivalence(name)
+        matches = [key for key, entry in data.items() if entry["name"].lower() == legacy]
+        related = {key for key, entry in data.items() if name_equivalence(entry["name"]) == equivalent}
+        if len(set(matches) | related) > 1:
             raise PromptCatalogError("Ambiguous prompt name; use an exact catalog ID or repair duplicate names.")
-        return matches[0] if matches else None
+        if matches:
+            return matches[0]
+        if related:
+            # Do not broaden old lower()-based read/mutation identity, even
+            # when case folding or normalization produces one equivalent name.
+            raise PromptCatalogError("A Unicode-equivalent prompt exists; use its exact saved spelling or catalog ID.")
+        return None
 
     def list_all(self) -> list[dict[str, Any]]:
         data = self._catalog.read()["prompts"]
@@ -541,31 +689,50 @@ class CompactPromptManager:
         key = self._key(data, name)
         return _view(key, data[key]) if key is not None else None
 
-    def create(self, name: str, content: str, category: str = "general") -> str:
-        def change(data: dict[str, dict[str, Any]]) -> tuple[str, bool]:
+    def create(self, name: str, content: str, category: str | None = None) -> str:
+        """Preserve the original ID-returning compatibility interface."""
+        return self.upsert(name, content, category).prompt_id
+
+    def upsert(self, name: str, content: str, category: str | None = None) -> PromptMutation:
+        _required_prompt(name, content)
+        if category is not None:
+            if not isinstance(category, str):
+                raise PromptCatalogError("Prompt category must be text.")
+            _validate_json_tree(category)
+
+        def change(data: dict[str, dict[str, Any]]) -> tuple[PromptMutation, bool]:
             key = self._key(data, name)
+            created = key is None
             if key is None:
                 base = name.lower().replace(" ", "_")
-                if not base:
-                    raise PromptCatalogError("A prompt name is required.")
                 key = base
                 suffix = 2
                 while key in data:
                     key = f"{base}_{suffix}"
                     suffix += 1
             existing = data.get(key, {})
-            record = {**existing, "id": key, "name": name, "content": content, "category": category}
+            record = {**existing, "id": key, "name": name, "content": content}
+            if category is not None:
+                record["category"] = category
+            elif created:
+                record["category"] = "general"
+            observed_category = record.get("category")
+            if not created and _json_exact_equal(record, existing):
+                return PromptMutation(key, name, observed_category, "unchanged"), False
             if "updated_at" in existing:
                 record["updated_at"] = datetime.now().isoformat()
             data[key] = record
-            return key, True
+            return PromptMutation(key, name, observed_category, "created" if created else "updated"), True
         return self._catalog.mutate(change)
 
     def delete(self, name: str) -> bool:
-        def change(data: dict[str, dict[str, Any]]) -> tuple[bool, bool]:
+        return self.delete_receipt(name) is not None
+
+    def delete_receipt(self, name: str) -> PromptMutation | None:
+        def change(data: dict[str, dict[str, Any]]) -> tuple[PromptMutation | None, bool]:
             key = self._key(data, name)
             if key is None:
-                return False, False
-            del data[key]
-            return True, True
+                return None, False
+            record = data.pop(key)
+            return PromptMutation(key, record["name"], record.get("category"), "deleted"), True
         return self._catalog.mutate(change, create_missing=False)

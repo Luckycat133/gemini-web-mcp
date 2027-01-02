@@ -4,12 +4,12 @@
 """
 
 import logging
-import re
 import threading
 from dataclasses import dataclass
 from typing import Literal, Optional
 
 from ..adapters.mcp_sdk import MCPServer, TextContent
+from ..adapters.prompt_text import primary_prompt_detail, prompt_label, prompt_summary, prompt_text
 
 from .annotations import DESTRUCTIVE_LOCAL
 from ..services.prompt_catalog import PrimaryPromptManager, prompt_error_message
@@ -51,105 +51,89 @@ class _PromptFields:
 
 def _prompt_list_text(manager: PromptManager, category: Optional[str]) -> list[TextContent]:
     prompts = manager.list_prompts(category=category)
+    metadata = {"ok": True, "action": "list", "category": category, "count": len(prompts),
+                "items": [prompt_summary(item) for item in prompts]}
     if not prompts:
-        cat_text = f" (分类: {category})" if category else ""
-        return [TextContent(type="text", text=f"暂无提示词{cat_text}。")]
-    
+        cat_text = f" (分类: {prompt_label(category or '未分类')})" if category is not None else ""
+        return [prompt_text(f"暂无提示词{cat_text}。", **metadata)]
+
     prompt_list = ["## 📝 预设提示词"]
-    if category:
-        prompt_list.append(f"**分类**: {category}")
+    if category is not None:
+        prompt_list.append(f"**分类**: {prompt_label(category or '未分类')}")
     prompt_list.append("")
-    
     for i, item in enumerate(prompts, 1):
-        prompt_list.append(f"{i}. {item['name']} (ID: {item['id']})")
-        prompt_list.append(f"   分类: {item.get('category') or '未分类'}")
-        if item.get('description'):
-            prompt_list.append(f"   描述: {item['description']}")
+        prompt_list.append(f"{i}. {prompt_label(item['name'])} (ID: {prompt_label(item['id'])})")
+        prompt_list.append(f"   分类: {prompt_label(item.get('category') or '未分类')}")
+        if item.get("description"):
+            prompt_list.append(f"   描述: {prompt_label(item['description'])}")
         prompt_list.append("")
-    
-    return [TextContent(type="text", text="\n".join(prompt_list))]
+    return [prompt_text("\n".join(prompt_list), **metadata)]
 
 
 def _prompt_categories_text(manager: PromptManager) -> list[TextContent]:
     counts = manager.category_counts()
+    metadata = {"ok": True, "action": "list_categories", "count": len(counts),
+                "items": [{"category": category, "count": count} for category, count in counts.items()]}
     if not counts:
-        return [TextContent(type="text", text="暂无分类。")]
-    
+        return [prompt_text("暂无分类。", **metadata)]
     category_list = ["## 🏷️ 提示词分类"]
     for i, (cat, count) in enumerate(counts.items(), 1):
-        category_list.append(f"{i}. {cat or '未分类'} ({count} 个提示词)")
-    
-    return [TextContent(type="text", text="\n".join(category_list))]
+        category_list.append(f"{i}. {prompt_label(cat or '未分类')} ({count} 个提示词)")
+    return [prompt_text("\n".join(category_list), **metadata)]
 
 
 def _prompt_get_text(manager: PromptManager, prompt_id: Optional[str]) -> list[TextContent]:
     if not prompt_id:
         return [TextContent(type="text", text="❌ 需要提供 prompt_id。")]
-    
     prompt = manager.get_prompt(prompt_id)
     if not prompt:
-        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_id} 的提示词。")]
-    
-    fence = "`" * max(3, max((len(match.group()) for match in re.finditer(r"`+", prompt["content"])), default=0) + 1)
-    prompt_detail = f"""## {prompt['name']}
-**ID**: {prompt['id']}
-**分类**: {prompt.get('category') or '未分类'}
-**创建时间**: {prompt.get('created_at') or '未知'}
-**更新时间**: {prompt.get('updated_at') or '未知'}
-
-### 描述
-{prompt.get('description', '无描述')}
-
-### 提示词内容
-{fence}
-{prompt['content']}
-{fence}
-"""
-    return [TextContent(type="text", text=prompt_detail)]
+        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_label(prompt_id)} 的提示词。")]
+    return primary_prompt_detail(prompt)
 
 
 def _prompt_create_text(manager: PromptManager, fields: _PromptFields) -> list[TextContent]:
     if not fields.name or not fields.content:
         return [TextContent(type="text", text="❌ 创建提示词需要提供 name 和 content。")]
     
+    category = fields.category if fields.category is not None else "通用"
     prompt_id = manager.create_prompt(
-        name=fields.name,
-        content=fields.content,
-        category=fields.category or "通用",
-        description=fields.description or ""
+        name=fields.name, content=fields.content, category=category, description=fields.description or "",
     )
-    return [TextContent(
-        type="text",
-        text=f"✅ 提示词创建成功！\nID: {prompt_id}\n名称: {fields.name}\n分类: {fields.category or '通用'}"
-    )]
+    text = (f"✅ 提示词创建成功！\nID: {prompt_label(prompt_id)}"
+            f"\n名称: {prompt_label(fields.name)}\n分类: {prompt_label(category or '未分类')}")
+    return [prompt_text(text, ok=True, action="create", prompt_id=prompt_id, name=fields.name,
+                        category=category, outcome="created")]
 
 
 def _prompt_update_text(manager: PromptManager, prompt_id: Optional[str], fields: _PromptFields) -> list[TextContent]:
     if not prompt_id:
         return [TextContent(type="text", text="❌ 更新提示词需要提供 prompt_id。")]
     
-    success = manager.update_prompt(
+    saved = manager.update_receipt(
         prompt_id=prompt_id,
         name=fields.name,
         content=fields.content,
         category=fields.category,
         description=fields.description
     )
-    if success:
-        return [TextContent(type="text", text=f"✅ 提示词 {prompt_id} 更新成功。")]
-    else:
-        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_id} 的提示词。")]
+    if saved is None:
+        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_label(prompt_id)} 的提示词。")]
+    suffix = "（无需更改）" if saved.outcome == "unchanged" else ""
+    return [prompt_text(f"✅ 提示词 {prompt_label(saved.prompt_id)} 更新成功{suffix}。",
+                        ok=True, action="update", prompt_id=saved.prompt_id, name=saved.name,
+                        category=saved.category, outcome=saved.outcome)]
 
 
 def _prompt_delete_text(manager: PromptManager, prompt_id: Optional[str]) -> list[TextContent]:
     if not prompt_id:
         return [TextContent(type="text", text="❌ 删除提示词需要提供 prompt_id。")]
     
-    success = manager.delete_prompt(prompt_id)
-    if success:
-        return [TextContent(type="text", text=f"✅ 提示词 {prompt_id} 删除成功。")]
-    else:
-        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_id} 的提示词。")]
+    saved = manager.delete_receipt(prompt_id)
+    if saved is None:
+        return [TextContent(type="text", text=f"❌ 未找到 ID 为 {prompt_label(prompt_id)} 的提示词。")]
+    return [prompt_text(f"✅ 提示词 {prompt_label(saved.prompt_id)} 删除成功。",
+                        ok=True, action="delete", prompt_id=saved.prompt_id, name=saved.name,
+                        category=saved.category, outcome=saved.outcome)]
 
 
 def register_prompts_tools(mcp: MCPServer):

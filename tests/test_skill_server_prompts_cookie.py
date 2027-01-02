@@ -19,42 +19,9 @@ import src.skill_server as skill_server
 # ---------------------------------------------------------------------------
 
 
-class _FakePromptManager:
-    """模拟 skill_server.PromptManager 的最小接口。"""
-
-    def __init__(self):
-        self._data = {}
-
-    def list_all(self):
-        return sorted(self._data.values(), key=lambda x: x.get("name", "").lower())
-
-    def get_by_name(self, name):
-        for p in self._data.values():
-            if p.get("name", "").lower() == name.lower():
-                return p
-        return None
-
-    def create(self, name, content, category="general"):
-        prompt_id = name.lower().replace(" ", "_")
-        self._data[prompt_id] = {
-            "id": prompt_id,
-            "name": name,
-            "content": content,
-            "category": category,
-        }
-        return prompt_id
-
-    def delete(self, name):
-        prompt = self.get_by_name(name)
-        if prompt:
-            del self._data[prompt["id"]]
-            return True
-        return False
-
-
-def test_skill_server_prompts_lifecycle_and_dispatch():
+def test_skill_server_prompts_lifecycle_and_dispatch(tmp_path):
     """覆盖 prompts 的 4 个 action + invalid action + 缺参数早退。"""
-    fake_mgr = _FakePromptManager()
+    fake_mgr = skill_server.PromptManager(tmp_path / "synthetic-prompts.json")
     with patch.object(skill_server, "get_prompts", return_value=fake_mgr):
         async def run():
             # 空列表

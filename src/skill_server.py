@@ -20,6 +20,7 @@ except ImportError:
 from . import __version__
 from .verification import reject_unsupported_verification
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
+from .adapters.prompt_text import compact_prompt_detail, prompt_label, prompt_summary, prompt_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
@@ -72,7 +73,7 @@ from .services import (
 )
 from .services.search import invalid_reply_result
 from .services.browser_profiles import normalize_browser_profiles, selection_label
-from .services.prompt_catalog import CompactPromptManager as PromptManager, PromptCatalog, prompt_error_message
+from .services.prompt_catalog import CompactPromptManager as PromptManager, PromptCatalog, name_equivalence, prompt_error_message
 from .services.music_recovery import fetch_music_media_from_chat, music_response_identity
 from .services.media_generation import (
     ImageResolution, MediaGenerationProgress, MediaOutputFormat, MusicDuration, MusicGenre, MusicVocals,
@@ -1763,22 +1764,28 @@ async def prompts(
 
         if action == "list":
             items = mgr.list_all()
-            if not items:
-                return [TextContent(type="text", text="No prompts")]
-            lines = [f"{i}. {p['name']}" for i, p in enumerate(items, 1)]
-            return [TextContent(type="text", text="\n".join(lines))]
+            counts: dict[str, int] = {}
+            for item in items:
+                equivalent = name_equivalence(item["name"])
+                counts[equivalent] = counts.get(equivalent, 0) + 1
+            summaries = []
+            lines = []
+            for i, item in enumerate(items, 1):
+                ambiguous = counts[name_equivalence(item["name"])] > 1
+                label = prompt_label(item["name"])
+                if ambiguous:
+                    label += f" (ID: {prompt_label(item['id'])}; ambiguous name)"
+                lines.append(f"{i}. {label}")
+                summaries.append({**prompt_summary(item), "ambiguous_name": ambiguous})
+            return [prompt_text("\n".join(lines) if lines else "No prompts",
+                                ok=True, action="list", count=len(items), items=summaries)]
 
         elif action == "get":
             if not name:
                 return [TextContent(type="text", text="Name required")]
             prompt = mgr.get_by_name(name)
             if prompt:
-                return [
-                    TextContent(
-                        type="text",
-                        text=f"{prompt['name']}\n---\n{prompt['content']}",
-                    )
-                ]
+                return compact_prompt_detail(prompt)
             return [TextContent(type="text", text="Not found")]
 
         elif action == "create":
@@ -1786,15 +1793,20 @@ async def prompts(
                 return [
                     TextContent(type="text", text="Name and content required")
                 ]
-            mgr.create(name, content, category or "general")
-            return [TextContent(type="text", text=f"Created: {name}")]
+            saved = mgr.upsert(name, content, category)
+            return [prompt_text(f"{saved.outcome.capitalize()}: {prompt_label(saved.name)}",
+                                ok=True, action="create", prompt_id=saved.prompt_id, name=saved.name,
+                                category=saved.category, outcome=saved.outcome)]
 
         elif action == "delete":
             if not name:
                 return [TextContent(type="text", text="Name required")]
-            if mgr.delete(name):
-                return [TextContent(type="text", text=f"Deleted: {name}")]
-            return [TextContent(type="text", text="Not found")]
+            deleted = mgr.delete_receipt(name)
+            if deleted is None:
+                return [TextContent(type="text", text="Not found")]
+            return [prompt_text(f"Deleted: {prompt_label(deleted.name)}", ok=True, action="delete",
+                                prompt_id=deleted.prompt_id, name=deleted.name,
+                                category=deleted.category, outcome=deleted.outcome)]
 
         return [TextContent(type="text", text="Invalid action")]
 
