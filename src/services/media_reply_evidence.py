@@ -301,6 +301,14 @@ class MediaFrame:
             if media is None:
                 media = field(response, "media")
         flags = {name: field(response, name) for name in _RESPONSE_FIELDS if field(response, name) is not None}
+        backend_names = ("observed_backend", "backend", "generator")
+        if candidate is not None and any(field(candidate, name) is not None for name in backend_names):
+            # Backend labels are display observations, not transport or
+            # account evidence. Select all aliases from the same owner.
+            for name in backend_names:
+                flags.pop(name, None)
+                if (label := field(candidate, name)) is not None:
+                    flags[name] = label
         if candidate is None:
             flags.update({name: value for name in _DIRECT_URL_FIELDS
                           if isinstance(value := field(response, name), str)})

@@ -20,6 +20,8 @@ except ImportError:
 from . import __version__
 from .verification import reject_unsupported_verification
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
+from .adapters.artifacts import saved_files_text
+from .adapters.reply_text import media_result_note, render_reply_text
 from .adapters.prompt_text import compact_prompt_detail, prompt_label, prompt_summary, prompt_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
@@ -66,7 +68,6 @@ from .services import (
     artifact_result,
     extract_response_artifacts,
     is_response_queued,
-    response_image_items,
     observed_backend_from_response,
     response_chat_id,
     merge_artifacts,
@@ -1061,7 +1062,7 @@ def _skill_media_result(
     recovered_media: Optional[list] = None,
     saved_media: Optional[_MediaSaveOutcome] = None,
 ) -> tuple[ArtifactResultData, Any]:
-    observed_backend = observed_backend_from_response(response)
+    observed_backend = observed_backend_from_response(response, media_type=media_type)
     artifacts = extract_response_artifacts(
         response,
         media_type=media_type,
@@ -1267,7 +1268,7 @@ async def create(
             requested_model,
             request_model,
             effective_backend,
-            observed_backend=observed_backend_from_response(response),
+            observed_backend=observed_backend_from_response(presentation, media_type=media_type),
             source_chat_id=response_chat_id(response),
         )
         recovered_media = []
@@ -1284,7 +1285,7 @@ async def create(
         saved_media = await _save_generated_media(
             presentation, media_type=media_type, output_dir=output_dir, filename=filename, prompt=prompt,
             media_items=recovered_media or None, requested_model=requested_model, request_model=request_model,
-            effective_backend=effective_backend, observed_backend=observed_backend_from_response(response),
+            effective_backend=effective_backend, observed_backend=observed_backend_from_response(presentation, media_type=media_type),
             source_chat_id=response_chat_id(presentation),
             can_publish=lambda: progress.account_matches() and progress.response_matches(response),
         )
@@ -1304,16 +1305,13 @@ async def create(
             media_type,
             backend_label=effective_backend,
             backend_note=media_request["note"],
+            media_scope=media_type,
         )
-        if data.state == ArtifactState.EMPTY:
-            content[0].text += "\n\nArtifact state: empty (no usable media URI was returned)."
-            if media_type == "video":
-                content[0].text += " Review cleanup status before retrying."
-        elif data.state == ArtifactState.QUEUED:
-            content[0].text += "\n\nArtifact state: queued (no completed media is available yet)."
+        if state := media_result_note(result, style="compact"):
+            content[0].text += f"\n\n{state}"
+        if saved := saved_files_text(saved_media.artifacts):
+            content[0].text += f"\n\n{saved}"
         content = append_artifact_block(content, data.artifacts)
-        if saved_media.lines:
-            content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
         deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
         cleanup = await progress.finalize(
             finalize_remote_chat_cleanup_from_response, response, retain_chat=retain_chat or deferred,
@@ -1470,13 +1468,13 @@ async def edit(
             requested_model,
             request_model,
             effective_backend,
-            observed_backend=observed_backend_from_response(response),
+            observed_backend=observed_backend_from_response(presentation, media_type="image_edit"),
             source_chat_id=response_chat_id(response),
         )
         saved_media = await _save_generated_media(
             presentation, media_type="image", output_dir=output_dir, filename=filename, prompt=prompt,
             requested_model=requested_model, request_model=request_model, effective_backend=effective_backend,
-            observed_backend=observed_backend_from_response(presentation), source_chat_id=response_chat_id(presentation),
+            observed_backend=observed_backend_from_response(presentation, media_type="image_edit"), source_chat_id=response_chat_id(presentation),
             can_publish=lambda: progress.account_matches() and progress.response_matches(response),
         )
         progress.check_response(response)
@@ -1494,10 +1492,13 @@ async def edit(
             "image",
             backend_label=effective_backend,
             backend_note=media_request["note"],
+            media_scope="image_edit",
         )
+        if state := media_result_note(result, style="compact"):
+            content[0].text += f"\n\n{state}"
+        if saved := saved_files_text(saved_media.artifacts):
+            content[0].text += f"\n\n{saved}"
         content = append_artifact_block(content, data.artifacts)
-        if saved_media.lines:
-            content[0].text += "\n\nSaved files:\n" + "\n".join(saved_media.lines)
         deferred = not retain_chat and (data.state == ArtifactState.QUEUED or bool(saved_media.failures))
         cleanup = await progress.finalize(
             finalize_remote_chat_cleanup_from_response, response, retain_chat=retain_chat or deferred,
@@ -1913,39 +1914,20 @@ def _format_response(
     backend_label: str | None = None,
     backend_note: str | None = None,
     *, text_override: str | None = None,
+    media_scope: str | None = None,
 ) -> list[TextContent]:
-    """Format Gemini response to TextContent."""
-    parts = []
-
-    text = response.text if text_override is None else text_override
-    if text:
-        parts.append(text)
-
-    images = response_image_items(response, generated_only=media_type == "image")
-    if images:
-        for i, img in enumerate(images, 1):
-            if hasattr(img, "url") and img.url:
-                parts.append(f"[Image {i}]: {img.url}")
-
-    if hasattr(response, "videos") and response.videos:
-        for i, vid in enumerate(response.videos, 1):
-            if hasattr(vid, "url") and vid.url:
-                parts.append(f"[Video {i}]: {vid.url}")
-
-    if hasattr(response, "audio_url") and response.audio_url:
-        parts.append(f"[Audio]: {response.audio_url}")
-
+    """Render compact compatibility text from selected media observations."""
+    text = render_reply_text(
+        response, style="compact", text_override=text_override,
+        generated_only=media_type == "image", media_type=media_scope,
+        chat_id_reader=extract_remote_chat_id,
+    )
     if backend_label:
         prefix = f"Backend: {backend_label}"
         if backend_note:
             prefix += f"\n{backend_note}"
-        parts.insert(0, prefix + "\n")
-
-    remote_chat_id = extract_remote_chat_id(response)
-    if remote_chat_id:
-        parts.append(f"\n\nRemote chat ID: {remote_chat_id}")
-
-    return [TextContent(type="text", text="".join(parts))]
+        text = prefix + "\n" + text
+    return [TextContent(type="text", text=text)]
 
 
 def main() -> None:

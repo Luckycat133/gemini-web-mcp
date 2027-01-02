@@ -5,6 +5,7 @@
 from pathlib import Path
 from typing import List, Optional
 from ..adapters.mcp_sdk import TextContent
+from ..adapters.reply_text import observed_display_chat_id, render_reply_text
 
 MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_ATTACHMENT_BYTES = 100 * 1024 * 1024
@@ -116,16 +117,7 @@ def validate_optional_video_path(video_path: Optional[str]) -> tuple[bool, Optio
 
 
 def extract_remote_chat_id(response) -> Optional[str]:
-    cid = getattr(response, "cid", None)
-    if isinstance(cid, str) and cid.startswith("c_"):
-        return cid
-
-    metadata = getattr(response, "metadata", None)
-    if isinstance(metadata, list) and metadata:
-        cid = metadata[0]
-        if isinstance(cid, str) and cid.startswith("c_"):
-            return cid
-    return None
+    return observed_display_chat_id(response)
 
 
 def parse_response(
@@ -134,44 +126,13 @@ def parse_response(
     text_override: Optional[str] = None,
     image_items: Optional[list] = None,
     *, show_remote_chat_id: bool = True,
+    media_type: str | None = None,
 ) -> List[TextContent]:
-    """解析 Gemini 响应，提取文本、图片、视频、音乐"""
-    result_parts = []
-    text = text_override if text_override is not None else getattr(response, "text", "")
-    if text:
-        result_parts.append(text)
-
-    images = image_items if image_items is not None else getattr(response, "images", None)
-    if images:
-        for i, img in enumerate(images, 1):
-            info = f"\n\n🖼️ 图片 {i}: {img.title or 'Untitled'}"
-            if hasattr(img, "url") and img.url:
-                info += f"\nURL: {img.url}"
-            if hasattr(img, "alt") and img.alt:
-                info += f"\n描述: {img.alt}"
-            result_parts.append(info)
-
-    if hasattr(response, "videos") and response.videos:
-        for i, vid in enumerate(response.videos, 1):
-            info = f"\n\n🎬 视频 {i}: {vid.title or 'Untitled'}"
-            if hasattr(vid, "url") and vid.url:
-                info += f"\nURL: {vid.url}"
-            result_parts.append(info)
-
-    if hasattr(response, "media") and response.media:
-        for i, m in enumerate(response.media, 1):
-            info = f"\n\n🎵 音乐 {i} (Lyria): {m.title or 'Untitled'}"
-            if hasattr(m, "mp3_url") and m.mp3_url:
-                info += f"\nMP3: {m.mp3_url}"
-            if hasattr(m, "url") and m.url:
-                info += f"\nURL: {m.url}"
-            result_parts.append(info)
-
-    remote_chat_id = extract_remote_chat_id(response)
-    if show_remote_chat_id and remote_chat_id:
-        result_parts.append(f"\n\nRemote chat ID: {remote_chat_id}")
-
-    return [TextContent(type="text", text="".join(result_parts))]
+    """Parse compatibility text without treating metadata as verified media."""
+    return [TextContent(type="text", text=render_reply_text(
+        response, text_override=text_override, image_items=image_items, media_type=media_type,
+        show_remote_chat_id=show_remote_chat_id, chat_id_reader=extract_remote_chat_id,
+    ))]
 
 
 def get_stream_text_piece(response) -> str:
@@ -179,4 +140,5 @@ def get_stream_text_piece(response) -> str:
     text_delta = getattr(response, "text_delta", None)
     if isinstance(text_delta, str) and text_delta:
         return text_delta
-    return getattr(response, "text", "") or ""
+    text = getattr(response, "text", None)
+    return text if isinstance(text, str) else ""

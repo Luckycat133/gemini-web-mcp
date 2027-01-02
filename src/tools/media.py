@@ -12,6 +12,8 @@ from typing import Literal, Optional, cast
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text
+from ..adapters.artifacts import saved_files_text
+from ..adapters.reply_text import media_result_note
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     get_gemini_client,
@@ -44,7 +46,6 @@ from ..services import (
     merge_artifacts,
     observed_backend_from_response,
     response_chat_id,
-    response_image_items,
 )
 from .annotations import MUTATES_REMOTE
 from .utils import parse_response, validate_optional_image_path, validate_optional_video_path
@@ -149,7 +150,7 @@ async def _recover_music_media(client: object, response: object, job: _MediaJob)
         requested_backend=job.requested_model,
         request_model=job.request_model,
         effective_backend=job.backend_label,
-        observed_backend=observed_backend_from_response(response),
+        observed_backend=observed_backend_from_response(response, media_type=job.media_type),
     )
     return recovered_media, recovered_artifacts
 
@@ -158,8 +159,9 @@ async def _recover_music_media(client: object, response: object, job: _MediaJob)
 class _MediaOutcome:
     parsed: list[TextContent]
     artifacts_data: ArtifactResultData
-    result: DomainResult
+    result: DomainResult[ArtifactResultData]
     save_outcome: "_MediaSaveOutcome"
+    has_reply_text: bool
 
 
 async def _build_media_outcome(
@@ -174,14 +176,16 @@ async def _build_media_outcome(
     # Presentation uses a private pre-download receipt; a compatibility
     # saver may mutate its own raw DTO while the original identity is retained
     # separately for cleanup.
-    response = MediaFrame.observe(response).response()
+    presentation = MediaFrame.observe(response).response()
+    response = presentation
+    has_reply_text = bool(presentation.text.strip())
     parsed = parse_response(
         response,
         job.effective_alias,
-        image_items=response_image_items(response, generated_only=True) if job.media_type == "image" else None,
+        media_type=job.media_type,
     )
     remote_chat_id = response_chat_id(response)
-    observed_backend = observed_backend_from_response(response)
+    observed_backend = observed_backend_from_response(response, media_type=job.media_type)
     remote_artifacts = extract_response_artifacts(
         response,
         media_type=job.media_type,
@@ -205,8 +209,8 @@ async def _build_media_outcome(
         source_chat_id=remote_chat_id,
         can_publish=can_publish,
     )
-    if save_outcome.lines:
-        parsed[0].text = f"{parsed[0].text}\n\nSaved files:\n" + "\n".join(save_outcome.lines)
+    if saved := saved_files_text(save_outcome.artifacts):
+        parsed[0].text = f"{parsed[0].text}\n\n{saved}"
     artifacts = merge_artifacts(
         reconcile_remote_media_types(remote_artifacts, save_outcome.artifacts),
         reconcile_remote_media_types(recovered_artifacts, save_outcome.artifacts),
@@ -250,55 +254,24 @@ async def _build_media_outcome(
         empty_suggested_action=video_empty_action,
         empty_retryable=job.media_type != "video",
     )
-    return _MediaOutcome(parsed=parsed, artifacts_data=data, result=result, save_outcome=save_outcome)
+    return _MediaOutcome(parsed=parsed, artifacts_data=data, result=result, save_outcome=save_outcome,
+                         has_reply_text=has_reply_text)
 
 
 def _finalize_media_content(
-    parsed: list[TextContent],
-    job: _MediaJob,
-    data: ArtifactResultData,
-    response: object,
-    save_outcome: "_MediaSaveOutcome",
+    parsed: list[TextContent], job: _MediaJob, result: DomainResult[ArtifactResultData],
+    *, has_reply_text: bool,
 ) -> list[TextContent]:
-    if save_outcome.failures and data.state != ArtifactState.FAILED:
-        parsed[0].text = (
-            f"{parsed[0].text}\n\n"
-            "⚠️ Local artifact save was incomplete; use the remote URI or retry with another output directory."
-        )
+    assert result.data is not None
     note_lines = [f"后端: {job.backend_label}"]
     if job.note:
         note_lines.append(job.note)
     if job.media_type == "image":
         note_lines.append("说明: Pro redo 属于网页生成后的二次操作，不是独立首轮生成模型。")
     content = _prepend_backend_note(parsed, note_lines)
-    if data.state == ArtifactState.FAILED:
-        content[0].text = (
-            f"{content[0].text}\n\n"
-            f"❌ {job.media_type} 产物未能保存或通过本地验证。请检查输出目录后重试。"
-        )
-        return append_artifact_block(content, data.artifacts)
-    if data.state == ArtifactState.EMPTY:
-        empty_message = (
-            f"⚠️ {job.media_type} 请求已完成，但没有返回可验证的媒体产物。"
-            if (getattr(response, "text", "") or "").strip()
-            else f"⚠️ {job.media_type} 请求已完成，但没有返回文本、图片、视频或音乐资源。"
-        )
-        next_step = (
-            "尚未取得可验证的视频产物。"
-            + ("请先检查清理状态；" if data.source_chat_id else "未取得上游聊天 ID；")
-            + "确认任务状态后再决定是否重试。"
-            if job.media_type == "video"
-            else "请检查清理状态，再决定是否重试。"
-        )
-        content[0].text = f"{content[0].text}\n\n{empty_message}{next_step}"
-        return content
-    if data.state == ArtifactState.QUEUED:
-        content[0].text = (
-            f"{content[0].text}\n\n"
-            f"⏳ {job.media_type} 请求已进入上游队列，尚未返回可验证产物。"
-        )
-        return content
-    return append_artifact_block(content, data.artifacts)
+    if state := media_result_note(result, style="primary", has_reply_text=has_reply_text):
+        content[0].text = f"{content[0].text}\n\n{state}"
+    return append_artifact_block(content, result.data.artifacts)
 
 
 def _invalid_image_response(image_error: str | None) -> list[TextContent]:
@@ -518,7 +491,7 @@ def register_media_tools(mcp: MCPServer):
                 client, response, job, output_dir, filename,
                 can_publish=lambda: progress.account_matches() and progress.response_matches(response))
             progress.check_response(response)
-            content = _finalize_media_content(outcome.parsed, job, outcome.artifacts_data, response, outcome.save_outcome)
+            content = _finalize_media_content(outcome.parsed, job, outcome.result, has_reply_text=outcome.has_reply_text)
             deferred = not retain_chat and (
                 outcome.artifacts_data.state == ArtifactState.QUEUED or bool(outcome.save_outcome.failures)
             )
@@ -528,9 +501,10 @@ def register_media_tools(mcp: MCPServer):
                 delete_after_seconds=delete_after_seconds,
                 source=f"gemini_generate_media:{job.media_type}" + (":deferred" if deferred else ""),
             )
-            result = replace(outcome.result, meta=replace(outcome.result.meta, details={**outcome.result.meta.details, "cleanup": cleanup}))
-            result = add_media_cleanup_evidence(result, progress, cleanup)
-            finalized = attach_domain_result(content, result, use_result_data=True)
+            media_result = replace(outcome.result, meta=replace(
+                outcome.result.meta, details={**outcome.result.meta.details, "cleanup": cleanup}))
+            media_result = add_media_cleanup_evidence(media_result, progress, cleanup)
+            finalized = attach_domain_result(content, media_result, use_result_data=True)
             cleanup_finalized = True
             return finalized
         except MediaReplyUnverified as error:

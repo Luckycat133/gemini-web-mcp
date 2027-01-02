@@ -11,13 +11,12 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 import re
-from urllib.parse import urlsplit
 from typing import Any
 
 from gemini_web_core.infrastructure.rpc_parsers import CandidateSourceEvidence, attribution_matches_answer
 from ..domain import DomainWarning
 from .reply_collection import ReplySnapshot, maybe_snapshot
-from .web_urls import is_http_url
+from .web_urls import observed_http_url
 
 # Compact presentation may remove complete, standalone interactive suggestion
 # lines, not a literal tag quoted in an example or embedded in a code block.
@@ -26,11 +25,6 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _TICKS = re.compile(r"`+")
 _RAW_CODE = re.compile(r"<(pre|code|script|style|textarea)(?:[\s>])", re.I)
 _CONTAINER = re.compile(r"^ {0,3}(?:>|[-+*][ \t]|[0-9]{1,9}[.)][ \t])")
-_BAD_PERCENT = re.compile(r"%(?![0-9a-fA-F]{2})")
-_BRACKET_AUTHORITY = re.compile(r"\[[^\[\]]+\](?::[0-9]*)?")
-# These raw characters/format controls cannot be trusted as a usable displayed
-# URL. Percent-escaped bytes, valid Unicode IRIs and query syntax stay exact.
-_BAD_LOCATOR = re.compile(r'[<>"{}`^|\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 _EVIDENCE_STRENGTH = {"retrieved_only": 0, "source_attribution": 1, "citation": 2}
 
 
@@ -153,22 +147,6 @@ def _project_answer(text: str, strip_followups: bool) -> _AnswerProjection:
     return _AnswerProjection(text, min(start, end), end)
 
 
-def _safe_source_url(value: object) -> str | None:
-    # Older citation DTOs pad URLs with ASCII spaces. Apply only that existing
-    # compatibility rule to both source classes; do not trim controls.
-    url = value.strip(" ") if isinstance(value, str) else ""
-    if not is_http_url(url) or _BAD_PERCENT.search(url) or _BAD_LOCATOR.search(url):
-        return None
-    try:
-        url.encode("utf-8", errors="strict")
-        authority = urlsplit(url).netloc
-        if ("[" in authority or "]" in authority) and not _BRACKET_AUTHORITY.fullmatch(authority):
-            return None
-    except (ValueError, UnicodeError):
-        return None
-    return url
-
-
 def _observed_title(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -236,11 +214,11 @@ def _frame_sources(
     citation_role = "citation" if unchanged else "retrieved_only"
     sources: dict[str, ObservedSource] = {}
     for citation in snapshot.citations:
-        url = _safe_source_url(citation.url)
+        url = observed_http_url(citation.url)
         if url is not None:
             _merge_source(sources, ObservedSource(url, _observed_title(citation.title), citation_role))
     for item in snapshot.retrieved_sources:
-        url = _safe_source_url(item.url)
+        url = observed_http_url(item.url)
         if url is not None:
             role = "source_attribution" if _attribution_supports(item, frame, target) else "retrieved_only"
             _merge_source(sources, ObservedSource(url, _observed_title(item.title), role))

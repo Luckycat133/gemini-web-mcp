@@ -409,7 +409,7 @@ async def _save_response(
         response, media_type=record.media_type, output_dir=record.output_dir,
         filename=record.filename or record.operation_id, prompt="", media_items=media_items,
         requested_model=record.requested_model, request_model=record.request_model,
-        effective_backend=record.effective_backend, observed_backend=observed_backend_from_response(response),
+        effective_backend=record.effective_backend, observed_backend=observed_backend_from_response(response, media_type=record.media_type),
         source_chat_id=cid, require_complete=True, can_publish=can_publish,
     )
     if not still_owned():

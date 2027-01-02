@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import mimetypes
 import json
 import shutil
@@ -14,6 +15,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from .reply_collection import maybe_snapshot
+from .reply_media import backend_label, common_observed_backend, media_observations
+from .web_urls import observed_http_url
 
 from ..domain import (
     Artifact,
@@ -62,19 +67,12 @@ def response_chat_id(response: Any) -> str | None:
     return None
 
 
-def observed_backend_from_response(response: Any) -> str | None:
-    for name in ("observed_backend", "backend", "generator"):
-        value = getattr(response, name, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    for collection_name in ("images", "videos", "media"):
-        for item in getattr(response, collection_name, None) or ():
-            for name in ("observed_backend", "backend", "generator"):
-                value = getattr(item, name, None)
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-    return None
-
+def observed_backend_from_response(response: Any, *, media_type: str | None = None) -> str | None:
+    """Only report a consistent observation from the selected and requested media."""
+    reply = maybe_snapshot(response)
+    if reply is None:
+        return None
+    return common_observed_backend(reply, media_observations(reply, media_type=media_type))
 
 def reusable_artifact_uri(value: Any) -> str | None:
     """Browser object URLs expire with their page and cannot locate delivered artifacts."""
@@ -305,81 +303,24 @@ def extract_response_artifacts(
     effective_backend: str | None = None,
     observed_backend: str | None = None,
 ) -> tuple[Artifact, ...]:
-    source_chat_id = response_chat_id(response)
-    observed_backend = observed_backend or observed_backend_from_response(response)
-    artifacts: list[Artifact] = []
-
-    image_items = response_image_items(response, generated_only=media_type in {"image", "image_edit"})
-    for item in image_items if media_type in {None, "image", "image_edit"} else ():
-        uri = reusable_artifact_uri(_string_attr(item, "url"))
-        if uri:
-            artifacts.append(
-                _remote_from_item(
-                    ArtifactKind.IMAGE,
-                    item,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
-    for item in (getattr(response, "videos", None) or ()) if media_type in {None, "video"} else ():
-        uri = reusable_artifact_uri(_string_attr(item, "url"))
-        if uri:
-            artifacts.append(
-                _remote_from_item(
-                    ArtifactKind.VIDEO,
-                    item,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
-    for item in (getattr(response, "media", None) or ()) if media_type in {None, "music"} else ():
-        for attribute in ("mp3_url", "url"):
-            uri = reusable_artifact_uri(_string_attr(item, attribute))
-            if uri:
-                kind = ArtifactKind.AUDIO if attribute == "mp3_url" else ArtifactKind.VIDEO
-                artifacts.append(
-                    _remote_from_item(
-                        kind,
-                        item,
-                        uri,
-                        source_chat_id=source_chat_id,
-                        requested_backend=requested_backend,
-                        request_model=request_model,
-                        effective_backend=effective_backend,
-                        observed_backend=observed_backend,
-                    )
-                )
-    for attribute, kind in (
-        ("image_url", ArtifactKind.IMAGE),
-        ("video_url", ArtifactKind.VIDEO),
-        ("audio_url", ArtifactKind.AUDIO),
-    ):
-        allowed = {"image_url": {None, "image", "image_edit"}, "video_url": {None, "video"},
-                   "audio_url": {None, "music"}}
-        if media_type not in allowed[attribute]:
-            continue
-        uri = reusable_artifact_uri(_string_attr(response, attribute))
-        if uri:
-            artifacts.append(
-                artifact_from_remote(
-                    kind,
-                    uri,
-                    source_chat_id=source_chat_id,
-                    requested_backend=requested_backend,
-                    request_model=request_model,
-                    effective_backend=effective_backend,
-                    observed_backend=observed_backend,
-                )
-            )
-    return merge_artifacts(artifacts)
+    reply = maybe_snapshot(response)
+    if reply is None:
+        return ()
+    source_chat_id = response_chat_id(reply)
+    cards = media_observations(reply, media_type=media_type)
+    observed_backend = common_observed_backend(reply, cards, fallback=observed_backend)
+    return merge_artifacts(
+        _remote_from_item(
+            locator.kind, card.item, locator.uri,
+            source_chat_id=source_chat_id,
+            requested_backend=requested_backend,
+            request_model=request_model,
+            effective_backend=effective_backend,
+            observed_backend=backend_label(card.item) or observed_backend,
+        )
+        for card in cards
+        for locator in card.locators
+    )
 
 
 def merge_artifacts(*groups: Iterable[Artifact]) -> tuple[Artifact, ...]:
@@ -444,6 +385,10 @@ def is_response_queued(response: Any) -> bool:
     return False
 
 
+def _verified_local_receipt(artifact: Artifact) -> bool:
+    return bool(artifact.local_path and artifact.verification.status is ArtifactVerificationStatus.VERIFIED)
+
+
 def artifact_result(
     data: ArtifactResultData,
     *,
@@ -499,17 +444,27 @@ def artifact_result(
     operation_state = OperationState.COMPLETED
     if failed_count or save_failures:
         operation_state = OperationState.PARTIAL
+        remote_observed = any(
+            artifact.state is ArtifactState.REMOTE and observed_http_url(artifact.uri) is not None
+            for artifact in data.artifacts
+        )
+        observation = ("A remote URI was observed but remains unverified." if remote_observed
+                       else "No reusable remote URI was observed.")
         warnings = (
             DomainWarning(
                 code="ARTIFACT_SAVE_PARTIAL",
                 message="At least one artifact location could not be saved or verified.",
-                suggested_action="Use a verified remote URI or retry the local save.",
+                suggested_action=f"{observation} Inspect the original result before retrying only the local save.",
             ),
         )
-    if any(artifact.state == ArtifactState.LOCAL for artifact in data.artifacts):
-        verification_status = "artifact_saved_and_verified"
-    elif any(artifact.state == ArtifactState.LOCAL for artifact in data.input_artifacts):
-        verification_status = "input_artifact_verified"
+    local_outputs = tuple(artifact for artifact in data.artifacts if artifact.state is ArtifactState.LOCAL)
+    local_inputs = tuple(artifact for artifact in data.input_artifacts if artifact.state is ArtifactState.LOCAL)
+    if local_outputs:
+        verification_status = ("artifact_saved_and_verified" if all(map(_verified_local_receipt, local_outputs))
+                               else "artifact_local_unverified")
+    elif local_inputs:
+        verification_status = ("input_artifact_verified" if all(map(_verified_local_receipt, local_inputs))
+                               else "input_artifact_unverified")
     else:
         verification_status = "remote_uri_observed_unverified"
     return DomainResult.success(
@@ -594,7 +549,7 @@ def _remote_from_item(
     return artifact_from_remote(
         kind,
         uri,
-        title=_string_attr(item, "title") or None,
+        title=_observed_title(item),
         size_bytes=getattr(item, "size_bytes", None) or getattr(item, "size", None),
         width=getattr(item, "width", None),
         height=getattr(item, "height", None),
@@ -603,9 +558,15 @@ def _remote_from_item(
     )
 
 
-def _string_attr(value: Any, name: str) -> str:
-    candidate = getattr(value, name, "")
-    return candidate.strip() if isinstance(candidate, str) else ""
+def _observed_title(item: Any) -> str | None:
+    value = getattr(item, "title", None)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        value.encode("utf-8", errors="strict")
+    except UnicodeError:
+        return None
+    return value
 
 
 def _guess_mime_type(location: str) -> str | None:
@@ -705,9 +666,13 @@ def _positive_int(value: Any) -> int | None:
 
 
 def _positive_float(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        return float(value)
-    return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _probe_image_dimensions(path: str) -> tuple[int, int] | None:

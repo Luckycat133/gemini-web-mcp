@@ -10,6 +10,7 @@ from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_text
 from ..adapters.source_text import source_footer
+from ..adapters.reply_text import displayable_chat_id, render_reply_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     get_gemini_client,
@@ -168,20 +169,8 @@ def _analysis_content(
 
 
 def _response_result_text(response: Any) -> str:
-    """Assemble the shared text body: upstream text plus images and chat id."""
-    text = getattr(response, "text", "")
-    result_text = text if isinstance(text, str) else ""
-    if getattr(response, "images", None):
-        result_text += "\n\n📷 Images in response:\n"
-        for i, img in enumerate(response.images, 1):
-            img_info = f"{i}. {img.title or 'Untitled image'}"
-            if hasattr(img, "url"):
-                img_info += f": {img.url}"
-            result_text += f"\n{img_info}"
-    remote_chat_id = response_chat_id(response)
-    if remote_chat_id:
-        result_text += f"\n\nRemote chat ID: {remote_chat_id}"
-    return result_text
+    """Render the same selected media observations as the typed result."""
+    return render_reply_text(response, style="file")
 
 
 @dataclass(frozen=True)
@@ -376,7 +365,7 @@ async def _execute_analysis(
         # The legacy text formatter must consume the same displayed slice as
         # the structured evidence; retain its original error/cancellation seam.
         result_text = _response_result_text(replace(reply, text=evidence.answer))
-        if observer.chat_id and response_chat_id(reply) != observer.chat_id:
+        if displayable_chat_id(observer.chat_id) and response_chat_id(reply) != observer.chat_id:
             result_text += f"\n\nRemote chat ID: {observer.chat_id}"
         if not result.ok:
             result_text = failure_message

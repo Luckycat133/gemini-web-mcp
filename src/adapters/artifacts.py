@@ -6,8 +6,10 @@ from collections.abc import Sequence
 import unicodedata
 
 from .mcp_sdk import TextContent
+from .literal_text import literal_media_label
 
-from ..domain import Artifact, DomainResult
+from ..domain import Artifact, ArtifactKind, DomainResult
+from ..services.web_urls import observed_http_url
 from gemini_web_core.domain.artifacts import ArtifactState, ArtifactVerificationStatus
 from ..domain.operation_text import without_saved_preview
 from gemini_web_core.domain.operations import OperationReadData
@@ -29,10 +31,24 @@ def _single_line(value: str, *, identifier: bool = False) -> str:
             return r"\r"
         if char == "\t":
             return r"\t"
-        if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} or (identifier and char == "`"):
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} or (identifier and char == "`"):
             return f"\\u{ord(char):04x}" if ord(char) <= 0xffff else f"\\U{ord(char):08x}"
         return char
     return "".join(map(render, value))
+
+
+_MEDIA_KINDS = {ArtifactKind.IMAGE, ArtifactKind.VIDEO, ArtifactKind.AUDIO}
+
+
+def _display_uri(artifact: Artifact) -> str | None:
+    if not artifact.uri:
+        return None
+    if artifact.kind in _MEDIA_KINDS:
+        # A historical or local artifact may still carry the raw browser
+        # observation. Retain exact structured data but do not offer an
+        # unusable locator as a human-readable media link.
+        return observed_http_url(artifact.uri) or "(URI unavailable)"
+    return _single_line(artifact.uri)
 
 
 def format_artifact_block(
@@ -47,9 +63,9 @@ def format_artifact_block(
     for artifact in artifacts:
         if compact:
             entry = f"- [{artifact.kind.value}] `{_single_line(artifact.id, identifier=True)}`"
-            location = artifact.local_path or artifact.uri
+            location = _single_line(artifact.local_path) if artifact.local_path else _display_uri(artifact)
             if location:
-                entry += f": {_single_line(location)}"
+                entry += f": {location}"
             if (artifact.state is not ArtifactState.LOCAL or not artifact.local_path
                     or artifact.verification.status is not ArtifactVerificationStatus.VERIFIED):
                 entry += f" ({artifact.state.value}, {artifact.verification.status.value})"
@@ -57,9 +73,9 @@ def format_artifact_block(
             continue
         summary = [f"- [{artifact.kind.value}] `{_single_line(artifact.id, identifier=True)}`", f"state={artifact.state.value}"]
         if artifact.title:
-            summary.append(_single_line(artifact.title))
-        if artifact.uri:
-            summary.append(f"uri={_single_line(artifact.uri)}")
+            summary.append(literal_media_label(artifact.title) if artifact.kind in _MEDIA_KINDS else _single_line(artifact.title))
+        if location := _display_uri(artifact):
+            summary.append(f"uri={location}")
         if artifact.local_path:
             summary.append(f"file={_single_line(artifact.local_path)}")
         if artifact.mime_type:
@@ -90,3 +106,16 @@ def append_artifact_block(
     first = content[0]
     separator = "\n\n" if first.text.strip() else ""
     return [first.model_copy(update={"text": f"{first.text}{separator}{block}"}), *content[1:]]
+
+
+
+def saved_files_text(artifacts: Sequence[Artifact]) -> str:
+    """Present only already verified local save receipts; never reopen a path."""
+    lines = [
+        f"{artifact.kind.value}: {_single_line(artifact.local_path)}"
+        + (f" ({artifact.duration_seconds:.2f}s)" if artifact.duration_seconds is not None else "")
+        for artifact in artifacts
+        if artifact.state is ArtifactState.LOCAL and artifact.local_path
+        and artifact.verification.status is ArtifactVerificationStatus.VERIFIED
+    ]
+    return "Saved files:\n" + "\n".join(lines) if lines else ""

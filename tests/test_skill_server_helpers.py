@@ -1464,7 +1464,10 @@ def test_compact_creation_retains_unfinished_chat_until_result_is_available(monk
     result = _run(skill_server.create(background=False, prompt="a short video", type="video"))
 
     assert result[0].meta["domain_result"]["data"]["state"] == "queued"
-    assert scheduled == [{"retain_chat": True, "delete_after_seconds": None, "source": "skill_create:video:deferred"}]
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+
+    assert scheduled == [{"retain_chat": True, "delete_after_seconds": None,
+                          "source": "skill_create:video:deferred", "expected_account": current_account_key()}]
 
 
 def test_compact_creation_respects_explicit_retention(monkeypatch):
@@ -1473,7 +1476,10 @@ def test_compact_creation_respects_explicit_retention(monkeypatch):
     result = _run(skill_server.create(background=False, prompt="image", type="image", retain_chat=True))
     assert result[0].meta["domain_result"]["data"]["state"] == "empty"
     kwargs = skill_server.finalize_remote_chat_cleanup_from_response.await_args.kwargs
-    assert kwargs == {"retain_chat": True, "delete_after_seconds": None, "source": "skill_create:image"}
+    from gemini_web_core.infrastructure.account_identity import current_account_key
+
+    assert kwargs == {"retain_chat": True, "delete_after_seconds": None,
+                      "source": "skill_create:image", "expected_account": current_account_key()}
 
 
 def test_compact_music_disables_generation_deadline_without_mutating_shared_client(monkeypatch):

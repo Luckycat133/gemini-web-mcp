@@ -233,6 +233,9 @@ class ReplySnapshot:
     status: str | None = None
     state: str | None = None
     _mcp_model_selection: ModelSelection | None = None
+    # None is the legacy adapter without generated-image provenance; an
+    # explicit empty tuple is authoritative evidence of no generated images.
+    generated_images: tuple[ReplyMedia, ...] | None = None
 
     @property
     def cid(self) -> str | None:
@@ -289,11 +292,19 @@ def snapshot_reply(response: Any) -> ReplySnapshot:
     )
     # Read selected candidate fields rather than trusting a duck-typed reply's
     # top-level text or artifacts to agree with its selected candidate.
-    images = field(owner, "images")
-    if images is None and selection is not None:
-        images = (*sequence(field(owner, "web_images")), *sequence(field(owner, "generated_images")))
+    absent = object()
+    web_images = field(owner, "web_images", absent) if selection is not None else absent
+    raw_generated = field(owner, "generated_images", absent) if selection is not None else absent
+    typed_image_provenance = web_images is not absent or raw_generated is not absent
+    # An explicitly empty/malformed generated collection is not absence of
+    # provenance, and a selected web image cannot become generated output.
+    images = ((*sequence(web_images), *sequence(raw_generated)) if typed_image_provenance
+              else field(owner, "images"))
+    generated_images = _media(raw_generated) if typed_image_provenance else None
     videos = field(owner, "generated_videos", field(owner, "videos")) if selection is not None else field(owner, "videos")
     media = field(owner, "generated_media", field(owner, "media")) if selection is not None else field(owner, "media")
+    backend_names = ("observed_backend", "backend", "generator")
+    backend_owner = owner if any(field(owner, name) is not None for name in backend_names) else response
     return ReplySnapshot(
         identity=identity, text=text, text_delta=delta, is_cumulative=cumulative,
         citations=citations, retrieved_sources=(
@@ -301,11 +312,13 @@ def snapshot_reply(response: Any) -> ReplySnapshot:
         ),
         images=_media(images), videos=_media(videos), media=_media(media),
         image_url=_text(field(owner, "image_url")), video_url=_text(field(owner, "video_url")),
-        audio_url=_text(field(owner, "audio_url")), observed_backend=_text(field(response, "observed_backend")),
-        backend=_text(field(response, "backend")), generator=_text(field(response, "generator")),
+        audio_url=_text(field(owner, "audio_url")),
+        observed_backend=_text(field(backend_owner, "observed_backend")),
+        backend=_text(field(backend_owner, "backend")), generator=_text(field(backend_owner, "generator")),
         queued=field(response, "queued") is True, operation_state=_text(field(response, "operation_state")),
         status=_text(field(response, "status")), state=_text(field(response, "state")),
         _mcp_model_selection=_model_selection(response),
+        generated_images=generated_images,
     )
 
 
