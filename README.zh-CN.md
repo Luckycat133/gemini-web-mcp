@@ -27,6 +27,8 @@
 ### 模块化生态与桌面端 App
 - **[Gemini Web Studio（`gemini-web-app`）](https://github.com/Luckycat133/gemini-web-app)**：原生 macOS 14+ SwiftUI 桌面端与菜单栏控制中心，支持 `api` / `mcp` / `approve` 独立安装配置、实时队列与并发调度（`max_concurrency` / `max_queue`）、高可读日志、内置 Cookie 刷新，并提供 [Open Control Plane HTTP API v1 规范](https://github.com/Luckycat133/gemini-web-app/blob/main/docs/CONTROL_PLANE_SPEC.md) 供社区开发 Windows / Web / TUI 客户端。
 - **[gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway)**：独立本地 Anthropic（`/v1/messages`）+ OpenAI（`/v1/chat/completions`、`/v1/images/generations`、`/v1/images/edits`）HTTP 网关。
+- **[flow-music-mcp](https://github.com/Luckycat133/flow-music-mcp)**：独立 Google Flow Music MCP 服务器与 CLI（Lyria 4 完整歌曲、Producer Chat、分轨、音频上传、项目/歌单、AI 音乐视频，支持 Studio 零感 Chrome Cookie 自动同步）。
+- **[google-flow-mcp](https://github.com/Luckycat133/google-flow-mcp)**：独立 Google Flow MCP 服务器与 CLI（`flow.google.com` 额度、221 模型目录、项目/场景/合集管理、媒体检索下载、状态轮询与 Applets）。
 
 ---
 

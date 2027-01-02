@@ -25,7 +25,7 @@
 
 HTTP Chat preserves upstream 1095 error text and the selected model. Text attachments share the SDK generation lane to avoid cross-request upload interruption; fileless Helium Chat (and legacy `hydrogen` alias) can still run concurrently. Active and queued turns protect their remote chat and serial lock from idle cleanup; unverified outcomes remain retained.
 
-> **Status: `0.25.40` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver))**
+> **Status: `0.25.40` — Part of the modular Gemini Web Ecosystem ([Gemini Web Studio macOS App](https://github.com/Luckycat133/gemini-web-app) · [gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway) · [gemini-web-core](https://github.com/Luckycat133/gemini-web-core) · [gemini-auto-approver](https://github.com/Luckycat133/gemini-auto-approver) · [flow-music-mcp](https://github.com/Luckycat133/flow-music-mcp) · [google-flow-mcp](https://github.com/Luckycat133/google-flow-mcp))**
 
 > [!NOTE]
 > **Unofficial research & local-only tool:** Not affiliated with Google. Uses reverse-engineered Gemini Web behavior, which may violate Google Terms of Service and carry account restriction risk (use the official Gemini / Vertex AI API for production or ToS-compliant workloads). Runs 100% locally (`127.0.0.1`) with zero telemetry—session cookies and request data stay on your machine.
@@ -36,6 +36,8 @@ Prefer a native UI instead of managing CLI flags and cookie helpers by hand?
 
 - **[Gemini Web Studio (`gemini-web-app`)](https://github.com/Luckycat133/gemini-web-app)**: Native macOS 14+ SwiftUI desktop & menu bar hub for installing/managing `api`, `mcp`, and `approve` modules independently, monitoring live queues (`max_concurrency` / `max_queue`), reading structured logs, and refreshing cookies. Documents an [Open Control Plane HTTP API v1](https://github.com/Luckycat133/gemini-web-app/blob/main/docs/CONTROL_PLANE_SPEC.md) for community **Windows / Web / TUI** clients.
 - **[gemini-web-gateway](https://github.com/Luckycat133/gemini-web-gateway)**: Standalone local Anthropic (`/v1/messages`) & OpenAI (`/v1/chat/completions`, `/v1/images/generations`, `/v1/images/edits`) HTTP gateway with sticky-session caching and per-model concurrency lanes.
+- **[flow-music-mcp](https://github.com/Luckycat133/flow-music-mcp)**: Standalone MCP server & CLI for Google Flow Music (Lyria 4 full songs, Producer Chat, stems, uploads, projects/playlists, AI music videos, zero-touch Studio Chrome cookie auto-sync).
+- **[google-flow-mcp](https://github.com/Luckycat133/google-flow-mcp)**: Standalone MCP server & CLI for Google Flow (`flow.google.com` credits, 221-model catalog, projects/scenes/collections, media search/download, status polling & applets).
 
 ## What It Does
 

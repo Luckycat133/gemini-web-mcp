@@ -9,6 +9,8 @@
 - Companion HTTP API Gateway (Anthropic + OpenAI + Responses): https://github.com/Luckycat133/gemini-web-gateway
 - Companion Shared Core: https://github.com/Luckycat133/gemini-web-core
 - Companion macOS Auto-Approver: https://github.com/Luckycat133/gemini-auto-approver
+- Companion Flow Music MCP & CLI: https://github.com/Luckycat133/flow-music-mcp
+- Companion Google Flow MCP & CLI: https://github.com/Luckycat133/google-flow-mcp
 
 ## 8 Unified MCP Tools
 - `ask-gemini`: Chat, web grounding, multimodal image/PDF/file understanding, and Gemini 4 (`auto`, `helium`, `neon`, `carbon`).
