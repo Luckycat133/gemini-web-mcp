@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from . import __version__
+from .cli_contract import SchemaVersionAction
 
 
 def _parse_bool(value: str) -> bool:
@@ -35,13 +36,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--compact", action="store_true", help="Emit single-line compact JSON.")
+    parser.add_argument("--json", action="store_true", help="Emit pure machine-readable JSON on stdout (diagnostics to stderr).")
+    parser.add_argument(
+        "--json-schema-version",
+        action=SchemaVersionAction,
+        help="Print the CLI JSON envelope schema version and exit 0.",
+    )
     sub = parser.add_subparsers(
         dest="command",
         required=True,
         metavar=(
             "{doctor,models,quotas,inventory,public-links,library,notebooks,"
             "gems,skills,scheduled,tasks,history,chats,preferences,cleanup,"
-            "approve-tasks,refresh-cookies}"
+            "purge,capture-drift,approve-tasks,refresh-cookies}"
         ),
     )
 
@@ -296,6 +303,23 @@ def _build_parser() -> argparse.ArgumentParser:
         p_ca.add_argument("--limit", type=int, default=50)
         p_ca.add_argument("--offset", type=int, default=0)
         p_ca.add_argument("--include-completed", action="store_true")
+
+    # Safe local state purge
+    p_purge = sub.add_parser("purge", help="Safely inspect or prune stale local api-media, locks, and expired SQLite rows.")
+    p_purge.add_argument("--dry-run", action="store_true", help="Preview candidates without deleting anything.")
+    p_purge.add_argument("--yes", action="store_true", help="Confirm deletion without interactive TTY prompt.")
+    p_purge.add_argument("--json", action="store_true", dest="sub_json", help="Emit machine-readable JSON (requires --yes or --dry-run).")
+    p_purge.add_argument("--max-age-hours", type=float, default=24.0, help="Minimum file/row age in hours before purging (default: 24).")
+    p_purge.add_argument("--keep-completed", type=int, default=1000, help="Number of recent completed cleanup rows to retain (default: 1000).")
+    p_purge.add_argument("--state-dir", default=None, help="Override gemini-web-mcp state directory path.")
+
+    # Masked protocol-drift capture
+    p_drift = sub.add_parser("capture-drift", help="Capture or diff redacted Gemini Web protocol metadata (HAR / WIZ / CDP).")
+    p_drift.add_argument("--har", default=None, help="Path to a recorded HAR file to scrub and diff.")
+    p_drift.add_argument("--wiz-file", default=None, help="Path to a saved WIZ_global_data JSON or HTML file.")
+    p_drift.add_argument("--cdp-url", default=None, help="Chrome DevTools HTTP endpoint (e.g. http://127.0.0.1:9222).")
+    p_drift.add_argument("--output", default=None, help="Write 0o600 O_NOFOLLOW redacted JSON report to this path.")
+    p_drift.add_argument("--json", action="store_true", dest="sub_json", help="Emit pure machine-readable JSON on stdout.")
 
     # Retired HTTP API gateway redirect (hidden from --help, exits 2 with migration hint)
     p_serve = sub.add_parser("serve")

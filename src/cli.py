@@ -13,12 +13,22 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from . import __version__ as __version__
+from .cli_capture_drift import run_capture_drift as run_capture_drift
+from .cli_contract import (
+    CLI_SCHEMA_VERSION as CLI_SCHEMA_VERSION,
+    ERROR_KINDS as ERROR_KINDS,
+    CliUsageError as CliUsageError,
+    classify_error_kind as classify_error_kind,
+    configure_stderr_logging as configure_stderr_logging,
+    finalize_cli_envelope as finalize_cli_envelope,
+)
 from .cli_dispatch import _dispatch_spec as _dispatch_spec
 from .cli_parser import (
     _build_parser as _build_parser,
     _parse_bool as _parse_bool,
     _parse_json_object as _parse_json_object,
 )
+from .cli_purge import run_purge as run_purge
 from .cli_session import (
     _apply_restored_cookie_manager as _apply_restored_cookie_manager,
     _call_account_tool as _call_account_tool,
@@ -132,6 +142,28 @@ def _dispatch_args(args: argparse.Namespace, label: str) -> dict[str, Any]:
             cookie_values = read_input_fn() if args.stdin else None
             run_refresh_fn = getattr(facade, "_run_refresh_cookies", _run_refresh_cookies)
             return asyncio.run(run_refresh_fn(cookie_values))
+        if args.command == "purge":
+            purge_fn = getattr(facade, "run_purge", run_purge)
+            json_mode = bool(getattr(args, "json", False) or getattr(args, "sub_json", False))
+            sys_mod = getattr(facade, "sys", sys)
+            return purge_fn(
+                dry_run=bool(args.dry_run),
+                yes=bool(args.yes),
+                json_mode=json_mode,
+                max_age_hours=args.max_age_hours,
+                keep_completed=args.keep_completed,
+                state_dir=args.state_dir,
+                stdin=sys_mod.stdin,
+                stderr=sys_mod.stderr,
+            )
+        if args.command == "capture-drift":
+            drift_fn = getattr(facade, "run_capture_drift", run_capture_drift)
+            return drift_fn(
+                har_path=args.har,
+                wiz_file=args.wiz_file,
+                cdp_url=args.cdp_url,
+                output_path=args.output,
+            )
         if args.command == "doctor":
             restore_fn = getattr(facade, "_restore_cli_browser_session", _restore_cli_browser_session)
             restored = restore_fn()
@@ -170,10 +202,11 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
     parser = _build_parser()
     args = parser.parse_args(argv)
     facade = _cli_facade()
+    configure_stderr_logging()
     load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)
     load_env_fn()
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
-    return _dispatch_args(args, label)
+    return finalize_cli_envelope(_dispatch_args(args, label))
 
 
 async def _run_approve_tasks(watch: bool = False) -> dict[str, Any]:
@@ -212,13 +245,39 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
     facade = _cli_facade()
+    configure_stderr_logging()
     compact = bool(args.compact)
     load_env_fn = getattr(facade, "load_mcp_env_defaults", load_mcp_env_defaults)
     load_env_fn()
     label = f"{args.command} {args.subcommand}" if getattr(args, "subcommand", None) else args.command
+    exit_code: int | None = None
+    caught_exc: BaseException | None = None
     try:
         envelope = _dispatch_args(args, label)
+    except CliUsageError as exc:
+        caught_exc = exc
+        exit_code = exc.exit_code
+        envelope = {
+            "ok": False,
+            "command": label,
+            "tool": None,
+            "data": None,
+            "text": None,
+            "error": {"code": exc.code, "message": str(exc), "error_kind": exc.error_kind},
+        }
+    except KeyboardInterrupt as exc:
+        caught_exc = exc
+        exit_code = 130
+        envelope = {
+            "ok": False,
+            "command": label,
+            "tool": None,
+            "data": None,
+            "text": None,
+            "error": {"code": "INTERRUPTED", "message": "Interrupted by user.", "error_kind": "interrupted"},
+        }
     except Exception as exc:
+        caught_exc = exc
         envelope = {
             "ok": False,
             "command": label,
@@ -230,11 +289,14 @@ def main(argv: list[str] | None = None) -> None:
         auth_reason = getattr(exc, "auth_reason", None)
         if args.command == "refresh-cookies" and isinstance(auth_reason, str):
             envelope["error"]["auth_reason"] = auth_reason
+    envelope = finalize_cli_envelope(envelope, exc=caught_exc)
     indent = None if compact else 2
     out_stream = getattr(facade, "sys", sys).stdout
     out_stream.write(json.dumps(envelope, ensure_ascii=False, indent=indent) + "\n")
     out_stream.flush()
-    raise SystemExit(0 if envelope.get("ok") else 1)
+    if exit_code is None:
+        exit_code = 0 if envelope.get("ok") else 1
+    raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
