@@ -38,7 +38,7 @@ from .search import (
     response_evidence, source_warnings,
 )
 from .web_urls import is_http_url, looks_like_http_uri
-from .source_evidence import _suggestion_suffix_start
+from .source_evidence import substantive_answer_text
 from .understanding_evidence import (
     InputAcknowledgment, contains_label_controls, frame_inline_text, is_utf8_text,
     observed_input_markers, reportable_text,
@@ -626,8 +626,7 @@ def _remote_support(outcome: UnderstandInputOutcome, evidence: ResponseEvidence)
 
 
 def _analysis_present(answer: str) -> bool:
-    suffix = _suggestion_suffix_start(answer)
-    return bool((answer if suffix is None else answer[:suffix]).strip())
+    return bool(substantive_answer_text(answer))
 
 
 def _with_final_outcomes(

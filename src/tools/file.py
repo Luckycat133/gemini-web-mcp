@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 from ..adapters.mcp_sdk import MCPServer, TextContent
 
 from ..adapters import append_artifact_block, attach_domain_result, domain_text
-from ..adapters.source_text import source_footer
+from ..adapters.file_analysis_text import analysis_display, analysis_failure_text, analysis_warnings_text
+from ..adapters.literal_text import literal_media_label
 from ..adapters.reply_text import displayable_chat_id, render_reply_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
@@ -18,7 +19,8 @@ from gemini_web_core.client_wrapper import (
     finalize_remote_chat_cleanup_from_response,
     schedule_remote_chat_cleanup,
 )
-from gemini_web_core.constants import is_generation_failure_reply, resolve_model_name
+from gemini_web_core.constants import resolve_model_name
+from gemini_web_core.domain.results import classify_exception
 from ..domain import (
     Artifact,
     ArtifactKind,
@@ -34,15 +36,18 @@ from ..services import (
     artifact_exception_result,
     artifact_from_local_path,
     artifact_from_remote,
-    artifact_result,
-    classify_artifact_state,
     extract_response_artifacts,
     observed_backend_from_response,
     response_chat_id,
 )
 from ..services.attachment_observation import AttachmentObservation, invalidate_attachment_artifact
-from ..services.reply_collection import ReplyCallbackSnapshots, ReplyIdentity, ReplyShapeChanged
-from ..services.search import ResponseEvidence, response_evidence, source_warnings
+from ..services.file_analysis_projection import (
+    AnalysisObservation, AnalysisPresentationChanged, AnalysisProjection, input_evidence,
+    project_analysis, with_analysis_observation,
+)
+from ..services.reply_collection import ReplyCallbackSnapshots, ReplyIdentity, ReplyShapeChanged, ReplySnapshot
+from ..services.source_evidence import ResponseEvidence, response_evidence
+from ..services.understanding_evidence import is_utf8_text
 from ..services.web_urls import is_http_url
 from .annotations import MUTATES_REMOTE
 from .utils import validate_local_file_path
@@ -149,14 +154,17 @@ async def _generate_analysis(client: Any, prompt: str, *, observer: _AnalysisCle
 
 def _validate_file_path(file_path: str) -> tuple[bool, str]:
     """验证文件路径安全性，防止路径遍历攻击。"""
-    return validate_local_file_path(file_path)
+    if not is_utf8_text(file_path):
+        return False, "文件路径必须是有效 UTF-8 文本"
+    valid, value = validate_local_file_path(file_path, preserve_whitespace=True)
+    return valid, value
 
 
 def _validate_url(url: str) -> tuple[bool, str]:
     """Use the same credential-free HTTP(S) policy as mixed-input analysis."""
     if not url:
         return False, "URL 不能为空"
-    return (True, url) if is_http_url(url) else (False, "URL 格式无效")
+    return (True, url) if is_utf8_text(url) and is_http_url(url) else (False, "URL 格式无效")
 
 
 def _analysis_content(
@@ -202,11 +210,11 @@ def _analysis_failure_response(error: Exception, context: _AnalysisContext, mess
         operation=context.operation,
     )
     result = _with_cleanup_registration_warning(result, None if isinstance(error, PermissionError) else observer)
-    return attach_domain_result(
-        [TextContent(type="text", text=message)],
-        result,
-        use_result_data=True,
-    )
+    result = with_analysis_observation(result, AnalysisObservation(
+        state="request_failed", input_evidence=input_evidence(context.source_artifact),
+    ))
+    content = _analysis_content(analysis_warnings_text(analysis_failure_text(message, result), result), data)
+    return attach_domain_result(content, result, use_result_data=True)
 
 
 def _with_cleanup_registration_warning(result: DomainResult[Any], observer: _AnalysisCleanupObserver | None,
@@ -232,18 +240,19 @@ def _invalid_analysis_input_response(
 ) -> list[TextContent]:
     data = ArtifactResultData(
         state=ArtifactState.FAILED,
-        requested_model=requested_model,
+        requested_model=requested_model if is_utf8_text(requested_model) else None,
         media_type=media_type,
     )
+    safe_message = literal_media_label(error_message, description=True)
     return domain_text(
-        DomainResult.failure(
+        with_analysis_observation(DomainResult.failure(
             DomainErrorCode.INVALID_ARGUMENT,
-            error_message,
+            safe_message,
             data=data,
             suggested_action=suggested_action,
             verification_status="input_rejected",
-        ),
-        f"❌ {error_message}",
+        ), AnalysisObservation(state="input_rejected", input_evidence="input_rejected")),
+        f"❌ {safe_message}",
         use_result_data=True,
     )
 
@@ -269,8 +278,8 @@ async def _init_analysis_client(initial_owner: str | None) -> tuple[Any, str]:
 
 
 def _analysis_result(
-    response: Any, context: _AnalysisContext, chat_id: str | None, *, evidence: ResponseEvidence,
-) -> DomainResult[ArtifactResultData]:
+    response: ReplySnapshot, context: _AnalysisContext, chat_id: str | None, *, evidence: ResponseEvidence,
+) -> AnalysisProjection:
     observed_backend = observed_backend_from_response(response)
     source_artifact = replace(context.source_artifact, source_chat_id=chat_id, observed_backend=observed_backend)
     outputs = extract_response_artifacts(
@@ -278,42 +287,15 @@ def _analysis_result(
         request_model=context.request_model, effective_backend=context.effective_backend,
         observed_backend=observed_backend,
     )
-    outputs = tuple(replace(artifact, source_chat_id=chat_id) for artifact in outputs)
-    state = classify_artifact_state(response, outputs)
-    if state is ArtifactState.EMPTY and evidence.answer:
-        # The legacy artifact contract uses the input locator's state for a
-        # textual analysis. It is not a substitute for an observed answer.
-        state = source_artifact.state
-    rejected = is_generation_failure_reply(evidence.answer) and not any(
-        artifact.state in {ArtifactState.LOCAL, ArtifactState.REMOTE} for artifact in outputs)
-    if rejected:
-        state = ArtifactState.FAILED
     data = ArtifactResultData(
-        state=state, artifacts=outputs, input_artifacts=(source_artifact,),
+        state=ArtifactState.EMPTY,
+        artifacts=tuple(replace(artifact, source_chat_id=chat_id) for artifact in outputs),
+        input_artifacts=(source_artifact,),
         requested_model=context.requested_model, request_model=context.request_model,
         effective_backend=context.effective_backend, observed_backend=observed_backend,
         source_chat_id=chat_id, media_type=context.media_type,
     )
-    result = (DomainResult.failure(
-        DomainErrorCode.UPSTREAM_REJECTED if rejected else DomainErrorCode.UPSTREAM_CHANGED,
-        "Gemini returned an analysis failure notice." if rejected else "Gemini returned no usable analysis.",
-        data=data, requested_backend=context.requested_model, effective_backend=context.effective_backend,
-        verification_status="upstream_analysis_failure_observed" if rejected else "upstream_analysis_missing",
-    ) if rejected or state is ArtifactState.EMPTY else artifact_result(data))
-    warnings = list(result.warnings)
-    warnings.extend(source_warnings(evidence.sources))
-    if (result.ok and source_artifact.uri and not any(
-            source.url == source_artifact.uri and source.role in {"citation", "source_attribution"}
-            for source in evidence.sources)):
-        warnings.append(DomainWarning(
-            code="input_remote_access_unverified",
-            message="Remote source access unverified; the input URI was provided but matching reply-source evidence was not observed.",
-        ))
-    return replace(result, warnings=tuple(warnings), meta=replace(result.meta, details={
-        **result.meta.details, "grounding_state": evidence.grounding_state.value,
-        "sources": evidence.sources, "observed_source_count": evidence.observed_source_count,
-        "observed_retrieved_only_count": evidence.observed_retrieved_only_count,
-    }))
+    return project_analysis(response, evidence, data)
 
 
 def _valid_finalization(cleanup: Any, observer: _AnalysisCleanupObserver) -> bool:
@@ -360,32 +342,38 @@ async def _execute_analysis(
         if observation is not None and not observation.matches():
             raise _AnalysisAttachmentChanged()
         evidence = response_evidence((), reply)
-        result = _analysis_result(reply, context, observer.chat_id, evidence=evidence)
-        assert result.data is not None
-        # The legacy text formatter must consume the same displayed slice as
-        # the structured evidence; retain its original error/cancellation seam.
-        result_text = _response_result_text(replace(reply, text=evidence.answer))
+        projected = _analysis_result(reply, context, observer.chat_id, evidence=evidence)
+        # The original formatter remains the error/cancellation seam. A
+        # pending or terminal notice never supplies its draft as answer text.
+        body = _response_result_text(replace(reply, text=projected.answer))
         if displayable_chat_id(observer.chat_id) and response_chat_id(reply) != observer.chat_id:
-            result_text += f"\n\nRemote chat ID: {observer.chat_id}"
-        if not result.ok:
-            result_text = failure_message
-        elif result.data.state is ArtifactState.QUEUED:
-            result_text = "Analysis is queued; a completed analysis was not observed."
-        else:
-            if file_path is not None:
-                result_text = f"✅ Successfully analyzed {Path(file_path).name}\n\n{result_text}"
-            result_text += source_footer(evidence.sources)
-        if any(w.code == "input_remote_access_unverified" for w in result.warnings):
-            result_text += "\n\nRemote source access unverified."
-        content = _analysis_content(result_text, result.data)
+            body += f"\n\nRemote chat ID: {observer.chat_id}"
+        result_text, answer_offset = analysis_display(projected, body, file_path=file_path,
+                                                      failure_message=failure_message)
+        assert projected.result.data is not None
+        content = _analysis_content(result_text, projected.result.data)
+        result = projected.bind_visible_answer(content[0].text, answer_offset)
+        assert result.data is not None
         observer.require_scope()
 
         if result.data.state is not ArtifactState.QUEUED:
-            cleanup = await finalize_remote_chat_cleanup_from_response(
-                observer.finalization_target(response), retain_chat=retain_chat,
-                delete_after_seconds=delete_after_seconds, source=context.operation,
-                client=client, expected_account=owner,
-            )
+            # Projection does not change finalization ownership or policy.
+            # If only cleanup confirmation fails, retain the already observed
+            # reply and let the existing interrupted policy settle its chat.
+            try:
+                cleanup = await finalize_remote_chat_cleanup_from_response(
+                    observer.finalization_target(response), retain_chat=retain_chat,
+                    delete_after_seconds=delete_after_seconds, source=context.operation,
+                    client=client, expected_account=owner,
+                )
+            except (OSError, RuntimeError) as error:
+                observer.require_scope()
+                if isinstance(error, PermissionError) or classify_exception(error).error_code not in {
+                    DomainErrorCode.INTERNAL_ERROR.value, DomainErrorCode.NETWORK_ERROR.value,
+                    DomainErrorCode.TIMED_OUT.value,
+                }:
+                    raise
+                cleanup = None
             observer.require_scope()
             cleanup_finalized = _valid_finalization(cleanup, observer)
             if observation is not None and not observation.matches():
@@ -401,6 +389,9 @@ async def _execute_analysis(
             result = _with_cleanup_registration_warning(result, observer, cleanup)
         else:
             result = _with_cleanup_registration_warning(result, observer)
+        # Cleanup diagnostics arrive after the selected answer is composed.
+        # Appending them does not invalidate its existing codepoint receipt.
+        content[0] = content[0].model_copy(update={"text": analysis_warnings_text(content[0].text, result)})
         return attach_domain_result(content, result, use_result_data=True)
     except _AnalysisAttachmentChanged:
         data = ArtifactResultData(
@@ -413,17 +404,26 @@ async def _execute_analysis(
             data=data, requested_backend=context.requested_model, effective_backend=context.effective_backend,
             verification_status="input_file_identity_changed",
         )
-        return domain_text(result, failure_message, use_result_data=True)
-    except _AnalysisIdentityChanged:
+        result = with_analysis_observation(result, AnalysisObservation(
+            state="unverified", input_evidence="input_identity_changed",
+        ))
+        return attach_domain_result(_analysis_content(analysis_failure_text(failure_message, result), data), result, use_result_data=True)
+    except (_AnalysisIdentityChanged, AnalysisPresentationChanged) as error:
         data = ArtifactResultData(state=ArtifactState.FAILED, input_artifacts=(context.source_artifact,),
                                  requested_model=context.requested_model, request_model=context.request_model,
                                  effective_backend=context.effective_backend, media_type=context.media_type)
         result = DomainResult.failure(
-            DomainErrorCode.UPSTREAM_CHANGED, "Gemini returned inconsistent reply identities.",
+            DomainErrorCode.UPSTREAM_CHANGED,
+            "Selected reply could not be represented faithfully." if isinstance(error, AnalysisPresentationChanged)
+            else "Gemini returned inconsistent reply identities.",
             data=data, requested_backend=context.requested_model, effective_backend=context.effective_backend,
-            verification_status="upstream_response_identity_mismatch",
+            verification_status=("upstream_analysis_presentation_unverified" if isinstance(error, AnalysisPresentationChanged)
+                                 else "upstream_response_identity_mismatch"),
         )
-        return domain_text(result, failure_message, use_result_data=True)
+        result = with_analysis_observation(result, AnalysisObservation(
+            state="unverified", input_evidence=input_evidence(context.source_artifact),
+        ))
+        return attach_domain_result(_analysis_content(analysis_failure_text(failure_message, result), data), result, use_result_data=True)
     except asyncio.TimeoutError as error:
         return _analysis_failure_response(error, context, timeout_message, observer)
     except Exception as error:
@@ -437,7 +437,7 @@ async def _execute_analysis(
 
 
 def _url_analysis_prompt(analysis_prompt: Optional[str], valid_url: str) -> str:
-    if analysis_prompt:
+    if analysis_prompt and analysis_prompt.strip():
         return (
             f"{analysis_prompt}\n\n"
             f"URL: {valid_url}\n"
@@ -472,6 +472,11 @@ def register_file_tools(mcp: MCPServer) -> None:
             model: 模型选择 (flash-lite/flash/pro; fast/thinking 为兼容别名)
         """
         initial_owner = current_account_key()
+        if any(value is not None and not is_utf8_text(value) for value in (analysis_prompt, model, thinking_level)):
+            return _invalid_analysis_input_response(
+                "Analysis arguments must be valid UTF-8 text.", "Provide valid Unicode input.",
+                requested_model=model, media_type="file_analysis",
+            )
         is_safe, safe_path_or_error = _validate_file_path(file_path)
         if not is_safe:
             return _invalid_analysis_input_response(
@@ -498,7 +503,8 @@ def register_file_tools(mcp: MCPServer) -> None:
                 requested_model=model, media_type="file_analysis",
             )
         context = _AnalysisContext(model, model_name, model_name, "file_analysis", "gemini_upload_file", source_artifact)
-        prompt = analysis_prompt or "Please analyze this file and tell me what you see."
+        prompt = (analysis_prompt if analysis_prompt and analysis_prompt.strip()
+                  else "Please analyze this file and tell me what you see.")
         return await _execute_analysis(context, prompt, initial_owner=initial_owner, thinking_level=thinking_level,
                                        retain_chat=retain_chat, delete_after_seconds=delete_after_seconds,
                                        file_path=safe_path, observation=observation)
@@ -522,6 +528,11 @@ def register_file_tools(mcp: MCPServer) -> None:
             model: 模型选择
         """
         initial_owner = current_account_key()
+        if any(value is not None and not is_utf8_text(value) for value in (analysis_prompt, model, thinking_level)):
+            return _invalid_analysis_input_response(
+                "Analysis arguments must be valid UTF-8 text.", "Provide valid Unicode input.",
+                requested_model=model, media_type="url_analysis",
+            )
         is_valid, valid_url_or_error = _validate_url(url)
         if not is_valid:
             return _invalid_analysis_input_response(

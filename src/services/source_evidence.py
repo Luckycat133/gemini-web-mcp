@@ -117,6 +117,12 @@ def _suggestion_suffix_start(text: str) -> int | None:
     return start
 
 
+def substantive_answer_text(answer: str) -> str:
+    """Ignore only a complete, top-level interactive-suggestion suffix for classification."""
+    suffix = _suggestion_suffix_start(answer)
+    return (answer if suffix is None else answer[:suffix]).strip()
+
+
 @dataclass(frozen=True)
 class _AnswerProjection:
     raw: str

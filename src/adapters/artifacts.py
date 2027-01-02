@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import html
 import unicodedata
 
 from .mcp_sdk import TextContent
@@ -37,16 +38,21 @@ def _single_line(value: str, *, identifier: bool = False) -> str:
     return "".join(map(render, value))
 
 
+def _display_local_path(value: str) -> str:
+    """Unshortened local path; escape only ambiguous row/markup delimiters."""
+    return html.escape(_single_line(value), quote=False).replace("|", r"\|")
+
+
 _MEDIA_KINDS = {ArtifactKind.IMAGE, ArtifactKind.VIDEO, ArtifactKind.AUDIO}
 
 
 def _display_uri(artifact: Artifact) -> str | None:
     if not artifact.uri:
         return None
-    if artifact.kind in _MEDIA_KINDS:
+    if artifact.kind in _MEDIA_KINDS or artifact.state is ArtifactState.REMOTE:
         # A historical or local artifact may still carry the raw browser
         # observation. Retain exact structured data but do not offer an
-        # unusable locator as a human-readable media link.
+        # unusable locator as a human-readable remote link.
         return observed_http_url(artifact.uri) or "(URI unavailable)"
     return _single_line(artifact.uri)
 
@@ -63,7 +69,7 @@ def format_artifact_block(
     for artifact in artifacts:
         if compact:
             entry = f"- [{artifact.kind.value}] `{_single_line(artifact.id, identifier=True)}`"
-            location = _single_line(artifact.local_path) if artifact.local_path else _display_uri(artifact)
+            location = _display_local_path(artifact.local_path) if artifact.local_path else _display_uri(artifact)
             if location:
                 entry += f": {location}"
             if (artifact.state is not ArtifactState.LOCAL or not artifact.local_path
@@ -73,11 +79,11 @@ def format_artifact_block(
             continue
         summary = [f"- [{artifact.kind.value}] `{_single_line(artifact.id, identifier=True)}`", f"state={artifact.state.value}"]
         if artifact.title:
-            summary.append(literal_media_label(artifact.title) if artifact.kind in _MEDIA_KINDS else _single_line(artifact.title))
+            summary.append(literal_media_label(artifact.title))
         if location := _display_uri(artifact):
             summary.append(f"uri={location}")
         if artifact.local_path:
-            summary.append(f"file={_single_line(artifact.local_path)}")
+            summary.append(f"file={_display_local_path(artifact.local_path)}")
         if artifact.mime_type:
             summary.append(f"mime={_single_line(artifact.mime_type)}")
         if artifact.size_bytes is not None:
@@ -112,7 +118,7 @@ def append_artifact_block(
 def saved_files_text(artifacts: Sequence[Artifact]) -> str:
     """Present only already verified local save receipts; never reopen a path."""
     lines = [
-        f"{artifact.kind.value}: {_single_line(artifact.local_path)}"
+        f"{artifact.kind.value}: {_display_local_path(artifact.local_path)}"
         + (f" ({artifact.duration_seconds:.2f}s)" if artifact.duration_seconds is not None else "")
         for artifact in artifacts
         if artifact.state is ArtifactState.LOCAL and artifact.local_path
