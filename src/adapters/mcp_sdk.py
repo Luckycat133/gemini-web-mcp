@@ -110,22 +110,34 @@ class MCPServer(SDKMCPServer):
             raise ValueError("Offline verification requires strict tools and no business lifecycle.")
         super().__init__(*args, **kwargs)
         self._strict_arguments = strict_arguments
+        self._strict_input_tools: set[str] = set()
         self._domain_failures_as_tool_errors = domain_failures_as_tool_errors
         self._verification_only = verification_only
 
+    def require_strict_tool_arguments(self, name: str) -> None:
+        """Opt a specific private-data tool into closed wire inputs.
+
+        Other compatibility tools and their output projection are unchanged.
+        """
+        self._strict_input_tools.add(name)
+
     async def list_tools(self) -> list[Tool]:
         tools = [_compact_content_output(tool) for tool in await super().list_tools()]
-        if not self._strict_arguments:
-            return tools
+        if self._strict_arguments:
+            return [
+                tool.model_copy(update={"input_schema": _compact_input_schema(tool.input_schema)})
+                for tool in tools
+            ]
         return [
-            tool.model_copy(update={"input_schema": _compact_input_schema(tool.input_schema)})
+            tool.model_copy(update={"input_schema": {**tool.input_schema, "additionalProperties": False}})
+            if tool.name in self._strict_input_tools else tool
             for tool in tools
         ]
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Any = None,
     ) -> CallToolResult | InputRequiredResult:
-        if not self._strict_arguments:
+        if not self._strict_arguments and name not in self._strict_input_tools:
             return await super().call_tool(name, arguments, context)
         tool = next((item for item in await self.list_tools() if item.name == name), None)
         if tool is not None:
@@ -136,6 +148,9 @@ class MCPServer(SDKMCPServer):
                 raise ToolError("Unknown tool arguments. Use the advertised input schema.")
             if not Draft202012Validator(schema).is_valid(arguments):
                 raise ToolError("Invalid tool arguments. Use the advertised input schema.")
+        if not self._strict_arguments:
+            # A per-tool input opt-in does not change compatibility output.
+            return await super().call_tool(name, arguments, context)
         if self._verification_only and (name != "ask-gemini" or arguments != {"prompt": ""}):
             raise ToolError("Verification-only server accepts only the auth-free blank text probe.")
         result = await super().call_tool(name, arguments, context)

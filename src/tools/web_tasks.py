@@ -5,6 +5,8 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from pydantic import StrictInt, StrictStr
+
 from ..adapters import domain_error_boundary, domain_failure_text, domain_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
 from gemini_web_core.client_wrapper import get_gemini_client, initialize_client
@@ -16,6 +18,7 @@ from gemini_web_core.services.web_context_transport import (
 )
 from ..services.web_tasks import WebTaskDependencies, WebTaskService
 from ..services.task_progress import TaskProgressService
+from ..services.task_read_evidence import current_task_read_client, guarded_task_client
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from .annotations import DESTRUCTIVE_REMOTE, READS_PRIVATE_REMOTE
 
@@ -26,12 +29,12 @@ logger = logging.getLogger(__name__)
 
 
 async def _get(client: Any, chat_id: str) -> WebTask | None:
-    item = await fetch_task_metadata(client, chat_id)
+    item = await fetch_task_metadata(guarded_task_client(client), chat_id)
     return WebTask(**item) if item is not None else None
 
 
 async def _list(client: Any, limit: int, token: str | None) -> WebTaskPage[WebTask]:
-    page = await fetch_task_metadata_page(client, limit, token)
+    page = await fetch_task_metadata_page(guarded_task_client(client), limit, token)
     return WebTaskPage(items=tuple(WebTask(**item) for item in page["items"]),
                        next_page_token=page["next_page_token"],
                        unaddressable_count=page["unaddressable_count"])
@@ -62,12 +65,12 @@ def _schedule_service() -> "TaskScheduleService":
 
 def _progress_service(candidate_id: str | None = None) -> TaskProgressService:
     async def exact(cid: str, rid: str) -> dict[str, Any] | None:
-        return await fetch_task_progress_turn(get_gemini_client(), cid, rid, candidate_id)
+        return await fetch_task_progress_turn(current_task_read_client(), cid, rid, candidate_id)
 
     async def latest(cid: str) -> dict[str, Any] | None:
-        return await fetch_task_progress_turn(get_gemini_client(), cid)
+        return await fetch_task_progress_turn(current_task_read_client(), cid)
 
-    return TaskProgressService(initialize_client, exact, latest, current_account_key)
+    return TaskProgressService(initialize_client, exact, latest, current_account_key, client_provider=get_gemini_client)
 
 
 async def _read_task(
@@ -75,12 +78,18 @@ async def _read_task(
     page_token: str | None, max_chars: int, response_id: str | None, candidate_id: str | None,
 ) -> DomainResult[Any]:
     if action == "list":
+        if chat_id is not None or response_id is not None or candidate_id is not None:
+            return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task list accepts pagination, not a Task or turn ID.")
         return await _service().list_tasks(limit=limit, page_token=page_token)
     if action == "get":
+        if page_token is not None or response_id is not None or candidate_id is not None:
+            return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task get accepts one chat_id, not a cursor or turn ID.")
         return await _service().get_task(chat_id or "", max_chars=max_chars)
-    if bool(response_id) != bool(candidate_id):
+    if action != "progress" or page_token is not None:
+        return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Task progress requires an exact chat and optional turn IDs.")
+    if (response_id is None) != (candidate_id is None):
         return DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "Provide both response_id and candidate_id.")
-    if response_id and candidate_id:
+    if response_id is not None and candidate_id is not None:
         return await _progress_service(candidate_id).read_exact_turn(chat_id or "", response_id, candidate_id)
     return await _progress_service().read_latest_task(chat_id or "")
 
@@ -95,16 +104,19 @@ def _present(result: DomainResult[Any]) -> list[TextContent]:
 
 
 def register_web_task_reads(mcp: MCPServer) -> None:
+    mcp.require_strict_tool_arguments("gemini_tasks")
+
     @mcp.tool(annotations=READS_PRIVATE_REMOTE)
     @domain_error_boundary("gemini_tasks", logger)
     async def gemini_tasks(
-        action: Literal["list", "get", "progress"] = "list", chat_id: str | None = None,
-        limit: int = 20, page_token: str | None = None, max_chars: int = 800,
-        response_id: str | None = None, candidate_id: str | None = None,
+        action: Literal["list", "get", "progress"] = "list", chat_id: StrictStr | None = None,
+        limit: StrictInt = 20, page_token: StrictStr | None = None, max_chars: StrictInt = 800,
+        response_id: StrictStr | None = None, candidate_id: StrictStr | None = None,
     ) -> list[TextContent]:
         """Read Gemini Task metadata or activity without running or changing a task.
 
-        list is paginated. get and progress require an exact Task chat_id.
+        list is paginated and does not accept Task or turn IDs. get and
+        progress require an exact Task chat_id, not a list cursor.
         progress returns activity labels for the latest verified turn, or for
         both response_id and candidate_id. Latest progress can expose a pending
         approval and its native Task link. Read answers by operation handle.
@@ -113,14 +125,16 @@ def register_web_task_reads(mcp: MCPServer) -> None:
 
 
 def register_web_task_tools(mcp: MCPServer) -> None:
+    mcp.require_strict_tool_arguments("gemini_tasks")
+
     @mcp.tool(annotations=DESTRUCTIVE_REMOTE)
     @domain_error_boundary("gemini_tasks", logger)
     async def gemini_tasks(
         action: Literal["list", "get", "rename", "pin", "unpin", "delete", "progress", "list_schedules", "get_schedule", "create_schedule",
-                        "update_schedule", "pause_schedule", "resume_schedule", "delete_schedule"] = "list", chat_id: str | None = None,
-        limit: int = 20, page_token: str | None = None, max_chars: int = 800,
-        schedule_id: str | None = None, schedule: dict[str, Any] | None = None, offset: int = 0,
-        response_id: str | None = None, candidate_id: str | None = None,
+                        "update_schedule", "pause_schedule", "resume_schedule", "delete_schedule"] = "list", chat_id: StrictStr | None = None,
+        limit: StrictInt = 20, page_token: StrictStr | None = None, max_chars: StrictInt = 800,
+        schedule_id: str | None = None, schedule: dict[str, Any] | None = None, offset: StrictInt = 0,
+        response_id: StrictStr | None = None, candidate_id: StrictStr | None = None,
         title: str | None = None,
     ) -> list[TextContent]:
         """Manage Task metadata, activity and schedules. Chat schedules are separate.
@@ -144,7 +158,11 @@ def register_web_task_tools(mcp: MCPServer) -> None:
         if title is not None and action != "rename":
             result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT, "title is only valid for rename.")
         elif action in ("list", "get", "progress"):
-            result = await _read_task(action, chat_id, limit, page_token, max_chars, response_id, candidate_id)
+            if schedule_id is not None or schedule is not None or offset != 0:
+                result = DomainResult.failure(DomainErrorCode.INVALID_ARGUMENT,
+                                              "Task reads do not accept schedule arguments.")
+            else:
+                result = await _read_task(action, chat_id, limit, page_token, max_chars, response_id, candidate_id)
         elif action in ("rename", "pin", "unpin"):
             result = await _service().update_task(cast(TaskMetadataAction, action), chat_id or "", title)
         elif action == "delete":

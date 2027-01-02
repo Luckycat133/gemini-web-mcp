@@ -253,7 +253,7 @@
   </qa_pair>
   <qa_pair>
     <question>Does gemini_tasks list or get read private conversation answers, and what proves deletion?</question>
-    <answer>The focused gemini_tasks exposes read-only list, get and progress. A list with unsupported conversation IDs includes their count with partial verification. The account-full version includes exact Task deletion and is marked destructive. Deletion is verified by an independent exact read.</answer>
+    <answer>The focused gemini_tasks exposes read-only list, get and progress, bound to the original initialized account and exact requested observation. A list with unsupported conversation IDs includes their count with partial verification; malformed, repeated or nonadvancing evidence is not verified absence. Get and progress require exact identities, not an ignored cursor or incomplete turn. The account-full version includes exact Task deletion and is marked destructive. Deletion is verified by an independent exact read.</answer>
   </qa_pair>
   <qa_pair>
     <question>How should an agent answer a Gemini Task confirmation card without replaying it or deleting the unfinished conversation?</question>

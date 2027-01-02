@@ -73,6 +73,7 @@ CONTRACT_TESTS = (
     "tests/test_notebook_admin.py",
     "tests/test_notebooklm_service.py",
     "tests/test_web_tasks_service.py",
+    "tests/test_task_read_evidence.py",
     "tests/test_web_context_transport.py",
     "tests/test_task_progress.py",
     "tests/test_task_schedules_service.py",

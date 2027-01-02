@@ -459,10 +459,16 @@ def test_list_validates_before_any_transport_call(limit: Any, page_token: Any):
 
 
 def test_list_fences_after_await_and_switch_is_refused():
-    transport = FakeTransport(
-        page=WebTaskPage(items=(_task(),), next_page_token=None),
-        account_sequence=["acct", "acct", "other"],
-    )
+    transport = FakeTransport(page=WebTaskPage(items=(_task(),), next_page_token=None))
+    original = transport.list_tasks
+
+    async def switched(*args):
+        page = await original(*args)
+        transport.account = "other"
+        return page
+
+    # Bind the switch to the actual read, not a count of identity probes.
+    transport.list_tasks = switched
     result = _run(_service(transport).list_tasks())
     assert result.ok is False
     assert result.error_code == "AUTH_REQUIRED"
@@ -600,9 +606,15 @@ def test_get_missing_pin_stays_none():
 
 
 def test_get_fences_after_await_and_switch_is_refused():
-    transport = FakeTransport(
-        tasks={CHAT_ID: _task()}, account_sequence=["acct", "acct", "other"]
-    )
+    transport = FakeTransport(tasks={CHAT_ID: _task()})
+    original = transport.get_task
+
+    async def switched(*args):
+        task = await original(*args)
+        transport.account = "other"
+        return task
+
+    transport.get_task = switched
     result = _run(_service(transport).get_task(CHAT_ID))
     assert result.ok is False
     assert result.error_code == "AUTH_REQUIRED"

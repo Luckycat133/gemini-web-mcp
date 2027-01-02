@@ -753,10 +753,13 @@ JSON 输出中的 `accepted=true` 仅表示 RPC 返回了可解析的确认；�
 
 账号面提供 `list`、`get`、`rename`、`pin`、`unpin`、`delete`、`progress` 和 Task 计划管理操作。`list/get` 只读紧凑元数据。`rename` 接受 `title`。改名和置顶只写目标字段，独立读回验证，值已匹配时跳过写请求。`delete` 要求明确删除意图与准确 `c_` ID，并独立核验不存在。聚合工具的整体注解为 destructive。已发送但未核验的写入不可盲目重复。
 
-- `chat_id`: str - get/rename/pin/unpin/delete 的准确 Task 聊天 ID
-- `limit`: int - 列表页大小，默认 20
-- `page_token`: str - 继续读取返回的下一页
-- `max_chars`: int - get 描述的字符窗口，默认 800
+- `chat_id`: str - get/progress/rename/pin/unpin/delete 的准确 `c_` Task 聊天 ID
+- `limit`: int - 列表页大小，默认 20，最大 100
+- `page_token`: str - 仅 list，继续读取返回的下一页
+- `max_chars`: int - get 描述的字符窗口，默认 800，最大 4000
+- `response_id` / `candidate_id`: str - progress 的准确 `r_` / `rc_` ID，必须同时提供或同时省略（仅观察最新已核验轮次）
+
+list 不接受 Task 或轮次 ID，get/progress 不接受列表游标，避免将明确目标静默扩大为更广的私密读取。每页最多返回所请求的条目数；无法提供支持的聊天 ID 的原生目标会单独计数并标记 partial。重复、停滞或损坏游标，以及无法验证的账号/客户端/元数据均不会冒充已核验结果。页末仅表示本次目录观察，不证明整个账号没有其他 Task。进度在原账号、准确轮次和有限截止内观察，保留准确的原生待批准提示；不会发送确认、恢复或重新生成。
 
 发起 Task 使用功能面的 `gemini_run_task`，完整回答通过其 `operation_id` 读取。Task 计划通过 `list_schedules`、`get_schedule`、`create_schedule`、`update_schedule`、`pause_schedule`、`resume_schedule`、`delete_schedule` 管理；下面的聊天定时工具不管理 Task 计划。进度仅返回有限活动名称、工具名和计数，不推断步骤成功。浏览器查看和输入见下文。
 

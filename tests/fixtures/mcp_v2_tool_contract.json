@@ -139,7 +139,7 @@
       },
       {
         "annotations_sha256": "bbca3f90a8f37a2e09188309470b131134c395dbc4eccad15de06d2c2f94f06a",
-        "input_schema_sha256": "50a5676f0d4de90bfb713fd98f4a3f50faadc32e005b6d64207fe2d143d83743",
+        "input_schema_sha256": "75cf22c445b337739cd05a94acd18f2ef2983fbc1176f28c39a0a5daac7067a9",
         "name": "gemini_tasks",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       }

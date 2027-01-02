@@ -59,6 +59,12 @@ from gemini_web_core.domain.web_tasks import (
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.services.deadlines import await_before_deadline
 
+from .task_read_evidence import (
+    TASK_INIT_TIMEOUT, TASK_READ_TIMEOUT, TaskReadError, TaskReadScope,
+    begin_task_read, valid_page_token, valid_task_identity,
+    valid_timeout, verified_task, verified_task_page,
+)
+
 _logger = logging.getLogger(__name__)
 
 
@@ -74,6 +80,8 @@ class WebTaskDependencies:
     account_key_provider: Callable[[], str | None] = current_account_key
     readback_delays: tuple[float, ...] = ()
     update_metadata: Callable[[Any, str, TaskMetadataField, str | bool], Awaitable[None]] | None = None
+    read_timeout: float = TASK_READ_TIMEOUT
+    initialization_timeout: float = TASK_INIT_TIMEOUT
 
 
 class WebTaskService:
@@ -85,7 +93,36 @@ class WebTaskService:
                 or any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 5
                        for value in delays)):
             raise ValueError("Invalid Task deletion read-back delays.")
+        if not valid_timeout(dependencies.read_timeout) or not valid_timeout(dependencies.initialization_timeout):
+            raise ValueError("Invalid Task read timeouts.")
         self._dependencies = dependencies
+
+    async def _begin_read(self, contracts: tuple[tuple[str, dict[str, Any]], ...]) -> TaskReadScope:
+        dep = self._dependencies
+        return await begin_task_read(
+            dep.client_initializer, dep.account_key_provider, dep.client_provider,
+            init_timeout=dep.initialization_timeout, read_timeout=dep.read_timeout, contracts=contracts,
+        )
+
+    @staticmethod
+    def _read_failure(error: Exception, scope: TaskReadScope | None, *, operation: str,
+                      chat_id: str | None = None) -> DomainResult[Any]:
+        # A malformed projection or failing dependency may have changed
+        # accounts; old-account data is never included in a read failure.
+        if scope is not None:
+            try:
+                scope.check()
+            except Exception as changed:
+                error = changed
+        details = {"service": "web_tasks", "operation": operation}
+        if chat_id is not None:
+            details["chat_id"] = chat_id
+        if isinstance(error, TaskReadError):
+            return DomainResult.failure(error.code, str(error), verification_status=error.verification, details=details)
+        if isinstance(error, TimeoutError):
+            return DomainResult.failure(DomainErrorCode.TIMED_OUT, "Task metadata read timed out.",
+                                        verification_status=STATUS_READ_ERROR, details=details)
+        return result_from_exception(error, logger=_logger, operation=f"web_tasks.{operation}")
 
     # ------------------------------------------------------------------ list
 
@@ -96,68 +133,30 @@ class WebTaskService:
         if rejection is not None:
             return rejection
 
-        original_owner = self._account_identity()
-        client: Any = None
+        scope: TaskReadScope | None = None
         try:
-            # Automatic browser authentication may bind the account during
-            # initialization. Existing project clients are synchronous objects,
-            # so the provider is called synchronously and never awaited.
-            await self._dependencies.client_initializer()
-            client = self._dependencies.client_provider()
-        except Exception as exc:
-            return result_from_exception(
-                exc, logger=_logger, operation="web_tasks.initialize_client"
+            scope = await self._begin_read((("tasks.list", {"page_size": limit, "next_page_token": page_token}),))
+            page = verified_task_page(
+                await scope.invoke(self._dependencies.list_tasks, scope.client, limit, page_token),
+                limit=limit, requested_cursor=page_token,
             )
-
-        owner = self._account_identity()
-        if owner is None:
-            return self._list_failure(
-                DomainErrorCode.AUTH_REQUIRED,
-                "Gemini account identity is required before tasks can be listed.",
-                STATUS_ACCOUNT_REQUIRED,
+            summaries = tuple(self._to_summary(task) for task in page.items)
+            scope.check()
+            warnings = (DomainWarning(code="unaddressable_task_goals",
+                                      message="Some Task entries lack a supported conversation ID."),) if page.unaddressable_count else ()
+            return DomainResult.success(
+                WebTaskPage(items=summaries, next_page_token=page.next_page_token,
+                            unaddressable_count=page.unaddressable_count),
+                operation_state=OperationState.PARTIAL if warnings else OperationState.COMPLETED,
+                verification_status="partial_task_page" if warnings else STATUS_VERIFIED,
+                warnings=warnings,
+                details={"service": "web_tasks", "operation": "list_tasks"},
             )
-        if original_owner is not None and original_owner != owner:
-            return self._list_failure(
-                DomainErrorCode.AUTH_REQUIRED,
-                "The account changed while initializing the client; no tasks were read.",
-                STATUS_ACCOUNT_MISMATCH,
-            )
-
-        try:
-            page = await self._dependencies.list_tasks(client, limit, page_token)
-        except Exception as exc:
-            return result_from_exception(
-                exc, logger=_logger, operation="web_tasks.list_tasks"
-            )
-        # Fence the account before trusting the upstream page.
-        if self._account_identity() != owner:
-            return self._list_failure(
-                DomainErrorCode.AUTH_REQUIRED,
-                "The account changed while reading tasks; the page is not trusted.",
-                STATUS_ACCOUNT_MISMATCH,
-            )
-
-        summaries: list[WebTaskSummary] = []
-        for task in page.items:
-            if not is_valid_remote_chat_id(task.chat_id):
-                return DomainResult.failure(
-                    DomainErrorCode.VERIFICATION_FAILED,
-                    "A listed task has a malformed chat identity; the page is not trusted.",
-                    verification_status=STATUS_READ_ERROR,
-                    details={"service": "web_tasks", "operation": "list_tasks"},
-                )
-            summaries.append(self._to_summary(task))
-
-        warnings = (DomainWarning(code="unaddressable_task_goals",
-                                  message="Some Task entries lack a supported conversation ID."),) if page.unaddressable_count else ()
-        return DomainResult.success(
-            WebTaskPage(items=tuple(summaries), next_page_token=page.next_page_token,
-                        unaddressable_count=page.unaddressable_count),
-            operation_state=OperationState.PARTIAL if warnings else OperationState.COMPLETED,
-            verification_status="partial_task_page" if warnings else STATUS_VERIFIED,
-            warnings=warnings,
-            details={"service": "web_tasks", "operation": "list_tasks"},
-        )
+        except Exception as error:
+            return self._read_failure(error, scope, operation="list_tasks")
+        finally:
+            if scope is not None:
+                scope.close()
 
     # ------------------------------------------------------------------ get
 
@@ -168,89 +167,36 @@ class WebTaskService:
         if rejection is not None:
             return rejection
 
-        original_owner = self._account_identity()
-        client: Any = None
+        scope: TaskReadScope | None = None
         try:
-            await self._dependencies.client_initializer()
-            client = self._dependencies.client_provider()
-        except Exception as exc:
-            return result_from_exception(
-                exc, logger=_logger, operation="web_tasks.initialize_client"
+            scope = await self._begin_read((("tasks.get", {"chat_id": chat_id}),))
+            observed = await scope.invoke(self._dependencies.get_task, scope.client, chat_id)
+            if observed is None:
+                # The core transport accepts only an exact native NOT_FOUND
+                # response as absence; the original owner remains bound.
+                scope.check()
+                return DomainResult.failure(
+                    DomainErrorCode.SESSION_NOT_FOUND,
+                    f"The task {chat_id} is not visible to this account.",
+                    verification_status=STATUS_ABSENT,
+                    details={"service": "web_tasks", "operation": "get_task", "chat_id": chat_id},
+                )
+            task = verified_task(observed, exact_id=chat_id)
+            description, description_truncated = self._truncate_description(task.description, max_chars)
+            scope.check()
+            return DomainResult.success(
+                WebTaskGetData(chat_id=task.chat_id, description=description,
+                               description_truncated=description_truncated,
+                               upstream_status=task.upstream_status, is_pinned=task.is_pinned,
+                               created_at=task.created_at, updated_at=task.updated_at),
+                verification_status=STATUS_VERIFIED,
+                details={"service": "web_tasks", "operation": "get_task", "chat_id": chat_id},
             )
-
-        owner = self._account_identity()
-        if owner is None:
-            return self._get_failure(
-                chat_id,
-                DomainErrorCode.AUTH_REQUIRED,
-                "Gemini account identity is required before a task can be read.",
-                STATUS_ACCOUNT_REQUIRED,
-            )
-        if original_owner is not None and original_owner != owner:
-            return self._get_failure(
-                chat_id,
-                DomainErrorCode.AUTH_REQUIRED,
-                "The account changed while initializing the client; no task was read.",
-                STATUS_ACCOUNT_MISMATCH,
-            )
-
-        try:
-            task = await self._dependencies.get_task(client, chat_id)
-        except Exception as exc:
-            return result_from_exception(
-                exc, logger=_logger, operation="web_tasks.get_task"
-            )
-        # Fence the account before trusting the fetched task: a switch during
-        # a None-returning read is an account mismatch, not trusted absence.
-        if self._account_identity() != owner:
-            return self._get_failure(
-                chat_id,
-                DomainErrorCode.AUTH_REQUIRED,
-                "The account changed while reading the task; it is not trusted.",
-                STATUS_ACCOUNT_MISMATCH,
-            )
-
-        if task is None:
-            # Authoritative absence: the task is not visible to this account.
-            return DomainResult.failure(
-                DomainErrorCode.SESSION_NOT_FOUND,
-                f"The task {chat_id} is not visible to this account.",
-                verification_status=STATUS_ABSENT,
-                details={
-                    "service": "web_tasks",
-                    "operation": "get_task",
-                    "chat_id": chat_id,
-                },
-            )
-
-        if task.chat_id != chat_id:
-            return DomainResult.failure(
-                DomainErrorCode.VERIFICATION_FAILED,
-                "The fetched task identifies a different chat; no task data is returned.",
-                verification_status=STATUS_WRONG_IDENTITY,
-                details={
-                    "service": "web_tasks",
-                    "operation": "get_task",
-                    "chat_id": chat_id,
-                },
-            )
-
-        description, description_truncated = self._truncate_description(
-            task.description, max_chars
-        )
-        return DomainResult.success(
-            WebTaskGetData(
-                chat_id=task.chat_id,
-                description=description,
-                description_truncated=description_truncated,
-                upstream_status=task.upstream_status,
-                is_pinned=task.is_pinned,
-                created_at=task.created_at,
-                updated_at=task.updated_at,
-            ),
-            verification_status=STATUS_VERIFIED,
-            details={"service": "web_tasks", "operation": "get_task", "chat_id": chat_id},
-        )
+        except Exception as error:
+            return self._read_failure(error, scope, operation="get_task", chat_id=chat_id)
+        finally:
+            if scope is not None:
+                scope.close()
 
     async def update_task(self, action: TaskMetadataAction, chat_id: str,
                           title: str | None = None) -> DomainResult[WebTaskMetadataUpdateData]:
@@ -596,7 +542,7 @@ class WebTaskService:
 
     @staticmethod
     def _valid_page_token(value: Any) -> bool:
-        return value is None or (isinstance(value, str) and len(value) <= 4096)
+        return valid_page_token(value, allow_empty=True)
 
     @staticmethod
     def _valid_max_chars(value: Any) -> bool:
@@ -628,7 +574,7 @@ class WebTaskService:
     def _reject_invalid_get(
         self, chat_id: str, max_chars: int
     ) -> DomainResult[WebTaskGetData] | None:
-        if not is_valid_remote_chat_id(chat_id):
+        if not valid_task_identity(chat_id):
             return DomainResult.failure(
                 DomainErrorCode.INVALID_ARGUMENT,
                 "chat_id must be a Gemini Web chat identifier starting with c_.",
@@ -664,26 +610,6 @@ class WebTaskService:
             is_pinned=task.is_pinned,
             created_at=task.created_at,
             updated_at=task.updated_at,
-        )
-
-    def _list_failure(
-        self, code: DomainErrorCode, message: str, status: str
-    ) -> DomainResult[WebTaskPage]:
-        return DomainResult.failure(
-            code,
-            message,
-            verification_status=status,
-            details={"service": "web_tasks", "operation": "list_tasks"},
-        )
-
-    def _get_failure(
-        self, chat_id: str, code: DomainErrorCode, message: str, status: str
-    ) -> DomainResult[WebTaskGetData]:
-        return DomainResult.failure(
-            code,
-            message,
-            verification_status=status,
-            details={"service": "web_tasks", "operation": "get_task", "chat_id": chat_id},
         )
 
     def _delete_failure(
