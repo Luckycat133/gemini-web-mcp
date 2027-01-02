@@ -28,11 +28,14 @@ def refresh_fixture(monkeypatch, tmp_path):
     manager = SimpleNamespace(
         current=SimpleNamespace(psid="same-owner"),
         update_cookie=AsyncMock(),
-        _verify_cookie_candidates=AsyncMock(return_value=BrowserCookieDiscovery(cookies=new, source="browser_stdin:Default")),
+        _verify_cookie_candidates=AsyncMock(
+            return_value=BrowserCookieDiscovery(cookies=new, source="browser_stdin:Default")
+        ),
         discover_browser_cookies=lambda **_kwargs: BrowserCookieDiscovery(reason="BROWSER_COOKIE_ACCESS_DENIED"),
     )
     # This is synchronous in production; record calls without creating coroutines.
     updates = []
+
     def update(*args, **kwargs):
         if "guard" in kwargs and not kwargs["guard"]():
             return False
@@ -44,8 +47,11 @@ def refresh_fixture(monkeypatch, tmp_path):
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: manager)
     # Also isolate the old implementation for its failing-regression check.
     from gemini_web_core import client_wrapper
+
     monkeypatch.setattr(client_wrapper, "reset_client_async", AsyncMock())
-    monkeypatch.setattr(client_wrapper, "initialize_client", AsyncMock(side_effect=client_manager.ClientAuthenticationRequired()))
+    monkeypatch.setattr(
+        client_wrapper, "initialize_client", AsyncMock(side_effect=client_manager.ClientAuthenticationRequired())
+    )
     return SimpleNamespace(cache=cache, old=old, new=new, original=original, manager=manager, updates=updates)
 
 
@@ -145,7 +151,9 @@ def test_account_drift_before_atomic_commit_preserves_old_cache(refresh_fixture,
 
 def test_same_cookie_values_still_require_successful_publication(refresh_fixture, monkeypatch):
     f = refresh_fixture
-    f.manager._verify_cookie_candidates.return_value = BrowserCookieDiscovery(cookies=f.old, source="browser_cached:Default")
+    f.manager._verify_cookie_candidates.return_value = BrowserCookieDiscovery(
+        cookies=f.old, source="browser_cached:Default"
+    )
 
     def fail_replace(*_args):
         raise PermissionError("synthetic publication failure")
@@ -181,7 +189,11 @@ def test_stdin_refresh_completes_with_the_real_cookie_manager_lock(refresh_fixtu
     f = refresh_fixture
     manager = CookieManager(auto_refresh=False)
     manager.update_cookie("same-owner", "old-timestamp", notify=False)
-    monkeypatch.setattr(manager, "_verify_cookie_candidates", AsyncMock(return_value=BrowserCookieDiscovery(cookies=f.new, source="browser_stdin:Default")))
+    monkeypatch.setattr(
+        manager,
+        "_verify_cookie_candidates",
+        AsyncMock(return_value=BrowserCookieDiscovery(cookies=f.new, source="browser_stdin:Default")),
+    )
     monkeypatch.setattr(client_manager, "get_cookie_manager", lambda: manager)
     done = threading.Event()
     results = []
@@ -253,7 +265,7 @@ def test_failed_atomic_replacement_preserves_old_cache_and_removes_temp(refresh_
     assert not list(f.cache.parent.glob("*.tmp"))
 
 
-@pytest.mark.parametrize("raw", ['[]', '{"__Secure-1PSID": 123}', '{"__Secure-1PSID":"x","other":null}', 'not-json'])
+@pytest.mark.parametrize("raw", ["[]", '{"__Secure-1PSID": 123}', '{"__Secure-1PSID":"x","other":null}', "not-json"])
 def test_stdin_parser_rejects_invalid_cookie_objects_without_echoing_them(monkeypatch, raw):
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO(raw))
     with pytest.raises(ValueError) as error:
@@ -265,3 +277,35 @@ def test_refresh_stdin_flag_and_input(monkeypatch):
     assert cli._build_parser().parse_args(["refresh-cookies", "--stdin"]).stdin is True
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"__Secure-1PSID":"synthetic"}'))
     assert cli._read_cookie_refresh_input() == {"__Secure-1PSID": "synthetic"}
+
+
+def test_browser_refresh_runs_flow_music_sync_and_isolates_failures(refresh_fixture, monkeypatch):
+    from gemini_web_core.infrastructure import flow_music_cookie_sync
+
+    f = refresh_fixture
+    f.manager.discover_browser_cookies = lambda **kwargs: BrowserCookieDiscovery(
+        cookies=f.new, source="browser_chrome:Default"
+    )
+    seen_calls: list[dict[str, object]] = []
+
+    def _fake_sync(**kwargs):
+        seen_calls.append(kwargs)
+        return {"synced": True, "reason": "synced", "has_refresh_token": True, "expires_at": 1900000000.0}
+
+    monkeypatch.setattr(flow_music_cookie_sync, "sync_flow_music_cookies_from_chrome", _fake_sync)
+    result = asyncio.run(cli._run_refresh_cookies())
+    assert result["ok"] is True
+    assert result["data"]["verified"] is True
+    assert result["data"]["flow_music_sync"]["synced"] is True
+    assert seen_calls and seen_calls[0]["profile"] == "Default"
+
+    # Failure in Flow Music sync must NEVER degrade Gemini cookie refresh
+    def _failing_sync(**_kwargs):
+        raise RuntimeError("synthetic flow music sync failure")
+
+    monkeypatch.setattr(flow_music_cookie_sync, "sync_flow_music_cookies_from_chrome", _failing_sync)
+    result2 = asyncio.run(cli._run_refresh_cookies())
+    assert result2["ok"] is True
+    assert result2["data"]["verified"] is True
+    assert result2["data"]["flow_music_sync"]["synced"] is False
+    assert result2["data"]["flow_music_sync"]["reason"] == "error:RuntimeError"

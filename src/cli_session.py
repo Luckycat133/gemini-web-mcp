@@ -29,6 +29,7 @@ def _cli_sys() -> Any:
         return facade.__dict__["sys"]
     return sys
 
+
 def _restore_cli_browser_session() -> dict[str, Any] | None:
     if os.environ.get("GEMINI_WEB_CLI_NO_CONFIG") == "1" or os.environ.get("GEMINI_PSID"):
         return None
@@ -53,6 +54,7 @@ def _apply_restored_cookie_manager(restored: dict[str, Any] | None) -> None:
         return
     try:
         from gemini_web_core.cookie_manager import get_cookie_manager
+
         get_cookie_manager().update_cookie(
             restored["psid"],
             restored["psidts"],
@@ -165,8 +167,11 @@ def _read_cookie_refresh_input() -> dict[str, str]:
         value = json.loads(raw)
     except json.JSONDecodeError:
         raise ValueError("Cookie input must be a cookie-name/value JSON object.") from None
-    if (not isinstance(value, dict) or not value.get("__Secure-1PSID")
-            or not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())):
+    if (
+        not isinstance(value, dict)
+        or not value.get("__Secure-1PSID")
+        or not all(isinstance(key, str) and isinstance(item, str) for key, item in value.items())
+    ):
         raise ValueError("Cookie input must contain string names and values, including __Secure-1PSID.")
     return value
 
@@ -185,8 +190,11 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
     manager = get_cookie_manager()
     previous = _load_verified_browser_session_cache(allow_stale=True)
     cookie_info = manager.get_cookie()
-    expected_psid = (os.environ.get("GEMINI_PSID") or getattr(cookie_info, "psid", "")
-                     or (previous[0].get("__Secure-1PSID", "") if previous else ""))
+    expected_psid = (
+        os.environ.get("GEMINI_PSID")
+        or getattr(cookie_info, "psid", "")
+        or (previous[0].get("__Secure-1PSID", "") if previous else "")
+    )
     if cookie_values is not None:
         if expected_psid and cookie_values.get("__Secure-1PSID") != expected_psid:
             raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
@@ -194,7 +202,9 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
         discovery = await manager._verify_cookie_candidates([(f"browser_stdin:{profile}", cookie_values)])
     else:
         discovery = await asyncio.to_thread(
-            manager.discover_browser_cookies, expected_psid=expected_psid or None, **_configured_browser_profile(),
+            manager.discover_browser_cookies,
+            expected_psid=expected_psid or None,
+            **_configured_browser_profile(),
         )
     cookies = discovery.cookies
     if not cookies:
@@ -227,9 +237,15 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
     published = _load_verified_browser_session_cache()
     if cache_path is None or published is None or published != (cookies, source):
         raise OSError("The verified browser session cache could not be updated.")
-    if not manager.update_cookie(cookies["__Secure-1PSID"], cookies.get("__Secure-1PSIDTS", ""),
-                                 source=source, extra_cookies=cookies, notify=False,
-                                 expected_psid=bound_psid, guard=external_owner_current):
+    if not manager.update_cookie(
+        cookies["__Secure-1PSID"],
+        cookies.get("__Secure-1PSIDTS", ""),
+        source=source,
+        extra_cookies=cookies,
+        notify=False,
+        expected_psid=bound_psid,
+        guard=external_owner_current,
+    ):
         raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
     if not owner_current():
         raise ClientAuthenticationRequired(auth_reason="BROWSER_COOKIE_ACCOUNT_MISMATCH")
@@ -238,6 +254,31 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
         os.environ["GEMINI_PSIDTS"] = cookies["__Secure-1PSIDTS"]
     else:
         os.environ.pop("GEMINI_PSIDTS", None)
+    flow_music_sync: dict[str, Any] = {
+        "synced": False,
+        "reason": "skipped_stdin_mode",
+        "has_refresh_token": False,
+        "expires_at": None,
+    }
+    if cookie_values is None:
+        try:
+            from gemini_web_core.infrastructure.flow_music_cookie_sync import sync_flow_music_cookies_from_chrome
+
+            profile_cfg = _configured_browser_profile()
+            fm_profile = str(profile_cfg.get("profile") or os.environ.get("GEMINI_BROWSER_COOKIE_PROFILE") or "Default")
+            fm_browser = str(profile_cfg.get("browser") or "chrome")
+            flow_music_sync = await asyncio.to_thread(
+                sync_flow_music_cookies_from_chrome,
+                browser=fm_browser,
+                profile=fm_profile,
+            )
+        except Exception as exc:
+            flow_music_sync = {
+                "synced": False,
+                "reason": f"error:{type(exc).__name__}",
+                "has_refresh_token": False,
+                "expires_at": None,
+            }
     return {
         "ok": True,
         "command": "refresh-cookies",
@@ -247,6 +288,7 @@ async def _run_refresh_cookies(cookie_values: dict[str, str] | None = None) -> d
             "cache_path": str(cache_path) if cache_path is not None else None,
             "cache_exists": bool(cache_path is not None and cache_path.is_file()),
             "verified": True,
+            "flow_music_sync": flow_music_sync,
         },
         "text": None,
         "error": None,
@@ -283,5 +325,3 @@ async def _call_account_tool(tool_name: str, arguments: dict[str, Any], *, comma
         "text": "\n\n".join(texts) if texts else None,
         "error": error,
     }
-
-
