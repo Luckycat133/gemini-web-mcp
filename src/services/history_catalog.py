@@ -93,6 +93,10 @@ def verified_history_row(row: object, *, remy: bool = False) -> dict[str, Any]:
     timestamp = _field(row, "timestamp")
     if not isinstance(title, str) or type(pinned) is not bool or not _valid_timestamp(timestamp):
         raise HistoryReadError("changed_shape")
+    try:
+        title.encode("utf-8", errors="strict")
+    except UnicodeError:
+        raise HistoryReadError("changed_shape") from None
     observed_time = _field(row, "time", "")
     if observed_time is None:
         observed_time = ""
@@ -287,10 +291,18 @@ def merge_history_sources(blocks: list[dict[str, Any]]) -> tuple[list[dict[str, 
     """Equal IDs can enrich missing fields; contradictory identities stay unknown."""
     records: dict[str, dict[str, Any]] = {}
     memberships: dict[str, set[str]] = {}
+    observed_sources: set[str] = set()
     for block in blocks:
         name = block.get("name")
         if not isinstance(name, str) or not name:
             raise HistoryReadError("invalid_history_source")
+        try:
+            name.encode("utf-8", errors="strict")
+        except UnicodeError:
+            raise HistoryReadError("invalid_history_source") from None
+        if name in observed_sources:
+            raise HistoryReadError("duplicate_history_source")
+        observed_sources.add(name)
         rows = block.get("items")
         remy = name == "remy_goals"
         for row in verified_history_rows(rows, remy=remy):

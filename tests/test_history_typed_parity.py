@@ -216,7 +216,10 @@ def test_history_search_has_identical_typed_data_on_primary_and_compact(monkeypa
         "diagnostic": {"source": "client_cache", "fetched_count": 2, "has_remote_more": False, "coverage_complete": False, "coverage_scope": "client_cache"},
         "note": "正文搜索只会在 scan_turns=true 时读取当前页聊天内容。",
     }
-    assert compact[0].text == "Project Alpha (c_alpha)"
+    assert compact[0].text == (
+        "Project Alpha (c_alpha)\n"
+        "Coverage: current fetched catalog only; remote completeness is unverified."
+    )
 
 
 def test_history_export_has_identical_typed_data_on_primary_and_compact(monkeypatch) -> None:
@@ -272,8 +275,16 @@ def test_history_export_has_identical_typed_data_on_primary_and_compact(monkeypa
             "timestamp": None,
             "time": "",
         },
+        "turn_read": {
+            "attempted_count": 1, "verified_count": 1, "unverified_count": 0,
+            "truncated_turn_count": 0, "turn_limits_reached_count": 1,
+            "complete": False, "found": True, "scope": "bounded_chat_read",
+            "max_chars_per_turn": 20000,
+        },
     }
     assert compact[0].text.startswith("## Gemini Chat Export: Export example")
+    assert "Turn limit reached" in compact[0].text
+    assert _domain_result(compact)["meta"]["verification_status"] == _domain_result(primary)["meta"]["verification_status"] == "partial_turn_read"
 
 
 def test_history_delete_reports_identical_unverified_acceptance_on_both_surfaces(monkeypatch) -> None:

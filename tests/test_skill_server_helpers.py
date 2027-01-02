@@ -803,7 +803,12 @@ def test_history_search_no_matches(monkeypatch):
     client = SimpleNamespace(list_chats=lambda: chats)
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="search", query="zzz"))
-    assert result[0].text == "No matches"
+    assert result[0].text == (
+        "No matches on the current catalog page.\n"
+        "Coverage: current fetched catalog only; remote completeness is unverified."
+    )
+    assert result[0].meta["domain_result"]["data"]["matches"] == []
+    assert result[0].meta["domain_result"]["data"]["total_count_is_exact"] is False
 
 
 def test_history_search_matches_by_title(monkeypatch):
@@ -909,7 +914,13 @@ def test_history_export_renders_markdown(monkeypatch):
     )
     _patch_client_seams(monkeypatch, client)
     result = _run(skill_server.history(action="export", chat_id="c_1"))
-    assert result[0].text == "## Gemini Chat Export: c_1\nChat ID: c_1\nTurns: 1\n\n### 1. user\nt1"
+    assert result[0].text == (
+        "## Gemini Chat Export: c_1\nChat ID: c_1\nTurns: 1\n"
+        "Metadata unverified; the returned turn content is retained.\n\n### 1. user\nt1"
+    )
+    domain = result[0].meta["domain_result"]
+    assert domain["ok"] and domain["data"]["metadata"]["metadata_observed"] is False
+    assert domain["meta"]["verification_status"] == "partial_export_metadata"
 
 
 def test_history_delete_requires_chat_id(monkeypatch):

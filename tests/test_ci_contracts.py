@@ -137,6 +137,7 @@ def test_targeted_contract_checklist_covers_stable_architecture_boundaries() -> 
         "tests/test_prompt_data_contract.py",
         "tests/test_prompts_tools.py",
         "tests/test_compact_history_contract.py",
+        "tests/test_history_result_projection.py",
         "tests/test_artifacts.py",
         "tests/test_manage_gem_verification_contract.py",
         "tests/test_gem_custom_catalog.py",

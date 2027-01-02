@@ -8,11 +8,10 @@ _TITLE_LIMIT = 512
 _DESCRIPTION_LIMIT = 1024
 
 
-def literal_media_label(value: str | None, *, description: bool = False) -> str:
+def literal_observed_label(value: str | None, *, limit: int, shortened: str) -> str:
     """Keep one bounded literal display label, never rewrite answer prose."""
     if not isinstance(value, str) or not value.strip():
         return ""
-    limit = _DESCRIPTION_LIMIT if description else _TITLE_LIMIT
     out: list[str] = []
     for char in value[:limit]:
         if char in "\n\r\t":
@@ -26,6 +25,13 @@ def literal_media_label(value: str | None, *, description: bool = False) -> str:
         else:
             out.append(char)
     if len(value) > limit:
-        out.append(" … [description shortened]" if description else " … [title shortened]")
+        out.append(shortened)
     return "".join(out)
+
+
+def literal_media_label(value: str | None, *, description: bool = False) -> str:
+    return literal_observed_label(
+        value, limit=_DESCRIPTION_LIMIT if description else _TITLE_LIMIT,
+        shortened=" … [description shortened]" if description else " … [title shortened]",
+    )
 

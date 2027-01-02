@@ -590,7 +590,7 @@ Gemini Web 历史对话只读聚合入口。推荐给 `GEMINI_TOOLS=history` 和
 - `response_format`: "markdown" | "json"
 
 结构化结果的 `count` / `offset` / `limit` 描述本次扫描的来源页，`match_count` 描述该页命中数。
-当前分页在过滤前应用，不是对全局匹配结果分页；`scan_turns=true` 也只读取当前来源页。
+当前分页在过滤前应用，不是对全局匹配结果分页；`scan_turns=true` 也只读取当前来源页。空页与空目录有不同提示，未验证完整的目录不会被显示为全局无匹配。缺失标题的兼容 `Untitled` 仅用于显示，并以 `title_observed=false` 标记，不参与标题匹配。
 
 ### gemini_scan_chat_history_sources
 
@@ -618,10 +618,12 @@ Gemini Web 历史对话只读聚合入口。推荐给 `GEMINI_TOOLS=history` 和
 - `response_format`: "markdown" | "json"
 - `max_chars_per_turn`: int - 单条 turn 最大字符数
 
+读取或导出触及 turn 上限、正文实际截断或指定聊天未被观察到时，返回 `turn_read` 覆盖证据和与之对应的可见提示；`complete` 仅描述此有界观察，不证明完整远端历史。Markdown 展示的标题和角色为字面标签，可能与结构分隔符混淆的正文以字面块呈现，结构化 `turns[].text` 保留原有有界回复内容。
+
 ### gemini_search_chats
 
 分页搜索 Gemini Web 历史对话。默认只匹配标题和 ID，不读取聊天正文；只有传入
-`scan_turns=true` 时才会读取当前页聊天内容并返回截断后的匹配片段。
+`scan_turns=true` 时才会读取当前页聊天内容并返回截断后的匹配片段。只有已观察的原始标题、ID、角色与有界正文前缀可命中；本地生成的截断提示不是上游文本。片段带 `matched_in`（role/text）以及正文命中时的 `match_span`（原文 Unicode 码点半开区间）；实际截断时带 `text_truncated=true`。紧凑文本优先保留实际命中上下文，而非盲目截取开头。失败读取、截断及达到 turn 上限分别记录覆盖警告。
 
 **参数：**
 - `query`: str - 搜索关键词
@@ -643,6 +645,8 @@ Gemini Web 历史对话只读聚合入口。推荐给 `GEMINI_TOOLS=history` 和
 - `limit`: int - 最多导出的 turn 数，最大 200
 - `max_chars_per_turn`: int - 单条 turn 最大字符数，最大 20000
 - `include_metadata`: bool - 是否附带标题、时间等元数据
+
+已读回正文与可选目录元数据是不同观察：元数据未验证／未观察时标记 `metadata_observed=false`、保留正文并给出单独警告，不以默认标题补造真实证据。
 
 ### gemini_delete_chat
 

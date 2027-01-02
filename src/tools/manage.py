@@ -7,6 +7,10 @@ import inspect
 from functools import wraps
 from ..adapters import attach_domain_result, domain_failure_text, domain_text, exception_text
 from ..adapters.mcp_sdk import MCPServer, TextContent
+from ..adapters.history_text import (
+    format_chat_export_markdown, format_scan_history_markdown as _format_scan_history_markdown,
+    render_history_list, render_history_not_observed, render_history_read, render_history_search,
+)
 from collections.abc import Coroutine
 from typing import Any, Callable, Literal, Optional, TypeVar, cast
 import logging
@@ -65,7 +69,6 @@ from gemini_web_core.services.history import (
     clamp_int,
     conversation_history_payload as registered_conversation_history_payload,
     delete_chat_result,
-    format_chat_export_markdown,
     paginate_items,
 )
 from ..surfaces.profiles import ToolProfile
@@ -354,37 +357,6 @@ def _summarize_scan_sources(source_blocks: list[dict[str, Any]]) -> tuple[list[d
     return source_diagnostics, coverage_warnings
 
 
-def _format_scan_history_markdown(payload: dict[str, Any], page: list[dict[str, Any]]) -> str:
-    lines = [
-        "## Gemini 历史对话深度扫描",
-        f"合并唯一对话: {payload['total_count']}" + ("（已取范围）" if not payload.get("total_count_is_exact") else "")
-        + f"；当前 offset={payload['offset']} count={payload['count']}",
-        "",
-        "### 来源计数",
-    ]
-    for name, count in payload["source_counts"].items():
-        lines.append(f"- {name}: {count}")
-    if payload.get("goal_reference_count"):
-        lines.append(f"仅 Remy 引用: {payload['goal_reference_count']} 条，未独立验证对话存在。")
-    if payload["coverage_warnings"]:
-        lines.extend(["", "### 覆盖警告"])
-        for warning in payload["coverage_warnings"]:
-            lines.append(f"- {warning['source']}: {warning['stopped_reason']}")
-    lines.extend(["", "### 当前页"])
-    for idx, item in enumerate(page, payload["offset"] + 1):
-        pin = " 📌" if item.get("is_pinned") else ""
-        time_text = f" · {item['time']}" if item.get("time") else ""
-        sources = ", ".join(item.get("sources", []))
-        lines.append(f"{idx}. {item.get('title') or '(untitled)'}{pin} (ID: {item.get('id', '')}){time_text}")
-        if sources:
-            lines.append(f"   sources: {sources}")
-        if item.get("project_id"):
-            lines.append(f"   project_id: {item['project_id']}")
-    if payload["has_more"]:
-        lines.append(f"\n下一页: offset={payload['next_offset']}")
-    return "\n".join(lines)
-
-
 async def _fetch_conversation_metadata_sources(
     client, filters: tuple[dict[str, Any], ...] = CONVERSATION_HISTORY_FILTERS,
     max_items_per_source: int = 5000, page_size: int = 100, max_pages_per_source: int = 50,
@@ -598,25 +570,9 @@ def _register_history_scan_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             result = list_chats_result(items, limit, offset, diagnostic=diagnostic, max_limit=50)
             assert result.data is not None
             payload = result.data
-            page = payload["items"]
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
-            if not page:
-                text = "暂无历史对话。" if payload["total_count_is_exact"] else "当前已取历史中暂无对话。"
-                return domain_text(result, text, use_result_data=True)
-
-            chat_list = [
-                "## 📜 历史对话",
-                f"共 {payload['total_count']} 条" + ("（仅已取范围）" if not payload["total_count_is_exact"] else "")
-                + f"；当前 {payload['offset']}..{payload['offset'] + payload['count'] - 1}",
-            ]
-            for i, chat in enumerate(page, payload["offset"] + 1):
-                pin = " 📌" if chat["is_pinned"] else ""
-                time_text = f" · {chat['time']}" if chat["time"] else ""
-                chat_list.append(f"{i}. {chat['title']}{pin} (ID: {chat['id']}){time_text}")
-            if payload["has_more"]:
-                chat_list.append(f"\n下一页: offset={payload['next_offset']}")
-            return domain_text(result, "\n".join(chat_list), use_result_data=True)
+            return domain_text(result, render_history_list(payload), use_result_data=True)
 
         except Exception as e:
             return domain_text(history_failure(e, "gemini_list_chats"), "❌ 获取失败：历史目录未验证。")
@@ -746,15 +702,12 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
             assert result.data is not None
             payload = result.data
             if not result.meta.details.get("found"):
-                return domain_text(result, f"未找到聊天: {chat_id}（未验证远端不存在）", use_result_data=True)
+                return domain_text(result, render_history_not_observed(result.data), use_result_data=True)
 
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
 
-            lines = [f"## 💬 聊天记录: {payload['chat_id']}", f"返回 {payload['count']} 条 turn"]
-            for idx, turn in enumerate(payload["turns"], 1):
-                lines.extend(["", f"### {idx}. {turn['role']}", turn["text"]])
-            return domain_text(result, "\n".join(lines), use_result_data=True)
+            return domain_text(result, render_history_read(payload), use_result_data=True)
         except Exception as e:
             return domain_text(history_failure(e, "gemini_read_chat"), "❌ 读取失败：聊天内容未验证。")
 
@@ -819,35 +772,9 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, "❌ 历史搜索未验证。")
             assert result.data is not None
             payload = result.data
-            matches = payload["matches"]
-
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)
-
-            lines = [
-                "## Gemini 历史搜索",
-                f"Query: {needle}",
-                f"Scanned: {payload['scanned_count']}/{payload['total_count']} · Matches: {payload['match_count']}",
-            ]
-            if not matches:
-                lines.append("未在当前已验证范围找到匹配项。")
-            if payload["diagnostic"].get("turn_scan", {}).get("unverified_count"):
-                lines.append("部分聊天正文未验证，搜索结果不完整。")
-            for idx, match in enumerate(matches, 1):
-                fields_str = ", ".join(match["matched_fields"])
-                time_text = f" · {match['time']}" if match.get("time") else ""
-                lines.append(f"{idx}. {match['title']} (ID: {match['id']}) · fields={fields_str}{time_text}")
-                for snippet in match.get("snippets", []):
-                    if snippet.get("error"):
-                        lines.append(f"   - read error: {snippet['error']}")
-                    else:
-                        text = snippet.get("text", "").replace("\n", " ")
-                        lines.append(f"   - turn {snippet.get('turn_index')} {snippet.get('role')}: {text}")
-            if payload["has_more"]:
-                lines.append(f"\n下一页: offset={payload['next_offset']}")
-            if not scan_turns:
-                lines.append("\n说明: 当前只搜索标题/ID；如需正文匹配，传入 scan_turns=true。")
-            return domain_text(result, "\n".join(lines), use_result_data=True)
+            return domain_text(result, render_history_search(payload), use_result_data=True)
         except Exception as e:
             return domain_text(history_failure(e, "gemini_search_chats"), "❌ 搜索失败：历史证据未验证。")
 
@@ -887,7 +814,7 @@ def _register_history_read_tools(mcp: MCPServer, enabled_tool_names: set[str], t
                 return domain_text(result, fallback)
             assert result.data is not None
             if not result.meta.details.get("found"):
-                return domain_text(result, f"未找到聊天: {chat_id}（未验证远端不存在）", use_result_data=True)
+                return domain_text(result, render_history_not_observed(result.data), use_result_data=True)
             payload = result.data
             if response_format == "json":
                 return attach_domain_result(_json_response(payload), result, use_result_data=True)

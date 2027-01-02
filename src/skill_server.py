@@ -22,6 +22,10 @@ from .verification import reject_unsupported_verification
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
 from .adapters.artifacts import saved_files_text
 from .adapters.reply_text import media_result_note, render_reply_text
+from .adapters.history_text import (
+    format_chat_export_markdown as _format_chat_export_markdown,
+    render_history_list, render_history_not_observed, render_history_read, render_history_search,
+)
 from .adapters.prompt_text import compact_prompt_detail, prompt_label, prompt_summary, prompt_text
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
@@ -120,7 +124,6 @@ from .services.doctor import (
 from gemini_web_core.infrastructure.account_identity import current_account_key
 from gemini_web_core.services.history import (
     account_read_scope, bind_account_read_client, check_account_read, clamp_int,
-    _format_chat_export_markdown,
     delete_chat_result as _delete_chat_result,
 )
 from .services.history_catalog import is_history_identity
@@ -482,15 +485,7 @@ async def _history_list_text(client: object, limit: int, offset: int) -> list[Te
     chats, diagnostic = await load_history_catalog(client, target)
     result = _list_chats_result(chats, limit, offset, diagnostic=diagnostic, max_limit=50)
     assert result.data is not None
-    page = result.data["items"]
-    if not page:
-        return domain_text(result, "No chats in current catalog", use_result_data=True)
-    lines = []
-    for i, item in enumerate(page, result.data["offset"] + 1):
-        lines.append(f"{i}. {item['title']} ({item['id']})")
-    if result.data["has_more"]:
-        lines.append(f"next_offset={result.data['next_offset']}")
-    return domain_text(result, "\n".join(lines), use_result_data=True)
+    return domain_text(result, render_history_list(result.data, compact=True), use_result_data=True)
 
 
 async def _history_search_text(
@@ -527,22 +522,7 @@ async def _history_search_text(
         max_limit=50,
     )
     assert result.data is not None
-    lines = []
-    for match in result.data["matches"]:
-        lines.append(f"{match['title']} ({match['id']})")
-        for snippet in match.get("snippets", [])[:3]:
-            if snippet.get("error"):
-                lines.append(f"  read error: {snippet['error']}")
-            else:
-                lines.append(
-                    f"  turn {snippet.get('turn_index')} {snippet.get('role')}: "
-                    f"{_truncate_text(snippet.get('text', ''), 240)}"
-                )
-    if result.data["has_more"]:
-        lines.append(f"next_offset={result.data['next_offset']}")
-    if result.data["diagnostic"].get("turn_scan", {}).get("unverified_count"):
-        lines.append("Some chat reads were unverified; search is incomplete.")
-    return domain_text(result, "\n".join(lines) if lines else "No matches", use_result_data=True)
+    return domain_text(result, render_history_search(result.data, compact=True), use_result_data=True)
 
 
 async def _history_read_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
@@ -553,11 +533,8 @@ async def _history_read_text(client: object, chat_id: Optional[str], limit: int)
         return domain_text(result, "read_chat unavailable")
     assert result.data is not None
     if not result.meta.details.get("found"):
-        return domain_text(result, f"Chat not observed: {chat_id}", use_result_data=True)
-    if not result.data["turns"]:
-        return domain_text(result, "No turns", use_result_data=True)
-    lines = [f"{turn['role']}: {turn['text']}" for turn in result.data["turns"]]
-    return domain_text(result, "\n\n".join(lines), use_result_data=True)
+        return domain_text(result, render_history_not_observed(result.data, compact=True), use_result_data=True)
+    return domain_text(result, render_history_read(result.data, compact=True), use_result_data=True)
 
 
 async def _history_export_text(client: object, chat_id: Optional[str], limit: int) -> list[TextContent]:
@@ -582,7 +559,7 @@ async def _history_export_text(client: object, chat_id: Optional[str], limit: in
         return domain_text(result, fallback)
     assert result.data is not None
     if not result.meta.details.get("found"):
-        return domain_text(result, f"Chat not observed: {chat_id}", use_result_data=True)
+        return domain_text(result, render_history_not_observed(result.data, compact=True), use_result_data=True)
     return domain_text(
         result,
         _format_chat_export_markdown(result.data),
