@@ -14,6 +14,9 @@ def test_music_artifact_not_observed_is_not_cleaned_up_after_three_polls(monkeyp
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite3"))
     monkeypatch.setenv("GEMINI_PSID", "synthetic-psid")
+    # The worker still drains its real synthetic cleanup ledger; no local
+    # production approval-gateway socket belongs in this fixture.
+    monkeypatch.setattr("gemini_web_core.services.web_task_approvals.local_gateway_running", lambda: False)
     store = OperationStore(tmp_path / "ops.sqlite3")
     handle = "op_" + "1" * 32
     store.create_or_get(handle, "gemini_generate_music", media_type="music", output_dir=str(tmp_path))
@@ -74,6 +77,9 @@ def test_media_resume_partial_does_not_immediately_delete_remote_chat(monkeypatc
 
     monkeypatch.setenv("GEMINI_OPERATION_DB_PATH", str(tmp_path / "ops.sqlite3"))
     monkeypatch.setenv("GEMINI_PSID", "synthetic-psid")
+    # The worker still drains its real synthetic cleanup ledger; no local
+    # production approval-gateway socket belongs in this fixture.
+    monkeypatch.setattr("gemini_web_core.services.web_task_approvals.local_gateway_running", lambda: False)
     store = OperationStore(tmp_path / "ops.sqlite3")
     handle = "op_" + "2" * 32
     store.create_or_get(handle, "gemini_generate_music", media_type="music", output_dir=str(tmp_path))
@@ -152,6 +158,7 @@ def test_recover_media_job_recovers_missing_rcid_from_single_turn_read_chat(monk
         store.finish_worker(rec.operation_id, worker_token=token, state="completed", phase="completed")
 
     store = SimpleNamespace(
+        path=tmp_path / "operations.sqlite",
         is_worker_owner=lambda *_a: True,
         checkpoint_media=lambda *_a, **_k: True,
         get=lambda *_a: SimpleNamespace(**{**record.__dict__, "upstream_candidate_id": "rc_1"}),

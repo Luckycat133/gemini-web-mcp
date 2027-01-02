@@ -271,3 +271,50 @@ def test_paused_media_requires_explicit_resume_on_original_handle(stores, monkey
     record = store.get(_OPERATION)
     asyncio.run(background.resume_media_worker(store, record))
     dispatch.assert_awaited_once_with(store, record, "media_resume")
+
+
+def test_conflicting_cleanup_storage_alias_cannot_close_original_media_recovery(stores):
+    store, cleanup, _ = stores
+    canonical, legacy = current_account_keys()
+    record = _seed(store)
+    _proof(cleanup, canonical)
+    # A previous installation can have left a separate pending row for the
+    # same credential. Core's conservative preferred-row view hides this
+    # ambiguity; it is not independently verified absence.
+    with sqlite3.connect(cleanup.path) as db:
+        db.execute("INSERT INTO cleanup(account_key,chat_id,state,delete_at,source) VALUES(?,?,?,?,?)",
+                   (legacy, _CHAT, "pending", 0, "synthetic"))
+    assert not has_verified_owned_cleanup(record)
+    assert not reconcile_owned_media_cleanup(store, record)
+    assert store.get(_OPERATION) == record
+
+
+def test_completed_cleanup_with_corrupt_lease_is_not_media_absence_evidence(stores):
+    store, cleanup, _ = stores
+    record = _seed(store)
+    _proof(cleanup, record.account_key)
+    with sqlite3.connect(cleanup.path) as db:
+        db.execute("UPDATE cleanup SET lease_token=?,lease_until=? WHERE account_key=? AND chat_id=?",
+                   ("unexpected-lease", 9999999999, record.account_key, _CHAT))
+    assert not has_verified_owned_cleanup(record)
+    assert not reconcile_owned_media_cleanup(store, record)
+    assert store.get(_OPERATION) == record
+
+
+def test_web_cleanup_ledger_cannot_reconcile_omni_video_api_backend(stores, monkeypatch):
+    from dataclasses import replace
+    from gemini_web_core.constants import OMNI_VIDEO_API_BACKEND
+    from gemini_web_core.infrastructure.account_identity import omni_video_owner, operation_account_matches
+
+    store, cleanup, _ = stores
+    record = _seed(store)
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-omni-key")
+    # A historical/corrupt Web-shaped ID on the API owner namespace is not
+    # evidence about the separate Omni interaction lifecycle.
+    api_owner = omni_video_owner("synthetic-omni-key")
+    api_record = replace(record, effective_backend=OMNI_VIDEO_API_BACKEND, account_key=api_owner)
+    assert operation_account_matches(api_record)
+    _proof(cleanup, api_owner)
+    assert not has_verified_owned_cleanup(api_record)
+    assert not reconcile_owned_media_cleanup(store, api_record)
+    assert store.get(_OPERATION) == record

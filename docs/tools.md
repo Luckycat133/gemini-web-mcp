@@ -59,7 +59,13 @@
 
 在 `gemini-mcp-server` 中设置 `GEMINI_TOOLS=function-full` 或 `GEMINI_TOOLS=account-full`，可使用原先各 17 个工具的目录。前者保留独立识图、会话、媒体和报告派生工具。后者保留原生 Skills、Gems、Task 计划、浏览器、偏好、Chat 定时操作和清理等工具。旧 `gemini_move_chat_to_notebook` 也在 `account-full` 中。
 
-`gemini_cleanup` 仅按账本处理 MCP 自有聊天，可用准确 `chat_id` 执行 `recheck`。已知 Task 须独立核验 Task 目标和对话均不存在。报告派生中的 `audio_overview` 输出旁白稿，`custom_app` 输出应用规格。
+`gemini_cleanup(action="list", chat_id=None, limit=50, offset=0, include_completed=false)` 仅按当前账号的 MCP 自有账本处理，不通过标题查找对象。列表按准确 `chat_id` 排序，最多 100 项；`list` 仅观察本地状态（`ledger_only`），不初始化客户端，也不声称远端仍在或已不存在。旧/新同凭据账本别名冲突、损坏记录或无法核验保护状态均明确标记为不确定，不自动合并或删除。
+
+- `retry` 仅处理到期、无有效 lease、且未受保留/操作/计划保护的 pending 记录；不提前重试或延长权限。异常后停止未尝试的后缀，保留当前账号此前已核验的结果。
+- `recheck` 需要已知准确 `chat_id` 和 `offset=0`；按核心原有流程实际读取该对话，发现仍存在才允许原有清理动作。已知 Task 须独立核验目标和对话均不存在，并读取最新计划关联；已有保护不绕过。
+- 逐项 `verification` 区分经核心读回并与唯一、已提交账本记录一致的 `core_completion` / `core_recheck`、仅账本状态 `ledger_only`、策略延期 `deferred` 和未证实结果 `unverified`。 `verified_absent_count` 包括唯一已完成账本证据；仅 `core_receipt_count` 是这次调用中实际核心读回证据。 `target_count`、`attempted_count`、`unprocessed_count` 和 `unverified_count` 用于识别尚未完成的批次；无法识别的账本行单独计数。账号或初始化客户端身份变化时只返回聚合不确定性，不暴露原账号的对象。
+
+报告派生中的 `audio_overview` 输出旁白稿，`custom_app` 输出应用规格。
 
 ### 显式兼容配置 (`GEMINI_TOOLS=core`)
 
