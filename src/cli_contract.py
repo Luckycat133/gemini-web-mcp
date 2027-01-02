@@ -142,6 +142,25 @@ def classify_error_kind(error: Any = None, *, exc: BaseException | None = None) 
             return "network"
         if isinstance(exc, (ValueError, argparse.ArgumentError)):
             return "misuse"
+        try:
+            from gemini_web_core.infrastructure.bard_error_codes import (
+                classify_bard_error_code,
+                extract_bard_error_code,
+            )
+
+            bard_code = extract_bard_error_code(exc)
+            if bard_code is not None:
+                info = classify_bard_error_code(bard_code)
+                if info.bucket == "auth_expired":
+                    return "auth_expired"
+                if info.bucket in {"throttle_overload", "quota_exhausted"}:
+                    return "rate_limited"
+                if info.bucket in {"activity_required", "account_gate"}:
+                    return "permission_denied"
+                if info.bucket in {"transient_service", "session_evict"}:
+                    return "network"
+        except Exception:
+            pass
 
     return "unknown"
 

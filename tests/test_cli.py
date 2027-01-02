@@ -248,8 +248,10 @@ def test_run_cli_dispatches_serve_approve_tasks_and_refresh_cookies(monkeypatch,
 
 
 def test_cli_help_hides_retired_serve_subcommand():
+    import re
+
     help_text = cli._build_parser().format_help()
-    assert "serve" not in help_text
+    assert re.search(r"\bserve\b", help_text) is None
     assert "==SUPPRESS==" not in help_text
     assert "doctor" in help_text
     assert "refresh-cookies" in help_text

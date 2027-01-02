@@ -15,6 +15,7 @@ from .annotations import (
     READS_PRIVATE_REMOTE,
 )
 from .manage_common import _ensure_client, _m
+from .manage_extended import handle_remote_search_conversations
 from .manage_history_read import (
     _fetch_recent_conversation_metadata as _fetch_recent_conversation_metadata,
     _register_history_read_tools as _register_history_read_tools,
@@ -53,7 +54,7 @@ FeatureSurface = Literal[
     "scheduled",
     "tool_modes",
 ]
-HistoryAction = Literal["list", "scan", "search", "read", "export"]
+HistoryAction = Literal["list", "scan", "search", "remote_search", "read", "export"]
 NotebookAction = Literal["list", "chats"]
 ManifestScope = Literal[
     "all",
@@ -131,6 +132,7 @@ def _register_history_facade_tools(
         query: str = "",
         limit: int = 10,
         offset: int = 0,
+        page_token: str = "",
         scan_turns: bool = False,
         turns_per_chat: int = 20,
         max_chars_per_turn: int = default_max_chars_per_turn,
@@ -143,7 +145,7 @@ def _register_history_facade_tools(
         response_format: HistoryResponseFormat = default_response_format,
     ) -> list[TextContent]:
         """
-        Read, scan, search, or export Gemini Web chat history through action=list/scan/search/read/export.
+        Read, scan, search, or export Gemini Web chat history through action=list/scan/search/remote_search/read/export.
 
         This read-only entrypoint never deletes or moves chats. Use it for narrow history agents.
         compact preserves identities and pagination with concise JSON; read full text only when requested.
@@ -154,6 +156,16 @@ def _register_history_facade_tools(
 
         def present(content: list[TextContent]) -> list[TextContent]:
             return compact_history_content(action, content) if response_format == "compact" else content
+
+        if action == "remote_search":
+            return present(
+                await handle_remote_search_conversations(
+                    query=query,
+                    limit=limit,
+                    page_token=page_token,
+                    response_format=transport_format,
+                )
+            )
 
         if action == "list":
             return present(

@@ -193,6 +193,17 @@ def _wiz_value_free_shape(wiz: dict[str, Any]) -> dict[str, str]:
     return shape
 
 
+def _core_drift_canary_shape(wiz: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        from gemini_web_core.infrastructure.drift_canary import shape_of
+
+        sanitized = {k: (None if k in _SENSITIVE_WIZ_KEYS else v) for k, v in wiz.items()}
+        result = shape_of(sanitized)
+        return result if isinstance(result, dict) else None
+    except Exception:
+        return None
+
+
 def _parse_har_capture(har_path: Path, redactor: TwoPassRedactor) -> dict[str, Any]:
     raw_text = _read_bounded_text(har_path)
     try:
@@ -301,6 +312,7 @@ def _parse_wiz_capture(wiz_path: Path, redactor: TwoPassRedactor) -> dict[str, A
         "endpoints": [],
         "entries": [],
         "wiz_shape": _wiz_value_free_shape(wiz_obj),
+        "wiz_drift_shape": _core_drift_canary_shape(wiz_obj),
     }
 
 
@@ -399,6 +411,7 @@ def run_capture_drift(
         "entries": captured["entries"],
         "wiz_key_count": len(captured["wiz_shape"]) if isinstance(captured["wiz_shape"], dict) else 0,
         "wiz_shape": captured["wiz_shape"],
+        "wiz_drift_shape": captured.get("wiz_drift_shape"),
         "redacted_secret_count": redactor.secret_count,
     }
     report = redactor.scrub_object(report)

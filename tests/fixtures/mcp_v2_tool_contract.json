@@ -11,7 +11,7 @@
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
-        "input_schema_sha256": "7c82b6e98626cf6a4e46e4faf94f0a47e8b83fe6706d0ef3ac484ecb455d0d90",
+        "input_schema_sha256": "bcba71bca0dd2a6e3bca0d813c32f42be4e7dae7857f103ba2851e244ccc3775",
         "name": "gemini_history",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -43,7 +43,7 @@
     "account-full": [
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
-        "input_schema_sha256": "bcef4fe90452ca1671bb5c21b88e659eeb95d4dce98cdac764973df6ad64530e",
+        "input_schema_sha256": "1b1ac7637c03816a756b9348ddde5caf6f7c604d063ea24b2e50f8a7b760269b",
         "name": "gemini_account_inventory",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },
@@ -79,7 +79,7 @@
       },
       {
         "annotations_sha256": "139076388a98d13d07bb3df5c31e17088f4e37e0af35e2d89a7d5b112ee0e214",
-        "input_schema_sha256": "f1aeaf352fc5b5882f9d28f083cb8459f2c28084382b94a1fa199e16e7dab249",
+        "input_schema_sha256": "a7b9528bfbed3f8a59a006acc767159b2a98d689f62ed0938fbfcccd75ef6eb1",
         "name": "gemini_history",
         "output_schema_sha256": "84e9d5528407ad517b353a8d9f2f0e49b9a1ec4102833659add114aaa147f729"
       },

@@ -47,7 +47,8 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar=(
             "{doctor,models,quotas,inventory,public-links,library,notebooks,"
-            "gems,skills,scheduled,tasks,history,chats,preferences,cleanup,"
+            "gems,skills,scheduled,tasks,history,search-conversations,devices,"
+            "storage-quota,artifacts,mcp-servers,chats,preferences,cleanup,"
             "purge,capture-drift,approve-tasks,refresh-cookies}"
         ),
     )
@@ -303,6 +304,27 @@ def _build_parser() -> argparse.ArgumentParser:
         p_ca.add_argument("--limit", type=int, default=50)
         p_ca.add_argument("--offset", type=int, default=0)
         p_ca.add_argument("--include-completed", action="store_true")
+
+    # Extended read-only account & Canvas diagnostics (Wave 4)
+    p_search = sub.add_parser("search-conversations", help="Search remote Gemini conversations via qNCTkf.")
+    p_search.add_argument("query", help="Search query string.")
+    p_search.add_argument("--limit", type=int, default=20)
+    p_search.add_argument("--page-token", default="")
+
+    sub.add_parser("devices", help="List registered devices and Mac Gemini.app bridge controlling devices.")
+    sub.add_parser("storage-quota", help="Inspect Gemini account storage quota via yrsZZd.")
+
+    p_art = sub.add_parser("artifacts", help="Inspect Canvas/Immersive artifact versions.")
+    art_sub = p_art.add_subparsers(dest="subcommand", required=True)
+    p_art_ver = art_sub.add_parser("versions", help="List versions for an artifact ID.")
+    p_art_ver.add_argument("--artifact-id", required=True)
+    p_art_get = art_sub.add_parser("get", help="Fetch one artifact version by version ID.")
+    p_art_get.add_argument("--version-id", required=True)
+
+    p_mcps = sub.add_parser("mcp-servers", help="List Gemini Web native custom MCP servers (read-only).")
+    p_mcps.add_argument("--page-size", type=int, default=100)
+    p_mcps.add_argument("--page-token", default="")
+    p_mcps.add_argument("--active-only", action="store_true")
 
     # Safe local state purge
     p_purge = sub.add_parser("purge", help="Safely inspect or prune stale local api-media, locks, and expired SQLite rows.")

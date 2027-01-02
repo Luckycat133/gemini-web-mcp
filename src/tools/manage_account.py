@@ -25,6 +25,7 @@ from .manage_account_probes import (  # noqa: F401
     _register_manifest_tools as _register_manifest_tools,
 )
 from .manage_common import _ensure_client, _json_reply, _m
+from .manage_extended import handle_extended_inventory_surface
 
 # TypeVar for the @_tool decorator: preserves the wrapped function's declared
 # signature so in-process callers retain the annotated return type.
@@ -32,7 +33,7 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 logger = logging.getLogger(__name__)
 
-HistoryAction = Literal["list", "scan", "search", "read", "export"]
+HistoryAction = Literal["list", "scan", "search", "remote_search", "read", "export"]
 NotebookAction = Literal["list", "chats"]
 CleanupTarget = Literal["all", "chats", "scheduled"]
 AccountInventorySurface = Literal[
@@ -47,6 +48,11 @@ AccountInventorySurface = Literal[
     "scheduled",
     "modes",
     "models",
+    "devices",
+    "storage_quota",
+    "custom_mcp_servers",
+    "artifact_versions",
+    "artifact_version",
 ]
 ScheduledScope = Literal["active", "inactive", "all"]
 UsageScope = Literal["quota", "model_state", "all"]
@@ -68,6 +74,10 @@ def _register_account_inventory_tools(
         notebook_action: NotebookAction = "list",
         notebook_id: str = "",
         notebook_title: str = "",
+        artifact_id: str = "",
+        version_id: str = "",
+        page_token: str = "",
+        include_inactive: bool = True,
         limit: int = 20,
         offset: int = 0,
         locale: str = "zh-CN",
@@ -76,10 +86,22 @@ def _register_account_inventory_tools(
         """
         Read Gemini Web account inventory by surface.
 
-        Supports capabilities, status, features, links, usage, library, notebooks, scheduled, modes, and models
+        Supports capabilities, status, features, links, usage, library, notebooks, scheduled, modes, models,
+        devices, storage_quota, custom_mcp_servers, artifact_versions, and artifact_version
         without mutating account data.
         """
         try:
+            extended = await handle_extended_inventory_surface(
+                surface,
+                artifact_id=artifact_id,
+                version_id=version_id,
+                limit=limit,
+                page_token=page_token,
+                include_inactive=include_inactive,
+                response_format=response_format,
+            )
+            if extended is not None:
+                return extended
             if surface == "capabilities":
                 return await tool_functions["gemini_get_web_capabilities"](response_format=response_format)
             if surface == "status":

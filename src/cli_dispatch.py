@@ -183,6 +183,38 @@ def _dispatch_spec(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             "limit": getattr(args, "limit", 20),
             "offset": getattr(args, "offset", 0),
         }
+    if cmd == "search-conversations":
+        return "gemini_history", {
+            "action": "remote_search",
+            "query": args.query,
+            "limit": args.limit,
+            "page_token": getattr(args, "page_token", "") or "",
+            "response_format": "json",
+        }
+    if cmd == "devices":
+        return "gemini_account_inventory", {"surface": "devices", "response_format": "json"}
+    if cmd == "storage-quota":
+        return "gemini_account_inventory", {"surface": "storage_quota", "response_format": "json"}
+    if cmd == "artifacts":
+        if args.subcommand == "versions":
+            return "gemini_account_inventory", {
+                "surface": "artifact_versions",
+                "artifact_id": args.artifact_id,
+                "response_format": "json",
+            }
+        return "gemini_account_inventory", {
+            "surface": "artifact_version",
+            "version_id": args.version_id,
+            "response_format": "json",
+        }
+    if cmd == "mcp-servers":
+        return "gemini_account_inventory", {
+            "surface": "custom_mcp_servers",
+            "limit": args.page_size,
+            "page_token": getattr(args, "page_token", "") or "",
+            "include_inactive": not getattr(args, "active_only", False),
+            "response_format": "json",
+        }
     if cmd == "cleanup":
         return "gemini_cleanup", {
             "action": args.subcommand,

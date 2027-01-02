@@ -104,7 +104,7 @@ FeatureSurface = Literal[
 ]
 UsageScope = Literal["quota", "model_state", "all"]
 ScheduledScope = Literal["active", "inactive", "all"]
-HistoryAction = Literal["list", "scan", "search", "read", "export"]
+HistoryAction = Literal["list", "scan", "search", "remote_search", "read", "export"]
 NotebookAction = Literal["list", "chats"]
 NotebookSource = Literal["gemini", "notebooklm"]
 AccountInventorySurface = Literal[
@@ -119,6 +119,11 @@ AccountInventorySurface = Literal[
     "scheduled",
     "modes",
     "models",
+    "devices",
+    "storage_quota",
+    "custom_mcp_servers",
+    "artifact_versions",
+    "artifact_version",
 ]
 ManifestScope = Literal[
     "all",

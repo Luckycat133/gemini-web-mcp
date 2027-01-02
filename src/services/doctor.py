@@ -200,6 +200,46 @@ def _nearest_existing_parent(path: str) -> str | None:
     return None
 
 
+def _protocol_readiness_check() -> dict[str, Any]:
+    build_label: str | None = None
+    bard_error_codes_count: int | None = None
+    drift_canary_available = False
+    try:
+        from gemini_web_core.services import process_session_protocol
+
+        build_label = getattr(process_session_protocol, "_DEFAULT_BUILD_LABEL", None)
+    except Exception:
+        pass
+    try:
+        from gemini_web_core.infrastructure import bard_error_codes
+
+        known = getattr(bard_error_codes, "ALL_KNOWN_BARD_ERROR_CODES", None)
+        if known is not None:
+            bard_error_codes_count = len(known)
+    except Exception:
+        pass
+    try:
+        from gemini_web_core.infrastructure import drift_canary
+
+        drift_canary_available = callable(getattr(drift_canary, "shape_of", None)) and callable(
+            getattr(drift_canary, "broken_since", None)
+        )
+    except Exception:
+        pass
+    parts = [f"build_label={build_label or 'unknown'}"]
+    if bard_error_codes_count is not None:
+        parts.append(f"bard_error_codes={bard_error_codes_count}")
+    parts.append(f"drift_canary={'ready' if drift_canary_available else 'unavailable'}")
+    return doctor_check(
+        "protocol_readiness",
+        "ok",
+        ", ".join(parts),
+        build_label=build_label,
+        known_bard_error_codes=bard_error_codes_count,
+        drift_canary_available=drift_canary_available,
+    )
+
+
 def _environment_checks(ffprobe_path: str | None) -> list[dict[str, Any]]:
     generated_media_dir = os.path.abspath("generated_media")
     ffprobe_check = doctor_check(
@@ -228,7 +268,7 @@ def _environment_checks(ffprobe_path: str | None) -> list[dict[str, Any]]:
             path=generated_media_dir,
             creatable=creatable,
         )
-    return [ffprobe_check, media_dir_check]
+    return [ffprobe_check, media_dir_check, _protocol_readiness_check()]
 
 
 def _recommendations(browser: str, validate_browser: bool, profile_state: dict[str, Any]) -> list[str]:
