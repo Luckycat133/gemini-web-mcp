@@ -20,7 +20,6 @@ except ImportError:
 from . import __version__
 from .verification import reject_unsupported_verification
 from .adapters import append_artifact_block, attach_domain_result, domain_failure_text, domain_text, exception_text
-from .adapters.artifacts import omit_saved_preview
 from gemini_web_core.client_wrapper import (
     cleanup_due_remote_chats,
     create_session,
@@ -1716,21 +1715,10 @@ async def session(
                                        finalize_remote_chat_cleanup)
             result = await (service.get_status(session_id) if action == "operation_status"
                             else service.get_result(session_id))
-            if result.data is not None and result.data.operation == "gemini_run_task":
-                from .tools.operations import _present
+            from .tools.operations import present_legacy_read
 
-                return _present(result, include_text=include_text)
-            omitted = False
-            if action == "operation_result" and not include_text:
-                result, omitted = omit_saved_preview(result)
-            data = result.data
-            text = f"Operation {data.operation_id}: {data.state.value}." if result.ok and data else "Operation lookup failed."
-            if data and data.report:
-                text += f"\n\n{data.report}"
-            elif omitted:
-                text += "\nFull result in verified local artifact."
-            content = domain_text(result, text, use_result_data=True)
-            return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
+            return present_legacy_read(result, include_text=include_text or action == "operation_status",
+                                       task_details=True)
         valid_image, safe_image_path, image_error = validate_optional_image_path(image_path)
         if not valid_image:
             return domain_text(

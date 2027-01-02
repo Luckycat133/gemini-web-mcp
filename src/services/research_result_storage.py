@@ -15,7 +15,9 @@ from urllib.parse import urlsplit
 from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from gemini_web_core.infrastructure.account_identity import operation_account_matches
 
-RESEARCH_REPORT_PREVIEW_CHARS = 4000
+from ..domain.operation_text import OPERATION_TEXT_PREVIEW_CHARS
+
+RESEARCH_REPORT_PREVIEW_CHARS = OPERATION_TEXT_PREVIEW_CHARS
 MAX_RESEARCH_REPORT_BYTES = 50_000_000
 RESEARCH_OPERATIONS = frozenset({"gemini_research", "gemini_deep_research"})
 

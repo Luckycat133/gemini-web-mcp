@@ -17,6 +17,7 @@ from gemini_web_core.infrastructure.account_identity import operation_account_ma
 from gemini_web_core.infrastructure.operation_store import RETENTION_SECONDS, OperationRecord, OperationStore
 from gemini_web_core.infrastructure.rpc_contracts import execute_contract, get_contract
 from gemini_web_core.infrastructure.rpc_parsers import parse_contract_body, parse_rpc_envelope
+from ..domain.operation_text import bind_saved_text_preview
 from .media_cleanup import has_verified_owned_cleanup
 from .media_storage import media_artifact_signature, read_verified_media_artifacts
 from .research_result_storage import (
@@ -630,7 +631,8 @@ class OperationService:
             artifacts=(artifact,) if include_report else (), artifact_state=ArtifactState.LOCAL, read_window_limit=read_limit,
             cleanup=cleanup, upstream_chat_id=record.upstream_chat_id,
             upstream_operation_id=record.upstream_operation_id)
-        return DomainResult.success(data, verification_status=data.verification_status, warnings=tuple(warnings))
+        return bind_saved_text_preview(DomainResult.success(
+            data, verification_status=data.verification_status, warnings=tuple(warnings)))
 
     async def _read_report(
         self, record: OperationRecord, *, include_report: bool,

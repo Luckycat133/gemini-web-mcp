@@ -102,6 +102,7 @@ CONTRACT_TESTS = (
     "tests/test_rfb.py",
     "tests/test_rfb_regressions.py",
     "tests/test_operation_tools.py",
+    "tests/test_operation_text_projection.py",
     "tests/test_compact_history_contract.py",
     "tests/test_artifacts.py",
     "tests/test_manage_gem_verification_contract.py",

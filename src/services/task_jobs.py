@@ -38,6 +38,7 @@ from gemini_web_core.services.model_policy import ModelPolicyError, model_policy
 from ..services.notebooklm import resolve_notebook_context
 from gemini_web_core.services.web_context_transport import fetch_task_metadata, fetch_workflow_turn, refresh_task_schedule_guard
 from gemini_web_core.services.web_context_transport import fetch_task_file_cards
+from ..domain.operation_text import OPERATION_TEXT_PREVIEW_CHARS, bind_saved_text_preview
 from .task_result_storage import TaskResultUnavailable, load_task_files, load_task_result, save_task_result
 from .task_file_artifacts import save_task_file
 from .task_inputs import auto_approve_task_input, task_auto_approve_enabled
@@ -48,7 +49,7 @@ logger = logging.getLogger(__name__)
 TASK_INIT_TIMEOUT_SECONDS = 60.0
 TASK_READBACK_TIMEOUT_SECONDS = 60.0
 TASK_IN_PROGRESS_CLEANUP_SECONDS = 1800
-TASK_ANSWER_MAX_CHARS = 4000
+TASK_ANSWER_MAX_CHARS = OPERATION_TEXT_PREVIEW_CHARS
 TASK_COMPLETED_STATUS = 3
 # A native setup card was observed while this goal status was 8. The status
 # itself remains unknown; only an exact, independently read card is classified.
@@ -241,9 +242,9 @@ def _task_read_result(
             data=data, operation_state=data.state, verification_status=data.verification_status,
             warnings=warnings,
         )
-    return DomainResult.success(
+    return bind_saved_text_preview(DomainResult.success(
         data, operation_state=data.state, verification_status=data.verification_status, warnings=warnings,
-    )
+    ))
 
 
 async def execute_task_job(request: dict, *, operation_id: str, store: Any, worker_token: str) -> None:

@@ -180,19 +180,15 @@ def test_task_status_marks_pending_input_and_shows_background_setting(monkeypatc
 
 @pytest.mark.parametrize("surface", ["unified", "function", "assist", "compact"])
 def test_file_only_operation_result_keeps_verified_artifact_without_report_preview(monkeypatch, tmp_path, surface):
-    path = tmp_path / "report.md"
-    path.write_text("Full verified report text.", encoding="utf-8")
-    artifact = Artifact(
-        "art_fixture", ArtifactKind.REPORT, ArtifactState.LOCAL, local_path=str(path),
-        verification=ArtifactVerification(ArtifactVerificationStatus.VERIFIED),
-    )
+    from tests.test_operation_text_projection import _cached
+
+    saved, _, _ = _cached(tmp_path, monkeypatch, original="Full verified report text.")
+    path = saved.data.artifacts[0].local_path
 
     class Service:
         async def get_result(self, operation_id):
-            return DomainResult.success(OperationReadData(
-                operation_id, "gemini_research", OperationState.COMPLETED, False, True,
-                "research_artifact_verified", report="Full verified report text.", artifacts=(artifact,),
-            ))
+            assert operation_id == saved.data.operation_id
+            return saved
 
     monkeypatch.setattr(operations, "_service", Service)
     if surface in {"unified", "function"}:
@@ -204,7 +200,7 @@ def test_file_only_operation_result_keeps_verified_artifact_without_report_previ
             operations.register_operation_tools(mcp)
             tool_name = "gemini_get_operation_result"
         result = asyncio.run(mcp.call_tool(tool_name, {
-            "operation_id": "op_test", "include_text": False,
+            "operation_id": saved.data.operation_id, "include_text": False,
         }))
         content = result.content[0]
     else:
@@ -214,11 +210,11 @@ def test_file_only_operation_result_keeps_verified_artifact_without_report_previ
         if surface == "assist":
             from src.surfaces.assist import gemini_research
 
-            content = asyncio.run(gemini_research(action="result", operation_id="op_test", include_text=False))[0]
+            content = asyncio.run(gemini_research(action="result", operation_id=saved.data.operation_id, include_text=False))[0]
         else:
             from src.skill_server import session
 
-            content = asyncio.run(session(action="operation_result", session_id="op_test", include_text=False))[0]
+            content = asyncio.run(session(action="operation_result", session_id=saved.data.operation_id, include_text=False))[0]
     payload = content.meta["domain_result"]
     assert payload["ok"] and payload["data"].get("report") is None
     assert payload["data"]["artifacts"][0]["local_path"] == str(path)

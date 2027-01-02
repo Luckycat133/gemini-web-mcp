@@ -475,7 +475,9 @@ Gemini Web 的 Google Drive 选择器。
 
 ### gemini_get_operation_status / gemini_get_operation_result
 
-如果只需要完整文件，给结果工具传 `include_text=false`。已有经校验的本地报告或回答时，结果省略正文预览，仍返回文件、验证和清理状态。等待输入的确认卡照常返回。Assist 的 `gemini_research(action="result")` 和 compact 的 `session(action="operation_result")` 也接受这个参数。
+如果只需要完整文件，给结果工具传 `include_text=false`。只有同一次读取已独立校验的唯一完整本地文本产物与当前报告／Task 回答／Notebook Chat 回答精确对应时，才省略该字段的正文预览，仍返回文件、验证和清理状态。其它报告、缺失或不一致的验证回执、重名或多份冲突报告都不能替代当前正文；这时保留预览并返回 `saved_preview_not_omitted` 提示。部分结果仍保留其它附件和所有无关的警告，失败解释不会被省略。等待输入的确认卡照常返回。Assist 的 `gemini_research(action="result")` 和 compact 的 `session(action="operation_result")` 也接受这个参数。
+
+`meta.details.saved_text_preview` 描述同一次已验证读取的操作、字段、完整文件 ID／字节数／SHA-256、预览字节数／SHA-256 和是否截断，`delivery` 为 `inline`（正文和结构化字段）、`text_content`（精简结果正文）或 `local_artifact`（仅完整文件）。Task 与 Notebook Chat 预览继续使用统一换行符；完整文件仍保留原始 UTF-8 字节，因此两个摘要不一定相等。精简结果仅将实际呈现的字段去重，并在 `meta.details.text_content_field` 指明该字段；其它字段、警告和附属文件仍保留。状态读取不建立正文预览回执。展示层不根据路径重新读取任意文件，也不发起远端操作；回执是该次服务端读回的观测证据，不保证文件在未来仍未被修改。
 
 以显式 `operation_id` 查询或取回后台研究、图片、视频、音乐、Task 或 Notebook 普通聊天。媒体任务完成后结果包含经验证的 `artifacts`；研究任务完成后返回报告。Task／Notebook Chat 的 worker 在原回复完成后自动保存并校验完整回答；Task 还须核验完整原生文件清单及支持的文件卡附件，再清理自有线程。附件失败或旧缓存缺少清单时返回部分结果，保留可用回答，不伪造空清单。结果读取可以在清理后或进程重启后校验已保存文件，不依赖调用者先取结果。状态只读元数据，不生成或读取完整回答。
 两个工具由主服务的 `research` / `core` 组提供，并共用本地 SQLite 元数据，因此可跨服务重启恢复。

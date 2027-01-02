@@ -12,6 +12,7 @@ from typing import Any
 from gemini_web_core.domain.artifacts import Artifact, ArtifactKind, ArtifactState, ArtifactVerification, ArtifactVerificationStatus
 from gemini_web_core.infrastructure.account_identity import operation_account_matches
 from .artifacts import artifact_id
+from ..domain.operation_text import OPERATION_TEXT_PREVIEW_CHARS
 
 
 class TaskResultUnavailable(RuntimeError):
@@ -33,7 +34,7 @@ def _destination(store: Any, record: Any) -> Path:
     return path
 
 
-_PREVIEW_CHARS = 4001  # One extra character signals truncation to the caller.
+_PREVIEW_CHARS = OPERATION_TEXT_PREVIEW_CHARS + 1  # One extra character signals truncation to the caller.
 
 
 def _snapshot_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:

@@ -74,7 +74,6 @@ from ..services import (
     observed_backend_from_response,
 )
 from ..tools.annotations import DESTRUCTIVE_REMOTE, MUTATES_REMOTE
-from ..adapters.artifacts import omit_saved_preview
 from ..tools.utils import parse_response
 
 logger = logging.getLogger(__name__)
@@ -526,17 +525,9 @@ async def gemini_research(
             service = OperationService(OperationStore(), get_gemini_client, initialize_client,
                                        finalize_remote_chat_cleanup)
             result = await (service.get_status(operation_id) if action == "status" else service.get_result(operation_id))
-        omitted = False
-        if action == "result" and not include_text:
-            result, omitted = omit_saved_preview(result)
-        data = result.data
-        text = f"Operation {data.operation_id}: {data.state.value}." if result.ok and data else domain_failure_text(result)
-        if data and data.report:
-            text += f"\n\n{data.report}"
-        elif omitted:
-            text += "\nFull report in verified local artifact."
-        content = domain_text(result, text, use_result_data=True)
-        return append_artifact_block(content, data.artifacts) if data and data.artifacts else content
+        from ..tools.operations import present_legacy_read
+
+        return present_legacy_read(result, include_text=include_text or action == "status")
     result = await _start_research(ResearchRequest(
         query=query, model=model, thinking_level=thinking_level, retain_chat=retain_chat,
         delete_after_seconds=delete_after_seconds, operation_id=operation_id,
